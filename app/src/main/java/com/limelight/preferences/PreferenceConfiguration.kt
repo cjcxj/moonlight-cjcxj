@@ -66,6 +66,20 @@ class PreferenceConfiguration {
     var enableDoubleClickDrag = false
     var doubleTapTimeThreshold = 0
     var enableLocalCursorRendering = false
+
+    /**
+     * 旁路服务控制令牌。
+     * PC 端 moonlight-sideband 对会改变系统状态的指令（切换显示器 / 设分辨率 /
+     * 设缩放）要求认证；光标推送与只读查询不需要，所以留空不影响原有功能。
+     * 取值来自 PC 端 moonlight_sideband.ini 的 token 字段。
+     */
+    var sidebandToken: String = ""
+
+    /**
+     * 软键盘弹出时，是否上移串流画面以避免挡住 PC 端的文本插入符与候选框。
+     * 依赖旁路服务上报的文本光标位置；未连接旁路服务时该功能自然不生效。
+     */
+    var imeAvoidTextCaret = true
     var optimizeHardwareTouchpad = false
     //自定义按键映射
     var enableCustomKeyMap = false
@@ -417,6 +431,8 @@ class PreferenceConfiguration {
         copy.forceMtkMaxOperatingRate = this.forceMtkMaxOperatingRate
         copy.enableDoubleClickDrag = this.enableDoubleClickDrag
         copy.enableLocalCursorRendering = this.enableLocalCursorRendering
+        copy.sidebandToken = this.sidebandToken
+        copy.imeAvoidTextCaret = this.imeAvoidTextCaret
         copy.optimizeHardwareTouchpad = this.optimizeHardwareTouchpad
         copy.gyroToRightStick = this.gyroToRightStick
         copy.gyroToMouse = this.gyroToMouse
@@ -443,6 +459,8 @@ class PreferenceConfiguration {
         private const val ENABLE_DOUBLE_CLICK_DRAG_PREF_STRING = "pref_enable_double_click_drag"
         private const val DOUBLE_TAP_TIME_THRESHOLD_PREF_STRING = "seekbar_double_tap_time_threshold"
         private const val ENABLE_LOCAL_CURSOR_RENDERING_PREF_STRING = "pref_enable_local_cursor_rendering"
+        private const val SIDEBAND_TOKEN_PREF_STRING = "pref_sideband_token"
+        private const val IME_AVOID_TEXT_CARET_PREF_STRING = "pref_ime_avoid_text_caret"
         private const val OPTIMIZE_HARDWARE_TOUCHPAD_PREF_STRING = "checkbox_optimize_hardware_touchpad"
 
         private const val LEGACY_RES_FPS_PREF_STRING = "list_resolution_fps"
@@ -1236,6 +1254,8 @@ class PreferenceConfiguration {
             config.enableDoubleClickDrag = prefs.getBoolean(ENABLE_DOUBLE_CLICK_DRAG_PREF_STRING, DEFAULT_ENABLE_DOUBLE_CLICK_DRAG)
             config.doubleTapTimeThreshold = prefs.getInt(DOUBLE_TAP_TIME_THRESHOLD_PREF_STRING, DEFAULT_DOUBLE_TAP_TIME_THRESHOLD)
             config.enableLocalCursorRendering = prefs.getBoolean(ENABLE_LOCAL_CURSOR_RENDERING_PREF_STRING, DEFAULT_ENABLE_LOCAL_CURSOR_RENDERING)
+            config.sidebandToken = (prefs.getString(SIDEBAND_TOKEN_PREF_STRING, "") ?: "").trim()
+            config.imeAvoidTextCaret = prefs.getBoolean(IME_AVOID_TEXT_CARET_PREF_STRING, true)
             config.optimizeHardwareTouchpad = prefs.getBoolean(OPTIMIZE_HARDWARE_TOUCHPAD_PREF_STRING, DEFAULT_OPTIMIZE_HARDWARE_TOUCHPAD)
             config.enableCustomKeyMap = prefs.getBoolean("checkbox_special_key_map", false)
             config.fixMouseMiddle = prefs.getBoolean("checkbox_mouse_middle", false)

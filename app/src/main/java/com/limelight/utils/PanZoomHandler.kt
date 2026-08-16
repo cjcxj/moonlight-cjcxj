@@ -27,6 +27,27 @@ class PanZoomHandler(
     private var childWidth = 0f
     private var childHeight = 0f
 
+    /**
+     * 输入法避让偏移（负值 = 画面上移）。
+     *
+     * 它**不参与** [constrainToBounds] 的边界约束 —— 避让的本意就是把画面推出
+     * 正常边界之外，让底部藏到键盘下面去，所以不能被夹回来。
+     * 因此它作为一个独立的量叠加在 [childY] 之上，由 [ImeCaretAdjuster] 驱动。
+     */
+    private var imeOffsetY = 0f
+
+    /**
+     * childX/childY 是否已与真实布局位置对齐。
+     *
+     * 坑：handleSurfaceChange() 开头是 `if (childWidth == 0f || parent == null) return`，
+     * 而 childWidth 只由 updateDimensions() 赋值，后者又只在该 return 之后与
+     * constrainToBounds() 里被调用 —— 于是在用户第一次缩放/拖动之前，
+     * constrainToBounds() 从未执行，childX/childY 一直是 0，而 streamView 的真实
+     * 位置来自布局居中。此时若直接 applyTransform()，画面会瞬间跳到左上角。
+     * 所以在首次施加偏移前，先用 streamView 的实际位置播种。
+     */
+    private var seeded = false
+
     init {
         scaleGestureDetector = ScaleGestureDetector(context, ScaleListener())
         gestureDetector = GestureDetector(context, GestureListener())
@@ -67,6 +88,7 @@ class PanZoomHandler(
             childY = maxOf(boundaryY, minOf(childY, 0f))
         }
 
+        seeded = true
         applyTransform()
     }
 
@@ -74,12 +96,48 @@ class PanZoomHandler(
         streamView.scaleX = scaleFactor
         streamView.scaleY = scaleFactor
         streamView.x = childX
-        streamView.y = childY
+        streamView.y = childY + imeOffsetY
 
         cursorOverlay.scaleX = scaleFactor
         cursorOverlay.scaleY = scaleFactor
         cursorOverlay.x = childX
-        cursorOverlay.y = childY
+        cursorOverlay.y = childY + imeOffsetY
+    }
+
+    /**
+     * 设置输入法避让偏移。负值把画面整体上移。
+     * 由 [ImeCaretAdjuster] 在输入法弹出/收起、或 PC 端文本光标位置变化时调用。
+     */
+    fun setImeOffset(offsetY: Float) {
+        if (imeOffsetY == offsetY) return
+        seedFromLayoutIfNeeded()
+        imeOffsetY = offsetY
+        applyTransform()
+    }
+
+    fun getImeOffset(): Float = imeOffsetY
+
+    private fun seedFromLayoutIfNeeded() {
+        if (seeded) return
+        if (streamView.width == 0 || streamView.height == 0) return
+        childX = streamView.x
+        childY = streamView.y - imeOffsetY
+        seeded = true
+    }
+
+    /**
+     * 画面当前的可视顶端（含输入法偏移）。
+     * 直接读 streamView.y 而不是 childY —— 见 [seeded] 的说明，
+     * 在用户手动缩放/拖动之前 childY 与真实位置无关。
+     */
+    fun getVisualTop(): Float = streamView.y
+
+    /** 画面当前的可视高度（已含缩放） */
+    fun getVisualHeight(): Float = streamView.height * scaleFactor
+
+    fun getParentHeight(): Float {
+        val p = parent ?: streamView.parent as? View
+        return p?.height?.toFloat() ?: 0f
     }
 
     fun handleSurfaceChange() {
@@ -145,7 +203,9 @@ class PanZoomHandler(
             distanceY: Float
         ): Boolean {
             childX = streamView.x - distanceX
-            childY = streamView.y - distanceY
+            // 减掉 imeOffsetY：streamView.y 里含有避让偏移，若直接拿来当 childY，
+            // 用户拖动一次就会把偏移永久吸收进去，输入法收起后画面回不到原位
+            childY = streamView.y - imeOffsetY - distanceY
 
             constrainToBounds()
             return true

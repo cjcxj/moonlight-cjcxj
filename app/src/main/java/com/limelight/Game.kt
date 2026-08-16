@@ -50,6 +50,7 @@ import com.limelight.ui.CursorView
 import com.limelight.ui.GameGestures
 import com.limelight.ui.StreamView
 import com.limelight.utils.Dialog
+import com.limelight.utils.ImeCaretAdjuster
 import com.limelight.utils.PanZoomHandler
 import com.limelight.utils.FullscreenProgressOverlay
 import com.limelight.utils.UiHelper
@@ -129,6 +130,7 @@ class Game : Activity(), SurfaceHolder.Callback,
     lateinit var touchInputHandler: TouchInputHandler
     var virtualController: VirtualController? = null
     lateinit var panZoomHandler: PanZoomHandler
+    private var imeCaretAdjuster: ImeCaretAdjuster? = null
     private var audioVibrationService: AudioVibrationService? = null
     private var appliedAudioHapticsSettings: AudioHapticsSettings? = null
 
@@ -190,6 +192,7 @@ class Game : Activity(), SurfaceHolder.Callback,
     private var performanceOverlayManager: PerformanceOverlayManager? = null
     private var jitterMonitorManager: JitterMonitorManager? = null
     lateinit var cursorServiceManager: CursorServiceManager
+    lateinit var displayControlManager: com.limelight.sideband.DisplayControlManager
     lateinit var floatBallHandler: FloatBallHandler
     lateinit var connectionCallbackHandler: ConnectionCallbackHandler
     lateinit var keyboardInputHandler: KeyboardInputHandler
@@ -338,6 +341,16 @@ class Game : Activity(), SurfaceHolder.Callback,
         val cursorOverlayView = findViewById<CursorView>(R.id.cursorOverlay)
         panZoomHandler = PanZoomHandler(this, this, streamView, cursorOverlayView, prefConfig)
 
+        // 输入法避让：软键盘弹出时把画面上移，避免挡住 PC 端插入符与候选框。
+        // 依赖旁路服务的文本光标状态包（CmdID=2）提供插入符位置。
+        if (prefConfig.imeAvoidTextCaret) {
+            imeCaretAdjuster = ImeCaretAdjuster(this, streamView, panZoomHandler).also {
+                it.attach()
+            }
+        } else {
+            LimeLog.info("ImeCaret: 设置里已关闭输入法避让，不创建 adjuster")
+        }
+
         val backgroundTouchView = findViewById<View>(R.id.backgroundTouchView)
         backgroundTouchView.setOnTouchListener(this)
 
@@ -464,9 +477,20 @@ class Game : Activity(), SurfaceHolder.Callback,
             }
         )
 
+        displayControlManager = cursorServiceManager.createDisplayControlManager()
+
+        // PC 端插入符位置 -> 输入法避让
+        imeCaretAdjuster?.let { adjuster ->
+            cursorServiceManager.setTextCaretListener { caretPerTenThousand ->
+                adjuster.onCaretStateChanged(caretPerTenThousand)
+            }
+        }
+
         streamView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
                 cursorServiceManager.syncCursorWithStream()
+                // 画面尺寸/位置变了，避让偏移要按新的几何重算
+                imeCaretAdjuster?.refresh()
             }
         }
         streamView.post { cursorServiceManager.syncCursorWithStream() }
@@ -1199,6 +1223,11 @@ class Game : Activity(), SurfaceHolder.Callback,
 
     override fun onDestroy() {
         cancelKeepAliveNotification()
+        imeCaretAdjuster?.detach()
+        imeCaretAdjuster = null
+        if (::cursorServiceManager.isInitialized) {
+            cursorServiceManager.setTextCaretListener(null)
+        }
         if (::orientationManager.isInitialized) {
             orientationManager.cleanup()
         }

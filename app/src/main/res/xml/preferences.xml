@@ -635,6 +635,18 @@
             android:title="@string/title_local_cursor_rendering"
             android:summary="@string/summary_local_cursor_rendering"
             android:defaultValue="false" />
+        <EditTextPreference
+            android:key="pref_sideband_token"
+            android:title="@string/title_sideband_token"
+            android:summary="@string/summary_sideband_token"
+            android:dialogTitle="@string/title_sideband_token"
+            android:dialogMessage="@string/dialog_message_sideband_token"
+            android:defaultValue="" />
+        <CheckBoxPreference
+            android:key="pref_ime_avoid_text_caret"
+            android:title="@string/title_ime_avoid_text_caret"
+            android:summary="@string/summary_ime_avoid_text_caret"
+            android:defaultValue="true" />
         <CheckBoxPreference
             android:key="checkbox_special_key_map"
             android:title="@string/title_special_key_map"
