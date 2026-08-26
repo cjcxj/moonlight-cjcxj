@@ -1781,6 +1781,8 @@
     <string name="title_sideband_token">旁路服务令牌</string>
     <string name="summary_sideband_token">切换显示器、修改分辨率与缩放需要此令牌。请从 PC 端 moonlight_sideband.ini 的 token= 一行复制。留空不影响光标与只读查询。</string>
     <string name="dialog_message_sideband_token">在 PC 端右键 moonlight-sideband 托盘图标，选择「打开配置文件」，把 token= 后面那串 32 位字符粘贴到这里。</string>
-    <string name="title_ime_avoid_text_caret">输入法避让文本光标</string>
-    <string name="summary_ime_avoid_text_caret">软键盘弹出时上移画面，避免键盘挡住 PC 端的文本插入符与候选框。需要旁路服务正在运行。</string>
+    <string name="title_enable_keyboard_view_lift">启用键盘防遮挡</string>
+    <string name="summary_enable_keyboard_view_lift">打开键盘时，如果光标位置较低，自动抬起画面，避免键盘挡住 PC 端的文本插入符与候选框。需要旁路服务提供光标位置。</string>
+    <string name="title_keyboard_height_threshold">键盘高度阈值</string>
+    <string name="summary_keyboard_height_threshold">键盘占屏幕高度的比例（默认55%）。光标落后键盘顶时自动抬起画面。</string>
 </resources>

@@ -341,14 +341,17 @@ class Game : Activity(), SurfaceHolder.Callback,
         val cursorOverlayView = findViewById<CursorView>(R.id.cursorOverlay)
         panZoomHandler = PanZoomHandler(this, this, streamView, cursorOverlayView, prefConfig)
 
-        // 输入法避让：软键盘弹出时把画面上移，避免挡住 PC 端插入符与候选框。
+        // 输入法避让：软键盘/虚拟全键盘弹出时把画面上移，避免挡住 PC 端插入符与候选框。
         // 依赖旁路服务的文本光标状态包（CmdID=2）提供插入符位置。
-        if (prefConfig.imeAvoidTextCaret) {
-            imeCaretAdjuster = ImeCaretAdjuster(this, streamView, panZoomHandler).also {
+        if (prefConfig.enableKeyboardViewLift) {
+            imeCaretAdjuster = ImeCaretAdjuster(
+                this, streamView, panZoomHandler,
+                prefConfig.keyboardHeightThreshold / 100.0f  // 键盘占屏幕高度比例
+            ).also {
                 it.attach()
             }
         } else {
-            LimeLog.info("ImeCaret: 设置里已关闭输入法避让，不创建 adjuster")
+            LimeLog.info("ImeCaret: 设置里已关闭键盘防遮挡，不创建 adjuster")
         }
 
         val backgroundTouchView = findViewById<View>(R.id.backgroundTouchView)
@@ -550,6 +553,14 @@ class Game : Activity(), SurfaceHolder.Callback,
             val keyboardContainer = findViewById<FrameLayout>(R.id.virtual_full_keyboard_container)
             if (keyboardContainer != null) {
                 standaloneKeyboardUI = KeyboardUIController(keyboardContainer, createKeyboardEventListener(), this)
+                // 虚拟全键盘显隐联动：输入法避让文本光标
+                standaloneKeyboardUI?.setOnVisibilityChangeListener(
+                    object : KeyboardUIController.OnKeyboardVisibilityChangeListener {
+                        override fun onKeyboardVisibilityChanged(isVisible: Boolean) {
+                            imeCaretAdjuster?.onVirtualKeyboardToggled(isVisible)
+                        }
+                    }
+                )
             }
         }
         return standaloneKeyboardUI
