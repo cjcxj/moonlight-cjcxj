@@ -8,6 +8,7 @@ import android.view.View
 
 import com.limelight.Game
 import com.limelight.preferences.PreferenceConfiguration
+import kotlin.math.roundToInt
 
 class PanZoomHandler(
     context: Context,
@@ -96,12 +97,14 @@ class PanZoomHandler(
         streamView.scaleX = scaleFactor
         streamView.scaleY = scaleFactor
         streamView.x = childX
-        streamView.y = childY + imeOffsetY
+        // y 取整到像素：SurfaceView 亚像素位置会触发合成器缩放拷贝，导致画面模糊
+        val positionY = (childY + imeOffsetY).roundToInt().toFloat()
+        streamView.y = positionY
 
         cursorOverlay.scaleX = scaleFactor
         cursorOverlay.scaleY = scaleFactor
         cursorOverlay.x = childX
-        cursorOverlay.y = childY + imeOffsetY
+        cursorOverlay.y = positionY
     }
 
     /**

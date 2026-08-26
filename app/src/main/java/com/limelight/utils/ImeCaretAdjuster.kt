@@ -8,6 +8,7 @@ import android.view.ViewTreeObserver
 import android.view.WindowInsets
 import android.view.WindowManager
 import com.limelight.LimeLog
+import kotlin.math.roundToInt
 
 /**
  * 输入法避让文本光标。
@@ -164,7 +165,8 @@ class ImeCaretAdjuster(
         val targetOffset: Float = if (keyboardVisible && caretPercent > keyboardTopPercent) {
             // 光标被键盘挡住：抬起的量 = 超出键盘顶的比例 + 余量 × 画面高度
             val overlapPercent = caretPercent - keyboardTopPercent + LIFT_MARGIN_RATIO
-            -(overlapPercent * panZoom.getVisualHeight())
+            // 取整到像素：SurfaceView 亚像素位置会触发合成器缩放拷贝，导致画面模糊
+            -(overlapPercent * panZoom.getVisualHeight()).roundToInt().toFloat()
         } else if (keyboardVisible) {
             // 键盘开着但光标在安全区：保持现状，不抬也不复位
             panZoom.getImeOffset()
