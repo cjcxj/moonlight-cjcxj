@@ -214,14 +214,6 @@ class ConnectionCallbackHandler(private val game: Game) {
 
             // Cursor negotiation also updates Android views and main-thread timeout state.
             game.cursorServiceManager.onConnectionStarted()
-
-            // 流开始：按需启动旁路通道服务（本地光标渲染样式、显示控制依赖此通道）。
-            // 合并自旁路服务分支（ConnectionCallbackHandler.onConnectionStarted 内原调用），
-            // 条件：本地光标渲染已开启且处于触摸板模式。
-            game.cursorServiceManager.updateServiceState(
-                game.prefConfig.enableLocalCursorRendering && game.prefConfig.touchscreenTrackpad,
-                game.currentHostAddress
-            )
         }
 
         // Report this shortcut being used (off the main thread to prevent ANRs)
@@ -284,7 +276,15 @@ class ConnectionCallbackHandler(private val game: Game) {
         // 1. 获取并保存 IP (存到全局变量)
         game.currentHostAddress = game.intent.getStringExtra(Game.EXTRA_HOST)
 
-        // 2. 启动智能码率（如设置已开启）
+        // 2. 按需启动旁路通道服务（本地光标渲染样式、显示控制依赖此 socket）。
+        //    必须放在 currentHostAddress 赋值之后 —— 服务启动需要主机地址。
+        //    合并自旁路服务分支的原调用；条件：本地光标渲染已开启且处于触摸板模式。
+        game.cursorServiceManager.updateServiceState(
+            game.prefConfig.enableLocalCursorRendering && game.prefConfig.touchscreenTrackpad,
+            game.currentHostAddress
+        )
+
+        // 3. 启动智能码率（如设置已开启）
         game.startAdaptiveBitrateIfEnabled()
     }
 
