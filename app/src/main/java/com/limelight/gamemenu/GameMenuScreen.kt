@@ -362,7 +362,10 @@ internal fun GameMenuScreen(
             )
         ) {
             inputModeManager.requestInputMode(InputMode.Keyboard)
-            initialFocusRequester.requestFocus()
+            // 菜单退出/重组竞态中 FocusRequester 可能已随组合卸载（menuContentLaidOut
+            // 仍为 true 但请求节点不存在），此时 requestFocus 抛 IllegalStateException。
+            // 焦点请求只是硬件键盘的引导优化，失败不影响菜单使用，捕获兜底。
+            runCatching { initialFocusRequester.requestFocus() }
         }
     }
 
@@ -380,7 +383,8 @@ internal fun GameMenuScreen(
         ) {
             handledRestoreFocusRequestToken = restoreFocusRequestToken
             inputModeManager.requestInputMode(InputMode.Keyboard)
-            menuGroupFocusRequester.requestFocus()
+            // 同上：退出/重组竞态下请求节点可能已卸载，失败仅丢失当次焦点恢复
+            runCatching { menuGroupFocusRequester.requestFocus() }
         }
     }
 }
