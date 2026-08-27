@@ -81,6 +81,11 @@ class CursorView : View {
 
     fun show() {
         inputWantsCursor = true
+        // 合并后 master 版 CursorServiceManager（此前唯一调用 setHostCursorVisible 的位置）
+        // 已被旁路服务版取代，hostCursorVisible 失去更新者；本地光标渲染
+        // （LocalCursorRenderer.show）与 socket 光标通路都经 show() 直接决定显示，
+        // 故此处一并置位，避免闸门恒为 false 导致光标永不显示。
+        hostCursorVisible = true
         updateVisibility()
     }
 
