@@ -1,6 +1,7 @@
 package com.limelight
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -10,20 +11,30 @@ import android.view.PointerIcon
 import android.widget.FrameLayout
 import com.limelight.binding.input.touch.RelativeTouchContext
 import com.limelight.binding.input.touch.TouchContext
-import com.limelight.nvstream.jni.MoonBridge
 import com.limelight.preferences.PreferenceConfiguration
+import com.limelight.sideband.DisplayControlManager
+import com.limelight.sideband.SidebandCmd
+import com.limelight.sideband.SidebandCommandDispatcher
+import com.limelight.sideband.SidebandProtocol
 import com.limelight.ui.CursorView
 import com.limelight.ui.StreamView
-import java.util.concurrent.Executors
-import java.util.concurrent.RejectedExecutionException
-import java.util.concurrent.atomic.AtomicInteger
-import kotlin.math.roundToInt
+import org.json.JSONObject
+import java.io.DataInputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
 
 /**
- * Owns cursor mode negotiation and presentation for an active stream.
+ * 光标服务管理器
+ * 负责光标网络服务（接收服务端光标变化）、动画播放、本地光标渲染器管理。
+ * 从 Game 类提取，减少 Game 的职责范围。
  *
- * Cursor transport and packet reassembly live in moonlight-common-c. This class
- * deliberately only handles Android policy, decoding, caching, and rendering.
+ * 此类同时承担旁路通道双向通信职责：
+ * - 接收 PC 端控制指令包并分发到 [commandDispatchers]
+ * - 通过 [sendSidebandCommand] 向 PC 发送控制指令
  */
 class CursorServiceManager(
     private val streamView: StreamView,
@@ -31,97 +42,534 @@ class CursorServiceManager(
     private val prefConfig: PreferenceConfiguration,
     private val relativeTouchContextMap: Array<TouchContext?>,
     private val uiCallback: UiCallback
-) {
+) : DisplayControlManager.CommandSender {
 
+    /**
+     * UI 回调接口，用于与 Activity 交互
+     */
     interface UiCallback {
         fun runOnUi(runnable: Runnable)
         fun isActivityAlive(): Boolean
-        fun onLocalCursorFallback()
+        /** 兼容 12.12.0 调用方：主机不支持新光标模式时提示（sideband 版不触发，留空实现） */
+        fun onLocalCursorFallback() {}
     }
 
-    private data class CursorShape(
-        val bitmap: Bitmap,
-        val hotspotX: Int,
-        val hotspotY: Int
-    )
+    private var cursorNetworkThread: Thread? = null
+    @Volatile
+    private var isCursorNetworking = false
+    private var cursorSocket: Socket? = null
+    @Volatile
+    private var cursorSocketOutput: OutputStream? = null
+    private var computerIpAddress: String? = null
 
-    private data class RenderKey(
-        val shapeId: Int,
-        val viewWidth: Int,
-        val viewHeight: Int,
-        val streamWidth: Int,
-        val streamHeight: Int
-    )
+    /**
+     * 最后一次发送失败的错误信息（用于 UI 诊断）。
+     * 由 [sendSidebandCommand] 在失败路径写入，成功发送时清空。
+     */
+    @Volatile
+    private var lastSendError: String? = null
 
-    private val decodeExecutor = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "CursorShapeDecoder").apply { isDaemon = true }
+    /**
+     * 本条连接是否已通过令牌认证。
+     *
+     * 注意：认证状态绑定在 **TCP 连接** 上，不是绑定设备。
+     * PC 端为每条连接独立记录，因此断线重连、PC 端重启之后都必须重新认证。
+     * 所以这里在每次建立连接时重置为 false，断开时也重置 —— 千万不要持久化它。
+     */
+    @Volatile
+    private var sidebandAuthenticated = false
+
+    /** 最后一次认证失败的原因（用于 UI 提示） */
+    @Volatile
+    private var lastAuthError: String? = null
+
+    private var currentAnimationTask: Runnable? = null
+    private val animationHandler = Handler(Looper.getMainLooper())
+
+    private val cursorCache = LruCache<Int, Bitmap>(100)
+
+    // ========== 旁路指令分发 ==========
+
+    /**
+     * 指令分发器集合。PC 端发来的控制指令会按注册顺序分发给所有分发器。
+     * 线程安全：使用 ConcurrentHashMap，支持运行时增删。
+     */
+    private val commandDispatchers = ConcurrentHashMap<String, SidebandCommandDispatcher>()
+
+    /**
+     * 注册指令分发器
+     * @param key 唯一键，用于后续 [unregisterCommandDispatcher] 移除
+     */
+    fun registerCommandDispatcher(key: String, dispatcher: SidebandCommandDispatcher) {
+        commandDispatchers[key] = dispatcher
     }
-    private val sessionGeneration = AtomicInteger()
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val cursorCache = object : LruCache<Int, CursorShape>(SOURCE_CURSOR_CACHE_KB) {
-        override fun sizeOf(key: Int, value: CursorShape): Int = bitmapSizeKb(value.bitmap)
+
+    fun unregisterCommandDispatcher(key: String) {
+        commandDispatchers.remove(key)
     }
-    private val renderedCursorCache = object : LruCache<RenderKey, CursorShape>(RENDERED_CURSOR_CACHE_KB) {
-        override fun sizeOf(key: RenderKey, value: CursorShape): Int = bitmapSizeKb(value.bitmap)
+
+    /**
+     * PC 端文本插入符位置监听。
+     * 用于安卓端输入法弹出时避让，避免键盘挡住 PC 上的插入符与候选框。
+     */
+    fun interface TextCaretListener {
+        /**
+         * @param caretPerTenThousand 插入符在 PC 显示器高度中的位置，
+         *        万分比 0..10000；-1 表示当前不在文本输入状态
+         */
+        fun onTextCaretChanged(caretPerTenThousand: Int)
     }
 
     @Volatile
-    private var connected = false
-    @Volatile
-    private var localModeActive = false
-    @Volatile
-    private var destroyed = false
+    private var textCaretListener: TextCaretListener? = null
 
-    private var hostCursorVisible = false
-    private var currentShapeId: Int? = null
-    private var streamWidth = prefConfig.width.coerceAtLeast(1)
-    private var streamHeight = prefConfig.height.coerceAtLeast(1)
-    private var loggedUnsupportedHost = false
-    private var cursorUpdateTimeout: Runnable? = null
+    /** 避免"收到插入符包但无监听者"的警告刷屏 */
+    @Volatile
+    private var warnedNoCaretListener = false
+
+    fun setTextCaretListener(listener: TextCaretListener?) {
+        textCaretListener = listener
+    }
+
+    /**
+     * 向 PC 发送控制指令
+     * @return true 表示已发送（socket 已连接）；false 表示未连接
+     */
+    override fun sendSidebandCommand(cmdId: Int, reqId: Int, payload: ByteArray): Boolean {
+        if (!isCursorNetworking) {
+            lastSendError = "光标服务未运行"
+            LimeLog.warning("Sideband: 发送失败 - 光标服务未运行 (cmdId=$cmdId)")
+            return false
+        }
+        val out = cursorSocketOutput
+        if (out == null) {
+            lastSendError = "socket 未连接（等待重连中）"
+            LimeLog.warning("Sideband: 发送失败 - socket 未连接（等待重连中）(cmdId=$cmdId)")
+            return false
+        }
+
+        // 包格式: [BodyLen(4)] [MAGIC_HASH(4)] [CmdID(4)] [ReqID(4)] [PayloadLen(4)] [Payload...]
+        val bodyLen = SidebandProtocol.COMMAND_HEADER_SIZE + payload.size
+        val packet = ByteBuffer.allocate(4 + bodyLen).order(ByteOrder.LITTLE_ENDIAN)
+        packet.putInt(bodyLen)
+        packet.putInt(SidebandProtocol.MAGIC_HASH)
+        packet.putInt(cmdId)
+        packet.putInt(reqId)
+        packet.putInt(payload.size)
+        if (payload.isNotEmpty()) {
+            packet.put(payload)
+        }
+
+        return try {
+            synchronized(this) {
+                out.write(packet.array())
+                out.flush()
+            }
+            lastSendError = null
+            true
+        } catch (e: Exception) {
+            lastSendError = "${e.javaClass.simpleName}: ${e.message}"
+            LimeLog.warning("Sideband: 发送指令失败 cmdId=$cmdId reqId=$reqId: ${e.javaClass.simpleName}: ${e.message}")
+            // 发送失败通常意味着连接已断开，主动关闭触发重连
+            try { cursorSocket?.close() } catch (_: Exception) {}
+            cursorSocketOutput = null
+            false
+        }
+    }
+
+    override fun getLastSendError(): String? = lastSendError
+
+    /**
+     * 旁路通道是否已连接（socket 输出流可用）。
+     * UI 层可用于显示连接状态。
+     */
+    override fun isSidebandConnected(): Boolean = isCursorNetworking && cursorSocketOutput != null
+
+    override fun isSidebandAuthenticated(): Boolean = sidebandAuthenticated
+
+    override fun getLastAuthError(): String? = lastAuthError
+
+    /**
+     * 发送认证请求。在 socket 建立后立即调用。
+     *
+     * 令牌为空时不发送，只记一条日志 —— 此时行为与加入认证之前完全一致：
+     * 光标推送和只读查询正常，只有改系统状态的指令会被 PC 端拒绝。
+     */
+    private fun sendAuthRequest() {
+        val token = prefConfig.sidebandToken
+        if (token.isEmpty()) {
+            lastAuthError = "未配置令牌"
+            LimeLog.info("Sideband: 未配置令牌，跳过认证（光标与只读查询不受影响）")
+            return
+        }
+
+        val payload = JSONObject().apply { put("token", token) }.toString().toByteArray()
+        // 用一个独立的 reqId，避免与 DisplayControlManager 的 nextReqId（从 1 递增）撞号。
+        // 也不能用 0 —— PC 端主动推送用的就是 reqId=0，客户端靠它区分推送与响应。
+        if (sendSidebandCommand(SidebandCmd.AUTH_REQ, AUTH_REQ_ID, payload)) {
+            LimeLog.info("Sideband: 已发送认证请求")
+        } else {
+            lastAuthError = "认证请求发送失败"
+            LimeLog.warning("Sideband: 认证请求发送失败")
+        }
+    }
+
+    /**
+     * 处理 PC 端返回的认证结果。
+     * 注意 AUTH_RESP 有两种来源，靠 reqId 区分：
+     *   reqId == AUTH_REQ_ID  → 这是本次认证的结果
+     *   其它                  → 是某条指令因未授权被拒的兜底响应（交给分发器处理）
+     */
+    private fun handleAuthResponse(reqId: Int, payload: ByteArray) {
+        if (reqId != AUTH_REQ_ID) return
+
+        val json = try { JSONObject(String(payload)) } catch (_: Exception) { null }
+        val ok = json?.optBoolean("ok", false) ?: false
+        if (ok) {
+            sidebandAuthenticated = true
+            lastAuthError = null
+            LimeLog.info("Sideband: 认证通过")
+        } else {
+            sidebandAuthenticated = false
+            val err = json?.optString("error", "") ?: ""
+            lastAuthError = if (err.isEmpty()) "认证失败" else err
+            // 不要在这里自动重试：PC 端对连错令牌有次数限制，连错 5 次会直接断开连接
+            LimeLog.warning("Sideband: 认证失败 error=$err")
+        }
+    }
+
+    /**
+     * 确保旁路通道服务正在运行（按需启动）。
+     * 如果服务未运行，使用给定主机地址启动；如果已运行则保持不变。
+     * 不会停止已运行的服务（即使原本是为光标渲染启动的）。
+     *
+     * @param hostAddress PC 端 IP 地址
+     * @return true 表示服务已在运行或已启动；false 表示 hostAddress 为空
+     */
+    fun ensureServiceRunning(hostAddress: String?): Boolean {
+        if (hostAddress.isNullOrEmpty()) return false
+        computerIpAddress = hostAddress
+        if (!isCursorNetworking) {
+            LimeLog.info("CursorNet: 按需启动旁路通道服务 host=$hostAddress")
+            startService()
+        }
+        return true
+    }
+
+    /**
+     * 创建 [DisplayControlManager] 并自动注册为指令分发器。
+     * 返回的实例可用于发起显示器控制请求。
+     */
+    fun createDisplayControlManager(): DisplayControlManager {
+        val mgr = DisplayControlManager(this, animationHandler)
+        registerCommandDispatcher("display", mgr)
+        return mgr
+    }
+
+    // ========== 本地光标渲染器管理 ==========
 
     fun initializeLocalCursorRenderers(width: Int, height: Int) {
         if (cursorOverlay == null) return
 
         for (context in relativeTouchContextMap) {
-            if (context is RelativeTouchContext) {
+            if (context != null && context is RelativeTouchContext) {
                 context.initializeLocalCursorRenderer(cursorOverlay, width, height)
-                context.setEnableLocalCursorRendering(shouldRenderOverlay())
+                val shouldShow = prefConfig.enableLocalCursorRendering &&
+                        prefConfig.touchscreenTrackpad &&
+                        !prefConfig.enableNativeMousePointer
+                context.setEnableLocalCursorRendering(shouldShow)
             }
         }
     }
 
     fun destroyLocalCursorRenderers() {
         for (context in relativeTouchContextMap) {
-            if (context is RelativeTouchContext) {
+            if (context != null && context is RelativeTouchContext) {
                 context.destroyLocalCursorRenderer()
             }
         }
     }
 
-    fun refreshCursorMode() {
-        reconcileCursorMode()
-        updateRelativeCursorRenderers()
-        if (localModeActive) {
-            postApplyCurrentCursor()
+    fun refreshLocalCursorState(enabled: Boolean) {
+        val shouldRender = enabled && !prefConfig.enableNativeMousePointer
+
+        for (context in relativeTouchContextMap) {
+            if (context != null && context is RelativeTouchContext) {
+                context.setEnableLocalCursorRendering(shouldRender)
+            }
+        }
+        updateServiceState(enabled)
+    }
+
+    // ========== 光标与视频流同步 ==========
+
+    fun syncCursorWithStream() {
+        if (cursorOverlay == null) return
+
+        val x = streamView.x
+        val y = streamView.y
+        val w = streamView.width
+        val h = streamView.height
+
+        if (w == 0 || h == 0) return
+
+        val params = cursorOverlay.layoutParams
+
+        if (params is FrameLayout.LayoutParams) {
+            params.gravity = Gravity.TOP or Gravity.LEFT
+        }
+
+        var needLayout = false
+        if (params.width != w || params.height != h) {
+            params.width = w
+            params.height = h
+            needLayout = true
+        }
+
+        if (needLayout) {
+            cursorOverlay.layoutParams = params
+        }
+
+        cursorOverlay.pivotX = streamView.pivotX
+        cursorOverlay.pivotY = streamView.pivotY
+        cursorOverlay.scaleX = streamView.scaleX
+        cursorOverlay.scaleY = streamView.scaleY
+        cursorOverlay.x = x
+        cursorOverlay.y = y
+
+        initializeLocalCursorRenderers(w, h)
+
+        LimeLog.info("CursorFix: Sync executed: W=$w H=$h X=$x")
+    }
+
+    // ========== 光标网络服务 ==========
+
+    fun startService() {
+        if (isCursorNetworking) return
+        isCursorNetworking = true
+
+        cursorNetworkThread = Thread {
+            while (isCursorNetworking) {
+                try {
+                    val socket = Socket()
+                    cursorSocket = socket
+                    socket.connect(InetSocketAddress(computerIpAddress, CURSOR_PORT), 3000)
+                    socket.tcpNoDelay = true
+                    val dis = DataInputStream(socket.getInputStream())
+                    cursorSocketOutput = socket.getOutputStream()
+
+                    cursorCache.evictAll()
+
+                    // 新连接一律从未认证开始，然后立即提交令牌。
+                    // 这是重连路径的必经之处，因此重连后会自动重新认证。
+                    sidebandAuthenticated = false
+                    sendAuthRequest()
+
+                    while (isCursorNetworking) {
+                        val lenBytes = ByteArray(4)
+                        dis.readFully(lenBytes)
+                        val packetLen = (lenBytes[0].toInt() and 0xFF) or
+                                ((lenBytes[1].toInt() and 0xFF) shl 8) or
+                                ((lenBytes[2].toInt() and 0xFF) shl 16) or
+                                ((lenBytes[3].toInt() and 0xFF) shl 24)
+
+                        val bodyData = ByteArray(packetLen)
+                        dis.readFully(bodyData)
+
+                        val wrapped = ByteBuffer.wrap(bodyData)
+                        wrapped.order(ByteOrder.LITTLE_ENDIAN)
+
+                        val cursorHash = wrapped.int
+
+                        if (cursorHash == SidebandProtocol.MAGIC_HASH) {
+                            // 控制指令包: [Hash][CmdID][ReqID][PayloadLen][Payload...]
+                            handleSidebandCommand(wrapped, packetLen)
+                            continue
+                        }
+
+                        // 普通光标包: [Hash][HotX][HotY][Frames][Delay][PNG...]
+                        val hotX = wrapped.int
+                        val hotY = wrapped.int
+                        val frameCount = wrapped.int
+                        val frameDelay = wrapped.int
+
+                        val headerSize = 20
+                        val pngSize = packetLen - headerSize
+
+                        var targetBitmap: Bitmap?
+
+                        if (pngSize > 0) {
+                            targetBitmap = BitmapFactory.decodeByteArray(bodyData, headerSize, pngSize)
+                            if (targetBitmap != null) {
+                                cursorCache.put(cursorHash, targetBitmap)
+                            }
+                        } else {
+                            targetBitmap = cursorCache.get(cursorHash)
+                            if (targetBitmap == null) {
+                                LimeLog.warning("CursorNet: 缓存未命中! Hash: $cursorHash")
+                                continue
+                            }
+                        }
+
+                        if (targetBitmap != null) {
+                            val finalBmp = targetBitmap
+                            uiCallback.runOnUi { handleCursorUpdate(finalBmp, hotX, hotY, frameCount, frameDelay) }
+                        }
+                    }
+                } catch (e: Exception) {
+                    LimeLog.warning("CursorNet: Connection disconnected or failed: ${e.message}")
+                } finally {
+                    try { cursorSocket?.close() } catch (_: Exception) {}
+                    cursorSocket = null
+                    cursorSocketOutput = null
+                    // 认证随连接失效
+                    sidebandAuthenticated = false
+
+                    if (isCursorNetworking) {
+                        stopCurrentAnimation()
+                        restoreDefaultCursor()
+
+                        LimeLog.info("CursorNet: 2秒后重试连接...")
+                        try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
+                    }
+                }
+            }
+            LimeLog.info("CursorNet: 服务线程已退出")
+        }.also { it.start() }
+    }
+
+    /**
+     * 处理 PC 端发来的控制指令包
+     * 输入的 [wrapped] 已经读取了 Hash（MAGIC_HASH），位置在 CmdID 之前。
+     */
+    private fun handleSidebandCommand(wrapped: ByteBuffer, packetLen: Int) {
+        if (packetLen < SidebandProtocol.COMMAND_HEADER_SIZE) {
+            LimeLog.warning("Sideband: 控制包长度不足: $packetLen")
+            return
+        }
+        val cmdId = wrapped.int
+        val reqId = wrapped.int
+        val thirdField = wrapped.int
+
+        // ⚠ 老格式文本光标包（CmdID=2）必须在通用长度校验**之前**处理。
+        //
+        // 它的 body 是固定 20 字节：[Hash][CmdID=2][YPercent][0][0]，
+        // 第三个槽位是恒为 0 的填充，并不是 PayloadLen。而新格式控制包的
+        // body 是 16 + PayloadLen，所以老包永远算出 20 != 16+0，
+        // 会被下面那道校验判为畸形并丢弃 —— 表现就是 logcat 里刷屏的
+        // "PayloadLen 不匹配 declared=0 actual=4"，而插入符位置一条都送不出去。
+        if (cmdId == SidebandCmd.TEXT_CURSOR_STATE) {
+            // 老格式：reqId 槽位实际就是插入符位置，
+            // 单位是**万分比**（0..10000，不是百分比），-1 表示退出输入状态。
+            // 见 PC 端 CursorModule::UpdateTextCursorState。
+            val caretPerTenThousand = reqId
+            val l = textCaretListener
+            if (l != null) {
+                uiCallback.runOnUi { l.onTextCaretChanged(caretPerTenThousand) }
+            } else if (!warnedNoCaretListener) {
+                // 只警告一次：包确实收到了，但没人处理 —— 多半是输入法避让功能被关掉了
+                warnedNoCaretListener = true
+                LimeLog.warning("Sideband: 收到文本光标状态但无监听者（输入法避让未启用？）")
+            }
+            return
+        }
+
+        // 以下为新格式控制指令包：[Hash][CmdID][ReqID][PayloadLen][Payload...]
+        val payloadLen = thirdField
+        val expectedBodyLen = SidebandProtocol.COMMAND_HEADER_SIZE + payloadLen
+        if (packetLen != expectedBodyLen) {
+            LimeLog.warning("Sideband: PayloadLen 不匹配 cmd=$cmdId declared=$payloadLen actual=${packetLen - SidebandProtocol.COMMAND_HEADER_SIZE}")
+            return
+        }
+
+        val payload = if (payloadLen > 0) {
+            ByteArray(payloadLen).also { wrapped.get(it) }
+        } else {
+            ByteArray(0)
+        }
+
+        // 认证响应：只有 reqId 匹配本次认证请求时才在这里消费；
+        // 其余 AUTH_RESP（指令被拒的兜底响应）继续往下分发给各分发器
+        if (cmdId == SidebandCmd.AUTH_RESP) {
+            handleAuthResponse(reqId, payload)
+            if (reqId == AUTH_REQ_ID) return
+        }
+
+        // 分发给所有注册的分发器
+        for (dispatcher in commandDispatchers.values) {
+            try {
+                dispatcher.onCommand(cmdId, reqId, payload)
+            } catch (e: Exception) {
+                LimeLog.warning("Sideband: 分发器异常 cmdId=$cmdId: ${e.message}")
+            }
         }
     }
 
-    fun onConnectionStarted() {
-        connected = true
-        loggedUnsupportedHost = false
-        sessionGeneration.incrementAndGet()
-        clearCursorState()
-        reconcileCursorMode()
+    fun stopService() {
+        isCursorNetworking = false
+
+        cursorNetworkThread?.interrupt()
+
+        try { cursorSocket?.close() } catch (_: Exception) {}
+        cursorSocket = null
+
+        uiCallback.runOnUi {
+            if (!uiCallback.isActivityAlive()) return@runOnUi
+            restoreDefaultCursorOnUiThread()
+        }
+
+        LimeLog.info("CursorNet: 服务已停止")
     }
 
+    fun updateServiceState(shouldRun: Boolean) {
+        updateServiceState(shouldRun, null)
+    }
+
+    fun updateServiceState(shouldRun: Boolean, hostAddress: String?) {
+        if (hostAddress != null) {
+            computerIpAddress = hostAddress
+        }
+
+        if (shouldRun) {
+            if (!isCursorNetworking && computerIpAddress != null) {
+                LimeLog.info("CursorNet: Enabling cursor service during stream with host: $computerIpAddress")
+                startService()
+            }
+        } else {
+            if (isCursorNetworking) {
+                LimeLog.info("CursorNet: Disabling cursor service during stream")
+                stopService()
+            }
+        }
+    }
+
+    fun isServiceRunning(): Boolean = isCursorNetworking
+
+    // ========== 12.12.0 兼容接口（sideband 版主架构下为空实现/委托） ==========
+
+    /** 连接开始钩子（12.12.0 语义）。sideband 服务由 [ensureServiceRunning] 按需启动，无需动作。 */
+    fun onConnectionStarted() {}
+
+    /**
+     * 光标模式刷新（12.12.0 语义）。
+     * sideband 版无光标模式协商，触摸模式切换后仅需同步几何，因此委托 [syncCursorWithStream]。
+     */
+    fun refreshCursorMode() {
+        syncCursorWithStream()
+    }
+
+    /**
+     * 串流分辨率变化（12.12.0 语义）。
+     * sideband 版光标由服务端推送驱动，仅同步几何即可。
+     */
     fun onStreamResolutionChanged(width: Int, height: Int) {
-        if (width <= 0 || height <= 0) return
-        streamWidth = width
-        streamHeight = height
-        renderedCursorCache.evictAll()
-        postApplyCurrentCursor()
+        syncCursorWithStream()
     }
 
+    /**
+     * common-c 光标更新入口（12.12.0 语义）。
+     * sideband 版的光标帧由旁路通道 socket 驱动（见 [handleCursorUpdate]），此处忽略。
+     */
     fun onCursorUpdate(
         flags: Int,
         shapeId: Int,
@@ -130,375 +578,86 @@ class CursorServiceManager(
         hotspotX: Int,
         hotspotY: Int,
         bgraPixels: ByteArray?
-    ) {
-        if (!connected || !localModeActive || destroyed) return
+    ) {}
 
-        val generation = sessionGeneration.get()
-        val visible = flags and MoonBridge.LI_CURSOR_UPDATE_FLAG_VISIBLE != 0
-        val hasShape = flags and MoonBridge.LI_CURSOR_UPDATE_FLAG_SHAPE != 0
+    /** 销毁（12.12.0 语义）：停止旁路通道服务并清理光标呈现。 */
+    fun destroy() {
+        stopService()
+    }
+
+    // ========== 内部方法 ==========
+
+    private fun stopCurrentAnimation() {
+        animationHandler.removeCallbacksAndMessages(null)
+        currentAnimationTask = null
+    }
+
+    private fun handleCursorUpdate(spriteSheet: Bitmap, hotX: Int, hotY: Int, frameCount: Int, frameDelay: Int) {
+        stopCurrentAnimation()
+
+        if (frameCount <= 1) {
+            setSystemOrOverlayCursor(spriteSheet, hotX, hotY)
+            return
+        }
 
         try {
-            decodeExecutor.execute {
-                if (destroyed || generation != sessionGeneration.get()) return@execute
+            val singleFrameW = spriteSheet.width
+            val singleFrameH = spriteSheet.height / frameCount
 
-                val decodedShape = if (hasShape) {
-                    decodeShape(width, height, hotspotX, hotspotY, bgraPixels)
-                } else {
-                    null
-                }
-
-                uiCallback.runOnUi {
-                    if (!uiCallback.isActivityAlive() || destroyed ||
-                        generation != sessionGeneration.get() || !localModeActive) {
-                        return@runOnUi
-                    }
-
-                    if (decodedShape != null) {
-                        cursorCache.put(shapeId, decodedShape)
-                        renderedCursorCache.evictAll()
-                    } else if (hasShape) {
-                        LimeLog.warning("Cursor: rejected malformed shape id=$shapeId ${width}x$height")
-                        return@runOnUi
-                    }
-
-                    cancelCursorUpdateTimeout()
-                    currentShapeId = shapeId
-                    hostCursorVisible = visible
-                    applyCurrentCursorOnUiThread()
-                }
+            val frames = Array(frameCount) { i ->
+                Bitmap.createBitmap(spriteSheet, 0, i * singleFrameH, singleFrameW, singleFrameH)
             }
-        } catch (_: RejectedExecutionException) {
-            LimeLog.info("Cursor: ignored update after decoder shutdown")
+
+            currentAnimationTask = object : Runnable {
+                var index = 0
+                override fun run() {
+                    if (!isCursorNetworking) return
+                    setSystemOrOverlayCursor(frames[index], hotX, hotY)
+                    index = (index + 1) % frameCount
+                    animationHandler.postDelayed(this, if (frameDelay > 0) frameDelay.toLong() else 33L)
+                }
+            }.also { it.run() }
+        } catch (e: Exception) {
+            LimeLog.warning("CursorNet: 动画处理失败: ${e.message}")
+            setSystemOrOverlayCursor(spriteSheet, hotX, hotY)
         }
     }
 
-    fun syncCursorWithStream() {
-        if (cursorOverlay == null) return
-
-        val width = streamView.width
-        val height = streamView.height
-        if (width == 0 || height == 0) return
-
-        val params = cursorOverlay.layoutParams
-        if (params is FrameLayout.LayoutParams) {
-            params.gravity = Gravity.TOP or Gravity.LEFT
-        }
-
-        if (params.width != width || params.height != height) {
-            params.width = width
-            params.height = height
-            cursorOverlay.layoutParams = params
-            renderedCursorCache.evictAll()
-        }
-
-        cursorOverlay.pivotX = streamView.pivotX
-        cursorOverlay.pivotY = streamView.pivotY
-        cursorOverlay.scaleX = streamView.scaleX
-        cursorOverlay.scaleY = streamView.scaleY
-        cursorOverlay.x = streamView.x
-        cursorOverlay.y = streamView.y
-
-        initializeLocalCursorRenderers(width, height)
-        postApplyCurrentCursor()
-    }
-
-    /** Kept for existing lifecycle call sites while the old socket service is removed. */
-    fun stopService() {
-        val wasLocal = localModeActive
-        if (connected && wasLocal) {
-            MoonBridge.setCursorMode(MoonBridge.LI_CURSOR_MODE_VIDEO)
-        }
-
-        connected = false
-        localModeActive = false
-        sessionGeneration.incrementAndGet()
-        cancelCursorUpdateTimeout()
-        clearCursorState()
-        updateRelativeCursorRenderers()
-        restoreDefaultCursor()
-    }
-
-    fun destroy() {
-        if (destroyed) return
-        destroyed = true
-        stopService()
-        decodeExecutor.shutdownNow()
-        destroyLocalCursorRenderers()
-    }
-
-    fun isServiceRunning(): Boolean = localModeActive
-
-    private fun shouldUseLocalMode(): Boolean {
-        return CursorModePolicy.shouldUseLocalMode(
-            nativePointerSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N,
-            nativePointerEnabled = prefConfig.enableNativeMousePointer,
-            touchpadEnabled = prefConfig.touchscreenTrackpad,
-            localCursorEnabled = prefConfig.enableLocalCursorRendering,
-            hasCursorOverlay = cursorOverlay != null
-        )
-    }
-
-    private fun shouldRenderOverlay(): Boolean {
-        return CursorModePolicy.shouldRenderTouchpadOverlay(
-            localModeActive = localModeActive,
-            nativePointerSupported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N,
-            touchpadEnabled = prefConfig.touchscreenTrackpad,
-            localCursorEnabled = prefConfig.enableLocalCursorRendering,
-            nativePointerEnabled = prefConfig.enableNativeMousePointer
-        )
-    }
-
-    private fun reconcileCursorMode() {
-        if (!connected || destroyed) return
-
-        val shouldUseLocal = shouldUseLocalMode()
-        if (shouldUseLocal == localModeActive) return
-
-        if (!shouldUseLocal) {
-            cancelCursorUpdateTimeout()
-            if (localModeActive) {
-                MoonBridge.setCursorMode(MoonBridge.LI_CURSOR_MODE_VIDEO)
-            }
-            localModeActive = false
-            hostCursorVisible = false
-            updateRelativeCursorRenderers()
-            restoreDefaultCursor()
-            return
-        }
-
-        val featureFlags = MoonBridge.getHostFeatureFlags()
-        if (featureFlags and MoonBridge.LI_FF_CURSOR_SHAPE == 0) {
-            logUnsupportedHostOnce("feature flag unavailable")
-            localModeActive = false
-            updateRelativeCursorRenderers()
-            restoreDefaultCursor()
-            return
-        }
-
-        val result = MoonBridge.setCursorMode(MoonBridge.LI_CURSOR_MODE_LOCAL)
-        if (result == MoonBridge.LI_CURSOR_MODE_OK) {
-            localModeActive = true
-            hostCursorVisible = false
-            currentShapeId = null
-            hideLocalPresentation()
-            updateRelativeCursorRenderers()
-            scheduleCursorUpdateTimeout()
-            LimeLog.info("Cursor: local rendering mode enabled")
+    private fun setSystemOrOverlayCursor(bitmap: Bitmap, hotX: Int, hotY: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && prefConfig.enableNativeMousePointer) {
+            try {
+                val pointerIcon = PointerIcon.create(bitmap, hotX.toFloat(), hotY.toFloat())
+                streamView.pointerIcon = pointerIcon
+            } catch (_: Exception) {}
         } else {
-            localModeActive = false
-            logUnsupportedHostOnce("mode negotiation failed: $result")
-            updateRelativeCursorRenderers()
-            restoreDefaultCursor()
+            cursorOverlay?.setCursorBitmap(bitmap, hotX, hotY)
         }
-    }
-
-    private fun logUnsupportedHostOnce(reason: String) {
-        if (loggedUnsupportedHost) return
-        loggedUnsupportedHost = true
-        LimeLog.warning("Cursor: using host-composited cursor ($reason)")
-        uiCallback.runOnUi {
-            if (uiCallback.isActivityAlive()) {
-                uiCallback.onLocalCursorFallback()
-            }
-        }
-    }
-
-    private fun scheduleCursorUpdateTimeout() {
-        cancelCursorUpdateTimeout()
-        val generation = sessionGeneration.get()
-        cursorUpdateTimeout = Runnable {
-            if (!connected || !localModeActive || generation != sessionGeneration.get()) return@Runnable
-            LimeLog.warning("Cursor: no update received after enabling local mode")
-            MoonBridge.setCursorMode(MoonBridge.LI_CURSOR_MODE_VIDEO)
-            localModeActive = false
-            hostCursorVisible = false
-            updateRelativeCursorRenderers()
-            restoreDefaultCursor()
-            logUnsupportedHostOnce("cursor update timeout")
-        }.also { mainHandler.postDelayed(it, CURSOR_UPDATE_TIMEOUT_MS) }
-    }
-
-    private fun cancelCursorUpdateTimeout() {
-        cursorUpdateTimeout?.let(mainHandler::removeCallbacks)
-        cursorUpdateTimeout = null
-    }
-
-    private fun updateRelativeCursorRenderers() {
-        val enabled = shouldRenderOverlay()
-        for (context in relativeTouchContextMap) {
-            if (context is RelativeTouchContext) {
-                context.setEnableLocalCursorRendering(enabled)
-            }
-        }
-    }
-
-    private fun decodeShape(
-        width: Int,
-        height: Int,
-        hotspotX: Int,
-        hotspotY: Int,
-        pixels: ByteArray?
-    ): CursorShape? {
-        if (width !in 1..MAX_CURSOR_DIMENSION || height !in 1..MAX_CURSOR_DIMENSION ||
-            hotspotX !in 0 until width || hotspotY !in 0 until height ||
-            pixels == null || pixels.size != width * height * 4) {
-            return null
-        }
-
-        val colors = CursorPixelConverter.bgraToArgb(pixels)
-        val bitmap = Bitmap.createBitmap(colors, width, height, Bitmap.Config.ARGB_8888)
-        return CursorShape(bitmap, hotspotX, hotspotY)
-    }
-
-    private fun postApplyCurrentCursor() {
-        uiCallback.runOnUi {
-            if (uiCallback.isActivityAlive() && !destroyed) {
-                applyCurrentCursorOnUiThread()
-            }
-        }
-    }
-
-    private fun applyCurrentCursorOnUiThread() {
-        if (!localModeActive || !hostCursorVisible) {
-            hideLocalPresentation()
-            return
-        }
-
-        val shapeId = currentShapeId ?: run {
-            hideLocalPresentation()
-            return
-        }
-        val source = cursorCache.get(shapeId) ?: run {
-            hideLocalPresentation()
-            return
-        }
-        val shape = scaleShapeForView(shapeId, source)
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && prefConfig.enableNativeMousePointer) {
-            try {
-                streamView.pointerIcon = PointerIcon.create(
-                    shape.bitmap,
-                    shape.hotspotX.toFloat(),
-                    shape.hotspotY.toFloat()
-                )
-            } catch (e: Exception) {
-                LimeLog.warning("Cursor: failed to apply native pointer: ${e.message}")
-            }
-        } else if (shouldRenderOverlay()) {
-            cursorOverlay?.setCursorBitmap(shape.bitmap, shape.hotspotX, shape.hotspotY)
-            cursorOverlay?.setHostCursorVisible(true)
-        }
-    }
-
-    private fun scaleShapeForView(shapeId: Int, source: CursorShape): CursorShape {
-        val viewWidth = streamView.width.coerceAtLeast(1)
-        val viewHeight = streamView.height.coerceAtLeast(1)
-        val key = RenderKey(shapeId, viewWidth, viewHeight, streamWidth, streamHeight)
-        renderedCursorCache.get(key)?.let { return it }
-
-        val scaleX = viewWidth.toFloat() / streamWidth.toFloat()
-        val scaleY = viewHeight.toFloat() / streamHeight.toFloat()
-        val targetWidth = (source.bitmap.width * scaleX).roundToInt().coerceAtLeast(1)
-        val targetHeight = (source.bitmap.height * scaleY).roundToInt().coerceAtLeast(1)
-        if (targetWidth == source.bitmap.width && targetHeight == source.bitmap.height) {
-            return source
-        }
-        val scaled = Bitmap.createScaledBitmap(source.bitmap, targetWidth, targetHeight, true)
-        val result = CursorShape(
-            scaled,
-            (source.hotspotX * scaleX).roundToInt().coerceIn(0, targetWidth - 1),
-            (source.hotspotY * scaleY).roundToInt().coerceIn(0, targetHeight - 1)
-        )
-        renderedCursorCache.put(key, result)
-        return result
-    }
-
-    private fun bitmapSizeKb(bitmap: Bitmap): Int {
-        return ((bitmap.allocationByteCount.toLong() + 1023L) / 1024L)
-            .coerceIn(1L, Int.MAX_VALUE.toLong())
-            .toInt()
-    }
-
-    private fun hideLocalPresentation() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && prefConfig.enableNativeMousePointer) {
-            try {
-                streamView.pointerIcon = PointerIcon.getSystemIcon(
-                    streamView.context,
-                    PointerIcon.TYPE_NULL
-                )
-            } catch (_: Exception) {
-            }
-        }
-        cursorOverlay?.setHostCursorVisible(false)
     }
 
     private fun restoreDefaultCursor() {
-        uiCallback.runOnUi {
-            if (!uiCallback.isActivityAlive()) return@runOnUi
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && prefConfig.enableNativeMousePointer) {
-                try {
-                    streamView.pointerIcon = PointerIcon.getSystemIcon(
-                        streamView.context,
-                        PointerIcon.TYPE_ARROW
-                    )
-                } catch (_: Exception) {
-                }
-            }
-            cursorOverlay?.setHostCursorVisible(false)
+        uiCallback.runOnUi { restoreDefaultCursorOnUiThread() }
+    }
+
+    private fun restoreDefaultCursorOnUiThread() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && prefConfig.enableNativeMousePointer) {
+            try {
+                streamView.pointerIcon = PointerIcon.getSystemIcon(
+                    streamView.context, PointerIcon.TYPE_ARROW
+                )
+            } catch (_: Exception) {}
+        } else {
             cursorOverlay?.resetToDefault()
         }
     }
 
-    private fun clearCursorState() {
-        hostCursorVisible = false
-        currentShapeId = null
-        cursorCache.evictAll()
-        renderedCursorCache.evictAll()
-    }
-
     companion object {
-        private const val MAX_CURSOR_DIMENSION = 256
-        private const val CURSOR_UPDATE_TIMEOUT_MS = 1500L
-        private const val SOURCE_CURSOR_CACHE_KB = 8 * 1024
-        private const val RENDERED_CURSOR_CACHE_KB = 8 * 1024
-    }
-}
+        private const val CURSOR_PORT = 5005
 
-internal object CursorModePolicy {
-    fun shouldUseLocalMode(
-        nativePointerSupported: Boolean,
-        nativePointerEnabled: Boolean,
-        touchpadEnabled: Boolean,
-        localCursorEnabled: Boolean,
-        hasCursorOverlay: Boolean
-    ): Boolean {
-        val nativePointer = nativePointerSupported && nativePointerEnabled
-        val touchpadOverlay = touchpadEnabled && localCursorEnabled && hasCursorOverlay
-        return nativePointer || touchpadOverlay
-    }
-
-    fun shouldRenderTouchpadOverlay(
-        localModeActive: Boolean,
-        nativePointerSupported: Boolean,
-        touchpadEnabled: Boolean,
-        localCursorEnabled: Boolean,
-        nativePointerEnabled: Boolean
-    ): Boolean {
-        return localModeActive && touchpadEnabled && localCursorEnabled &&
-                !(nativePointerSupported && nativePointerEnabled)
-    }
-}
-
-internal object CursorPixelConverter {
-    fun bgraToArgb(pixels: ByteArray): IntArray {
-        require(pixels.size % 4 == 0) { "BGRA payload length must be divisible by 4" }
-        return IntArray(pixels.size / 4) { index ->
-            val offset = index * 4
-            val b = pixels[offset].toInt() and 0xFF
-            val g = pixels[offset + 1].toInt() and 0xFF
-            val r = pixels[offset + 2].toInt() and 0xFF
-            val a = pixels[offset + 3].toInt() and 0xFF
-            (a shl 24) or (r shl 16) or (g shl 8) or b
-        }
+        /**
+         * 认证请求专用的 reqId。
+         * 取一个 DisplayControlManager 的 nextReqId（从 1 递增）不可能达到的值，
+         * 避免与业务请求撞号；也不能用 0，那是 PC 端主动推送的保留值。
+         */
+        private const val AUTH_REQ_ID = Int.MAX_VALUE
     }
 }

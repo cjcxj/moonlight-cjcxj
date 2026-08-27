@@ -2227,6 +2227,11 @@ class GameMenu(
             showChevron = true
         ))
 
+        normalOptions.add(MenuOption(getString(R.string.game_menu_display_control),
+            false, { showDisplayControlMenu() }, "game_menu_display_control",
+            isShowIcon = true, isKeepDialog = true, showChevron = true
+        ))
+
         normalOptions.add(MenuOption(getString(R.string.game_menu_disconnect), true,
             { game.disconnect() }, "game_menu_disconnect", true))
 
@@ -2265,6 +2270,389 @@ class GameMenu(
         runnable = Runnable { game.setPerformanceOverlayMode(mode) }
     )
 
+    fun lockAndDisconnectWithDelay() {
+        sendKeys(shortArrayOf(KeyboardTranslator.VK_LWIN.s(), KeyboardTranslator.VK_L.s()))
+        disconnectAndQuit()
+    }
+
+    // ========== 显示器控制（旁路通道） ==========
+
+    /** 当前正在浏览的显示器列表（由列表响应填充） */
+    private var displayListCache: List<com.limelight.sideband.DisplayControlManager.DisplayInfo> = emptyList()
+    /** 当前正在浏览的显示器（详情页用） */
+    private var displayDetailTarget: com.limelight.sideband.DisplayControlManager.DisplayInfo? = null
+    /** 显示器控制监听器，进入菜单时注册，离开时注销 */
+    private var displayListener: com.limelight.sideband.DisplayControlManager.DisplayListener? = null
+
+    /**
+     * 显示"显示器控制"主菜单：触发请求并显示加载占位。
+     * 如果旁路通道未连接，会按需启动服务并等待连接建立。
+     */
+    private fun showDisplayControlMenu() {
+        ensureDisplayListener()
+        // 显示加载中子菜单
+        val loadingOption = MenuOption(getString(R.string.game_menu_display_loading), false, null, null, false)
+        val refreshOption = MenuOption(getString(R.string.game_menu_display_refresh), false,
+            { requestDisplayListAndShow() }, "game_menu_display_control", false, isKeepDialog = true)
+        showSubMenu(getString(R.string.game_menu_display_control), arrayOf(loadingOption, refreshOption))
+
+        // 按需启动旁路通道
+        if (!game.cursorServiceManager.isSidebandConnected()) {
+            val host = game.currentHostAddress
+            if (!game.cursorServiceManager.ensureServiceRunning(host)) {
+                showDisplayListResult(emptyList(), "未获取到 PC 主机地址")
+                return
+            }
+            // 等待连接建立后再请求
+            waitForConnectionAndRequestList()
+        } else {
+            requestDisplayListAndShow()
+        }
+    }
+
+    /**
+     * 轮询等待旁路通道连接建立，然后请求显示器列表。
+     * 超时（5秒）后显示错误。
+     */
+    private fun waitForConnectionAndRequestList(timeoutMs: Long = 5000L) {
+        val startTime = System.currentTimeMillis()
+        val pollRunnable = object : Runnable {
+            override fun run() {
+                if (!isShowing()) return  // 菜单已关闭，停止轮询
+                if (game.cursorServiceManager.isSidebandConnected()) {
+                    requestDisplayListAndShow()
+                } else if (System.currentTimeMillis() - startTime > timeoutMs) {
+                    showDisplayListResult(emptyList(),
+                        "连接 PC 旁路服务超时（请确认 moonlight-sideband.exe 正在运行）")
+                } else {
+                    handler.postDelayed(this, 300)
+                }
+            }
+        }
+        handler.post(pollRunnable)
+    }
+
+    /**
+     * 请求显示器列表并刷新当前子菜单内容。
+     */
+    private fun requestDisplayListAndShow() {
+        ensureDisplayListener()
+        game.displayControlManager.requestDisplayList()
+    }
+
+    /**
+     * 显示器列表响应回调（由 [displayListener] 在主线程派发）。
+     */
+    private fun showDisplayListResult(
+        displays: List<com.limelight.sideband.DisplayControlManager.DisplayInfo>,
+        error: String?
+    ) {
+        displayListCache = displays
+        val options = mutableListOf<MenuOption>()
+
+        if (error != null) {
+            options.add(MenuOption(game.getString(R.string.game_menu_display_error, error), false, null, null, false))
+        } else if (displays.isEmpty()) {
+            options.add(MenuOption(getString(R.string.game_menu_display_empty), false, null, null, false))
+        } else {
+            for (d in displays) {
+                val statusTag = when {
+                    d.isPrimary -> " [当前屏幕]"
+                    d.isActive -> ""
+                    else -> " (未启用)"
+                }
+                val resInfo = if (d.isActive && d.width > 0) {
+                    "  ${d.width}x${d.height}@${d.refreshRate}Hz"
+                } else ""
+                val label = "${d.name}${resInfo}${statusTag}"
+                options.add(MenuOption(label, false,
+                    { showDisplayDetailMenu(d) }, null, false, isKeepDialog = true, showChevron = true))
+            }
+        }
+
+        options.add(MenuOption(getString(R.string.game_menu_display_refresh), false,
+            { requestDisplayListAndShow() }, "game_menu_display_control", false, isKeepDialog = true))
+
+        updateCurrentMenuPage(getString(R.string.game_menu_display_control), options)
+    }
+
+    /**
+     * 显示单个显示器的详情菜单：设为主显示器 / 修改分辨率 / 修改缩放。
+     */
+    private fun showDisplayDetailMenu(d: com.limelight.sideband.DisplayControlManager.DisplayInfo) {
+        displayDetailTarget = d
+        val options = mutableListOf<MenuOption>()
+
+        // 当前状态信息（不可点击）
+        val infoText = if (d.isActive && d.width > 0) {
+            buildString {
+                append("${d.width}x${d.height} @ ${d.refreshRate}Hz")
+                if (d.scale != 100) append("  缩放 ${d.scale}%")
+                if (d.isPrimary) append("  [当前屏幕]")
+            }
+        } else {
+            "未启用（启用后可修改分辨率与缩放）"
+        }
+        options.add(MenuOption(infoText, false, null, null, false, isKeepDialog = true))
+
+        if (d.isPrimary && d.isActive) {
+            options.add(MenuOption(getString(R.string.game_menu_display_already_primary), false, null, null, false, isKeepDialog = true))
+        } else {
+            options.add(MenuOption(getString(R.string.game_menu_display_set_primary), false,
+                { confirmSwitchDisplay(d) }, null, false, isKeepDialog = true))
+        }
+
+        // 未启用（不在桌面中）的显示器不提供分辨率与缩放修改：
+        // 这两项对非活跃显示器都不成立 —— PC 端设分辨率会直接返回 not_active，
+        // 设缩放依赖的 CCD DPI 接口对不在桌面中的 target 也无法生效。
+        // 与其让用户点进去、等一次往返、再收到一个失败提示，不如根本不显示。
+        // 上面的状态行已写明"启用后可修改分辨率与缩放"，不至于让人以为功能缺失。
+        if (d.isActive) {
+            options.add(MenuOption(getString(R.string.game_menu_display_change_mode), false,
+                { showDisplayModeMenu(d) }, null, false, isKeepDialog = true, showChevron = true))
+
+            options.add(MenuOption(getString(R.string.game_menu_display_change_scale), false,
+                { showDisplayScaleMenu(d) }, null, false, isKeepDialog = true, showChevron = true))
+        }
+
+        val title = d.name
+        showSubMenu(title, options.toTypedArray())
+    }
+
+    /**
+     * 请求某显示器支持的显示模式列表。
+     */
+    private fun showDisplayModeMenu(d: com.limelight.sideband.DisplayControlManager.DisplayInfo) {
+        ensureDisplayListener()
+        // 显示加载中
+        showSubMenu(getString(R.string.game_menu_display_change_mode),
+            arrayOf(MenuOption(getString(R.string.game_menu_display_loading_modes), false, null, null, false)))
+        game.displayControlManager.requestDisplayModes(d.id)
+    }
+
+    /**
+     * 模式列表响应回调：按分辨率分组展示。
+     */
+    private fun showDisplayModeList(
+        d: com.limelight.sideband.DisplayControlManager.DisplayInfo,
+        modes: List<com.limelight.sideband.DisplayControlManager.DisplayMode>,
+        error: String?
+    ) {
+        val options = mutableListOf<MenuOption>()
+        if (error != null) {
+            options.add(MenuOption(game.getString(R.string.game_menu_display_error, error), false, null, null, false))
+        } else if (modes.isEmpty()) {
+            options.add(MenuOption(getString(R.string.game_menu_display_no_modes), false, null, null, false))
+        } else {
+            // 按分辨率分组
+            val grouped = modes.groupBy { it.width to it.height }
+                .toSortedMap(compareByDescending<Pair<Int, Int>> { it.first }.thenByDescending { it.second })
+
+            for ((res, modeList) in grouped) {
+                val (w, h) = res
+                val refreshRates = modeList.map { it.refreshRate }.distinct().sortedDescending()
+                val isCurrent = (w == d.width && h == d.height)
+                val label = if (isCurrent && refreshRates.size == 1 && refreshRates[0] == d.refreshRate) {
+                    game.getString(R.string.game_menu_display_mode_current, w, h, d.refreshRate)
+                } else {
+                    "$w x $h"
+                }
+                options.add(MenuOption(label, false,
+                    { showRefreshRateMenu(d, w, h, refreshRates) },
+                    null, false, isKeepDialog = true, showChevron = true))
+            }
+        }
+
+        updateCurrentMenuPage(getString(R.string.game_menu_display_change_mode), options)
+    }
+
+    /**
+     * 选择某分辨率下的刷新率。
+     */
+    private fun showRefreshRateMenu(
+        d: com.limelight.sideband.DisplayControlManager.DisplayInfo,
+        w: Int, h: Int,
+        refreshRates: List<Int>
+    ) {
+        val options = refreshRates.map { r ->
+            val label = if (r == d.refreshRate && w == d.width && h == d.height) {
+                game.getString(R.string.game_menu_display_mode_current, w, h, r)
+            } else {
+                "$r Hz"
+            }
+            MenuOption(label, false,
+                { confirmSetDisplayMode(d, w, h, r) },
+                null, false, isKeepDialog = true)
+        }.toTypedArray()
+
+        showSubMenu(getString(R.string.game_menu_display_select_refresh), options)
+    }
+
+    /**
+     * 确认应用显示模式。
+     */
+    private fun confirmSetDisplayMode(
+        d: com.limelight.sideband.DisplayControlManager.DisplayInfo,
+        w: Int, h: Int, refresh: Int
+    ) {
+        AlertDialog.Builder(game)
+            .setMessage(game.getString(R.string.game_menu_display_mode_confirm, w, h, refresh))
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                Toast.makeText(game, R.string.game_menu_display_mode_setting, Toast.LENGTH_SHORT).show()
+                game.displayControlManager.setDisplayMode(d.id, w, h, refresh)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /**
+     * 显示缩放选项菜单。
+     */
+    private fun showDisplayScaleMenu(d: com.limelight.sideband.DisplayControlManager.DisplayInfo) {
+        val scales = listOf(100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500)
+        val options = scales.map { s ->
+            val label = if (s == d.scale) {
+                game.getString(R.string.game_menu_display_scale_current, s)
+            } else {
+                "$s%"
+            }
+            MenuOption(label, false,
+                { confirmSetDisplayScale(d, s) },
+                null, false, isKeepDialog = true)
+        }.toTypedArray()
+
+        showSubMenu(getString(R.string.game_menu_display_change_scale), options)
+    }
+
+    /**
+     * 确认设置缩放，附带警告信息。
+     */
+    private fun confirmSetDisplayScale(
+        d: com.limelight.sideband.DisplayControlManager.DisplayInfo,
+        scale: Int
+    ) {
+        AlertDialog.Builder(game)
+            .setMessage(game.getString(R.string.game_menu_display_scale_confirm, scale) + "\n\n" +
+                    getString(R.string.game_menu_display_scale_warning))
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                game.displayControlManager.setDisplayScale(d.id, scale)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /**
+     * 确认切换主显示器。
+     */
+    private fun confirmSwitchDisplay(d: com.limelight.sideband.DisplayControlManager.DisplayInfo) {
+        AlertDialog.Builder(game)
+            .setMessage(game.getString(R.string.game_menu_display_switch_confirm, d.name))
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                Toast.makeText(game, R.string.game_menu_display_switching, Toast.LENGTH_SHORT).show()
+                game.displayControlManager.switchDisplay(d.id)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    /**
+     * 确保监听器已注册（仅注册一次）。
+     */
+    private fun ensureDisplayListener() {
+        if (displayListener != null) return
+        val l = object : com.limelight.sideband.DisplayControlManager.DisplayListener {
+            override fun onDisplayList(
+                displays: List<com.limelight.sideband.DisplayControlManager.DisplayInfo>,
+                error: String?
+            ) {
+                if (!isShowing()) return
+                showDisplayListResult(displays, error)
+            }
+
+            override fun onDisplaySwitched(displayId: String, success: Boolean, error: String?) {
+                if (success) {
+                    val name = displayListCache.firstOrNull { it.id == displayId }?.name ?: displayId
+                    Toast.makeText(game, game.getString(R.string.game_menu_display_switch_success, name),
+                        Toast.LENGTH_SHORT).show()
+                    // 刷新列表
+                    requestDisplayListAndShow()
+                } else {
+                    Toast.makeText(game,
+                        game.getString(R.string.game_menu_display_switch_failed, error ?: ""),
+                        Toast.LENGTH_LONG).show()
+                }
+            }
+
+            override fun onCurrentDisplayChanged(display: com.limelight.sideband.DisplayControlManager.CurrentDisplay?) {
+                // 主显示器变化推送（PC 主动通知）
+                if (display != null) {
+                    requestDisplayListAndShow()
+                }
+            }
+
+            override fun onDisplayModes(
+                displayId: String,
+                modes: List<com.limelight.sideband.DisplayControlManager.DisplayMode>,
+                error: String?
+            ) {
+                if (!isShowing()) return
+                val target = displayDetailTarget
+                if (target == null || target.id != displayId) {
+                    // 目标已变，忽略
+                    return
+                }
+                showDisplayModeList(target, modes, error)
+            }
+
+            override fun onDisplayModeSet(
+                displayId: String, w: Int, h: Int, refresh: Int,
+                success: Boolean, error: String?
+            ) {
+                if (success) {
+                    Toast.makeText(game,
+                        game.getString(R.string.game_menu_display_mode_set_ok, w, h, refresh),
+                        Toast.LENGTH_SHORT).show()
+                    // 刷新列表（模式可能已改变当前分辨率）
+                    requestDisplayListAndShow()
+                } else {
+                    Toast.makeText(game,
+                        game.getString(R.string.game_menu_display_mode_set_failed, error ?: ""),
+                        Toast.LENGTH_LONG).show()
+                }
+            }
+
+            override fun onDisplayScaleSet(
+                displayId: String, scale: Int, success: Boolean,
+                requiresSignOut: Boolean, error: String?
+            ) {
+                if (success) {
+                    Toast.makeText(game,
+                        game.getString(R.string.game_menu_display_scale_set_ok, scale),
+                        Toast.LENGTH_LONG).show()
+                } else {
+                    Toast.makeText(game,
+                        game.getString(R.string.game_menu_display_scale_set_failed, error ?: ""),
+                        Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        displayListener = l
+        game.displayControlManager.addListener(l)
+    }
+
+    /**
+     * 原地刷新当前子菜单页（对话框已打开时不压栈，否则退化为新开对话框）。
+     * 从旧 com.limelight.GameMenu 一并迁移过来，显示器列表刷新依赖它。
+     */
+    private fun updateCurrentMenuPage(title: String, options: List<MenuOption>) {
+        val dialog = activeDialog
+        if (dialog != null && dialog.isShowing) {
+            showMenuPage(MenuPage(title, options), pushCurrent = false)
+        } else {
+            showMenuDialog(title, options.toTypedArray(), emptyArray())
+        }
+    }
+
     /**
      * 构建超级菜单选项
      */
@@ -2302,6 +2690,7 @@ class GameMenu(
             "game_menu_toggle_virtual_controller" to R.drawable.ic_controller_cute,
             "game_menu_disconnect" to R.drawable.ic_disconnect_cute,
             "game_menu_send_keys" to R.drawable.ic_send_keys_cute,
+            "game_menu_display_control" to R.drawable.ic_display_control,
             "game_menu_toggle_host_keyboard" to R.drawable.ic_host_keyboard,
             "game_menu_disconnect_and_quit" to R.drawable.ic_btn_quit,
             "game_menu_cancel" to R.drawable.ic_cancel_cute,

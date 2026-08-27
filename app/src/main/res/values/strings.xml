@@ -2159,4 +2159,40 @@ Tap again to replace it.</string>
     <string name="summary_seekbar_bitrate_baseline">Adaptive bitrate starts here and adjusts around this value. The selected ABR mode controls the minimum and maximum range.</string>
     <string name="summary_checkbox_enable_audiofx_passthrough">Unavailable while audio passthrough is enabled because passthrough bypasses system audio effects.</string>
     <string name="summary_checkbox_enable_spatializer_passthrough">Unavailable while audio passthrough is enabled because passthrough bypasses Android spatial audio.</string>
+
+    <!-- ========== Display Control (Sideband) ========== -->
+    <string name="game_menu_display_control">Display Control</string>
+    <string name="game_menu_display_loading">Loading displays…</string>
+    <string name="game_menu_display_refresh">Refresh</string>
+    <string name="game_menu_display_empty">No displays found</string>
+    <string name="game_menu_display_error">Error: %1$s</string>
+    <string name="game_menu_display_already_primary">Already primary</string>
+    <string name="game_menu_display_switch_confirm">Set \"%1$s\" as primary display?</string>
+    <string name="game_menu_display_switching">Switching primary display…</string>
+    <string name="game_menu_display_switch_success">Primary display switched to %1$s</string>
+    <string name="game_menu_display_switch_failed">Switch failed: %1$s</string>
+    <string name="game_menu_display_set_primary">Set as primary display</string>
+    <string name="game_menu_display_change_mode">Change resolution / refresh rate</string>
+    <string name="game_menu_display_change_scale">Change scaling</string>
+    <string name="game_menu_display_loading_modes">Loading supported modes…</string>
+    <string name="game_menu_display_no_modes">No supported modes</string>
+    <string name="game_menu_display_select_refresh">Select refresh rate</string>
+    <string name="game_menu_display_mode_current">%1$dx%2$d @ %3$dHz (Current)</string>
+    <string name="game_menu_display_mode_confirm">Apply %1$dx%2$d @ %3$dHz?</string>
+    <string name="game_menu_display_mode_setting">Applying mode…</string>
+    <string name="game_menu_display_mode_set_ok">Mode applied: %1$dx%2$d @ %3$dHz</string>
+    <string name="game_menu_display_mode_set_failed">Failed to apply mode: %1$s</string>
+    <string name="game_menu_display_scale_current">%1$d%% (Current)</string>
+    <string name="game_menu_display_scale_confirm">Set scaling to %1$d%%?</string>
+    <string name="game_menu_display_scale_warning">Note: scaling change requires sign-out / sign-in to take effect.</string>
+    <string name="game_menu_display_scale_set_ok">Scaling set to %1$d%%. Sign out and sign back in for it to take effect.</string>
+    <string name="game_menu_display_scale_set_failed">Failed to set scaling: %1$s</string>
+    <!-- Sideband service auth -->
+    <string name="title_sideband_token">Sideband service token</string>
+    <string name="summary_sideband_token">Required to switch monitors, change resolution or scaling. Copy it from token= in moonlight_sideband.ini on your PC. Leave empty to keep cursor and read-only queries working.</string>
+    <string name="dialog_message_sideband_token">On the PC, right-click the moonlight-sideband tray icon and choose "Open config file", then paste the 32-character value of token= here.</string>
+    <string name="title_enable_keyboard_view_lift">Enable keyboard anti-occlusion</string>
+    <string name="summary_enable_keyboard_view_lift">When the keyboard is open, automatically lift the stream so it does not cover the PC text cursor and IME candidate window. Requires the sideband service for the cursor position.</string>
+    <string name="title_keyboard_height_threshold">Keyboard height threshold</string>
+    <string name="summary_keyboard_height_threshold">How much of the screen height the keyboard occupies (default 55%). The view lifts when the cursor would fall behind it.</string>
 </resources>

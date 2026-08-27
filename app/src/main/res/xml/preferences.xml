@@ -838,6 +838,36 @@
             android:text="ms"
             android:title="@string/title_seekbar_double_tap_time_threshold" />
         <CheckBoxPreference
+            android:key="pref_enable_local_cursor_rendering"
+            android:title="@string/title_local_cursor_rendering"
+            android:summary="@string/summary_local_cursor_rendering"
+            android:defaultValue="false" />
+        <EditTextPreference
+            android:key="pref_sideband_token"
+            android:title="@string/title_sideband_token"
+            android:summary="@string/summary_sideband_token"
+            android:dialogTitle="@string/title_sideband_token"
+            android:dialogMessage="@string/dialog_message_sideband_token"
+            android:defaultValue="" />
+        <CheckBoxPreference
+            android:key="pref_enable_keyboard_view_lift"
+            android:title="@string/title_enable_keyboard_view_lift"
+            android:summary="@string/summary_enable_keyboard_view_lift"
+            android:defaultValue="false" />
+        <com.limelight.preferences.SeekBarPreference
+            android:key="seekbar_keyboard_height_threshold"
+            android:dependency="pref_enable_keyboard_view_lift"
+            android:dialogMessage="@string/summary_keyboard_height_threshold"
+            seekbar:min="0"
+            android:max="100"
+            seekbar:step="1"
+            seekbar:keyStep="1"
+            seekbar:divisor="1"
+            android:defaultValue="55"
+            android:summary="@string/summary_keyboard_height_threshold"
+            android:text="%"
+            android:title="@string/title_keyboard_height_threshold" />
+        <CheckBoxPreference
             android:key="checkbox_special_key_map"
             android:title="@string/title_special_key_map"
             android:summary="@string/summary_special_key_map"

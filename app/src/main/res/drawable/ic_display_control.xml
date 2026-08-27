@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+
+    <!-- 显示器外框 -->
+    <path
+        android:fillColor="#E1F5FE"
+        android:strokeColor="#0288D1"
+        android:strokeWidth="3.5"
+        android:strokeLineJoin="round"
+        android:pathData="M 6 8 L 42 8 Q 44 8 44 10 L 44 34 Q 44 36 42 36 L 6 36 Q 4 36 4 34 L 4 10 Q 4 8 6 8 Z" />
+    <!-- 屏幕内容线 -->
+    <path
+        android:strokeColor="#0288D1"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M10 14 L34 14" />
+    <path
+        android:strokeColor="#0288D1"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M10 20 L28 20" />
+    <path
+        android:strokeColor="#0288D1"
+        android:strokeWidth="2.5"
+        android:strokeLineCap="round"
+        android:pathData="M10 26 L22 26" />
+    <!-- 支架 -->
+    <path
+        android:fillColor="#0288D1"
+        android:strokeColor="#0288D1"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:strokeLineJoin="round"
+        android:pathData="M20 36 L28 36 L26 42 L22 42 Z" />
+    <!-- 底座 -->
+    <path
+        android:fillColor="#0288D1"
+        android:strokeColor="#0288D1"
+        android:strokeWidth="3"
+        android:strokeLineCap="round"
+        android:pathData="M16 42 L32 42" />
+</vector>

@@ -24,6 +24,14 @@ class KeyboardUIController(
         fun sendKeyEvent(down: Boolean, keyCode: Short)
         fun rumbleSingleVibrator(lowFreq: Short, highFreq: Short, duration: Int)
     }
+
+    /** 键盘可见性变化监听器（用于输入法避让文本光标联动）。 */
+    interface OnKeyboardVisibilityChangeListener {
+        fun onKeyboardVisibilityChanged(isVisible: Boolean)
+    }
+
+    private var visibilityChangeListener: OnKeyboardVisibilityChangeListener? = null
+
     private val keyboardLayout: FrameLayout
     private val keyboardContent: View
     private val opacitySeekbar: SeekBar
@@ -202,6 +210,8 @@ class KeyboardUIController(
                 val id = v.getId()
                 if (id == R.id.btn_key_page_mini) {
                     setMiniMode(true)
+                    // 迷你键盘不参与避让
+                    visibilityChangeListener?.onKeyboardVisibilityChanged(false)
                     return
                 }
 
@@ -214,6 +224,11 @@ class KeyboardUIController(
                 updateTabStyle(btnNav, id == R.id.btn_key_page_nav)
                 updateTabStyle(btnNum, id == R.id.btn_key_page_num)
                 updateTabStyle(btnMini, false)
+
+                // 切回全键盘任意标签页时恢复避让
+                if (isVisible) {
+                    visibilityChangeListener?.onKeyboardVisibilityChanged(true)
+                }
             }
         }
         btnMain.setOnClickListener(tabListener)
@@ -261,7 +276,11 @@ class KeyboardUIController(
                 panelAlpha.setVisibility(View.VISIBLE)
             })
 
-        val backToFullListener = View.OnClickListener { v: View? -> setMiniMode(false) }
+        val backToFullListener = View.OnClickListener { v: View? ->
+            setMiniMode(false)
+            // 从迷你键盘退回全键盘时恢复避让
+            visibilityChangeListener?.onKeyboardVisibilityChanged(true)
+        }
         keyboardLayout.findViewById<View>(R.id.btn_switch_full)
             .setOnClickListener(backToFullListener)
         keyboardLayout.findViewById<View>(R.id.btn_switch_full_from_num)
@@ -596,15 +615,28 @@ class KeyboardUIController(
     fun show() {
         keyboardLayout.setVisibility(View.VISIBLE)
         parentContainer.setVisibility(View.VISIBLE)
+        // 仅在非迷你（全键盘）模式下参与避让
+        if (!isMiniMode()) {
+            visibilityChangeListener?.onKeyboardVisibilityChanged(true)
+        }
     }
 
     fun hide() {
         keyboardLayout.setVisibility(View.GONE)
         parentContainer.setVisibility(View.GONE)
+        visibilityChangeListener?.onKeyboardVisibilityChanged(false)
     }
 
     val isVisible: Boolean
         get() = keyboardLayout.getVisibility() == View.VISIBLE
+
+    /** 当前是否为迷你键盘模式 */
+    private fun isMiniMode(): Boolean = layoutMini?.visibility == View.VISIBLE
+
+    /** 设置键盘可见性变化监听器 */
+    fun setOnVisibilityChangeListener(listener: OnKeyboardVisibilityChangeListener?) {
+        this.visibilityChangeListener = listener
+    }
 
     companion object {
         private const val PREF_NAME = "keyboard_settings"

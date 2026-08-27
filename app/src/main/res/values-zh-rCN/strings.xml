@@ -2081,4 +2081,40 @@
     <string name="summary_seekbar_bitrate_baseline">智能码率从此数值开始，并围绕它动态调整；最低和最高范围由所选智能码率模式决定。</string>
     <string name="summary_checkbox_enable_audiofx_passthrough">启用音频直通时不可用，因为直通会绕过系统音频效果。</string>
     <string name="summary_checkbox_enable_spatializer_passthrough">启用音频直通时不可用，因为直通会绕过 Android 空间音频。</string>
+
+    <!-- ========== 显示器控制（旁路通道） ========== -->
+    <string name="game_menu_display_control">显示器控制</string>
+    <string name="game_menu_display_loading">正在加载显示器列表…</string>
+    <string name="game_menu_display_refresh">刷新</string>
+    <string name="game_menu_display_empty">未发现显示器</string>
+    <string name="game_menu_display_error">错误：%1$s</string>
+    <string name="game_menu_display_already_primary">已经是主显示器</string>
+    <string name="game_menu_display_switch_confirm">将“%1$s”设为主显示器？</string>
+    <string name="game_menu_display_switching">正在切换主显示器…</string>
+    <string name="game_menu_display_switch_success">主显示器已切换为 %1$s</string>
+    <string name="game_menu_display_switch_failed">切换失败：%1$s</string>
+    <string name="game_menu_display_set_primary">设为主显示器</string>
+    <string name="game_menu_display_change_mode">修改分辨率 / 刷新率</string>
+    <string name="game_menu_display_change_scale">修改缩放</string>
+    <string name="game_menu_display_loading_modes">正在加载支持的显示模式…</string>
+    <string name="game_menu_display_no_modes">没有可用的显示模式</string>
+    <string name="game_menu_display_select_refresh">选择刷新率</string>
+    <string name="game_menu_display_mode_current">%1$dx%2$d @ %3$dHz（当前）</string>
+    <string name="game_menu_display_mode_confirm">应用 %1$dx%2$d @ %3$dHz？</string>
+    <string name="game_menu_display_mode_setting">正在应用显示模式…</string>
+    <string name="game_menu_display_mode_set_ok">已应用：%1$dx%2$d @ %3$dHz</string>
+    <string name="game_menu_display_mode_set_failed">应用失败：%1$s</string>
+    <string name="game_menu_display_scale_current">%1$d%%（当前）</string>
+    <string name="game_menu_display_scale_confirm">将缩放设置为 %1$d%%？</string>
+    <string name="game_menu_display_scale_warning">注意：缩放修改需要注销并重新登录后才能生效。</string>
+    <string name="game_menu_display_scale_set_ok">缩放已设为 %1$d%%。需要注销并重新登录后生效。</string>
+    <string name="game_menu_display_scale_set_failed">设置缩放失败：%1$s</string>
+    <!-- 旁路服务认证 -->
+    <string name="title_sideband_token">旁路服务令牌</string>
+    <string name="summary_sideband_token">切换显示器、修改分辨率与缩放需要此令牌。请从 PC 端 moonlight_sideband.ini 的 token= 一行复制。留空不影响光标与只读查询。</string>
+    <string name="dialog_message_sideband_token">在 PC 端右键 moonlight-sideband 托盘图标，选择「打开配置文件」，把 token= 后面那串 32 位字符粘贴到这里。</string>
+    <string name="title_enable_keyboard_view_lift">启用键盘防遮挡</string>
+    <string name="summary_enable_keyboard_view_lift">打开键盘时，如果光标位置较低，自动抬起画面，避免键盘挡住 PC 端的文本插入符与候选框。需要旁路服务提供光标位置。</string>
+    <string name="title_keyboard_height_threshold">键盘高度阈值</string>
+    <string name="summary_keyboard_height_threshold">键盘占屏幕高度的比例（默认55%）。光标落后键盘顶时自动抬起画面。</string>
 </resources>

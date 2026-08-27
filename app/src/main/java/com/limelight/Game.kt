@@ -59,6 +59,7 @@ import com.limelight.ui.GameMenuAxisSourceLifecycle
 import com.limelight.ui.StreamView
 import com.limelight.ui.StartHoldWheelOverlay
 import com.limelight.utils.Dialog
+import com.limelight.utils.ImeCaretAdjuster
 import com.limelight.utils.PanZoomHandler
 import com.limelight.utils.FullscreenProgressOverlay
 import com.limelight.utils.HdrCapabilityHelper
@@ -145,6 +146,7 @@ class Game : ComponentActivity(), SurfaceHolder.Callback,
     lateinit var touchInputHandler: TouchInputHandler
     var virtualController: VirtualController? = null
     lateinit var panZoomHandler: PanZoomHandler
+    private var imeCaretAdjuster: ImeCaretAdjuster? = null
     private var audioVibrationService: AudioVibrationService? = null
     private var appliedAudioHapticsSettings: AudioHapticsSettings? = null
 
@@ -226,6 +228,7 @@ class Game : ComponentActivity(), SurfaceHolder.Callback,
     private var performanceOverlayManager: PerformanceOverlayManager? = null
     private var jitterMonitorManager: JitterMonitorManager? = null
     lateinit var cursorServiceManager: CursorServiceManager
+    lateinit var displayControlManager: com.limelight.sideband.DisplayControlManager
     lateinit var floatBallHandler: FloatBallHandler
     lateinit var connectionCallbackHandler: ConnectionCallbackHandler
     lateinit var keyboardInputHandler: KeyboardInputHandler
@@ -381,6 +384,19 @@ class Game : ComponentActivity(), SurfaceHolder.Callback,
         val cursorOverlayView = findViewById<CursorView>(R.id.cursorOverlay)
         panZoomHandler = PanZoomHandler(this, this, streamView, cursorOverlayView, prefConfig)
 
+        // 输入法避让：软键盘/虚拟全键盘弹出时把画面上移，避免挡住 PC 端插入符与候选框。
+        // 依赖旁路服务的文本光标状态包（CmdID=2）提供插入符位置。
+        if (prefConfig.enableKeyboardViewLift) {
+            imeCaretAdjuster = ImeCaretAdjuster(
+                this, streamView, panZoomHandler,
+                prefConfig.keyboardHeightThreshold / 100.0f  // 键盘占屏幕高度比例
+            ).also {
+                it.attach()
+            }
+        } else {
+            LimeLog.info("ImeCaret: 设置里已关闭键盘防遮挡，不创建 adjuster")
+        }
+
         val backgroundTouchView = findViewById<View>(R.id.backgroundTouchView)
         backgroundTouchView.setOnTouchListener(this)
 
@@ -518,9 +534,20 @@ class Game : ComponentActivity(), SurfaceHolder.Callback,
             }
         )
 
+        displayControlManager = cursorServiceManager.createDisplayControlManager()
+
+        // PC 端插入符位置 -> 输入法避让
+        imeCaretAdjuster?.let { adjuster ->
+            cursorServiceManager.setTextCaretListener { caretPerTenThousand ->
+                adjuster.onCaretStateChanged(caretPerTenThousand)
+            }
+        }
+
         streamView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
             if (left != oldLeft || top != oldTop || right != oldRight || bottom != oldBottom) {
                 cursorServiceManager.syncCursorWithStream()
+                // 画面尺寸/位置变了，避让偏移要按新的几何重算
+                imeCaretAdjuster?.refresh()
             }
         }
         streamView.post { cursorServiceManager.syncCursorWithStream() }
@@ -580,6 +607,14 @@ class Game : ComponentActivity(), SurfaceHolder.Callback,
             val keyboardContainer = findViewById<FrameLayout>(R.id.virtual_full_keyboard_container)
             if (keyboardContainer != null) {
                 standaloneKeyboardUI = KeyboardUIController(keyboardContainer, createKeyboardEventListener(), this)
+                // 虚拟全键盘显隐联动：输入法避让文本光标
+                standaloneKeyboardUI?.setOnVisibilityChangeListener(
+                    object : KeyboardUIController.OnKeyboardVisibilityChangeListener {
+                        override fun onKeyboardVisibilityChanged(isVisible: Boolean) {
+                            imeCaretAdjuster?.onVirtualKeyboardToggled(isVisible)
+                        }
+                    }
+                )
             }
         }
         return standaloneKeyboardUI
@@ -1479,8 +1514,11 @@ class Game : ComponentActivity(), SurfaceHolder.Callback,
         cancelKeepAliveNotification()
         micButtonPositionController?.dispose()
         micButtonPositionController = null
+        imeCaretAdjuster?.detach()
+        imeCaretAdjuster = null
         if (::cursorServiceManager.isInitialized) {
             cursorServiceManager.destroy()
+            cursorServiceManager.setTextCaretListener(null)
         }
         if (::orientationManager.isInitialized) {
             orientationManager.cleanup()

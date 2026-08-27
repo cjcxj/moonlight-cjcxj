@@ -76,6 +76,24 @@ class PreferenceConfiguration {
     var enableDoubleClickDrag = false
     var doubleTapTimeThreshold = 0
     var enableLocalCursorRendering = false
+
+    /**
+     * 旁路服务控制令牌。
+     * PC 端 moonlight-sideband 对会改变系统状态的指令（切换显示器 / 设分辨率 /
+     * 设缩放）要求认证；光标推送与只读查询不需要，所以留空不影响原有功能。
+     * 取值来自 PC 端 moonlight_sideband.ini 的 token 字段。
+     */
+    var sidebandToken: String = ""
+
+    /**
+     * 键盘防遮挡（输入法避让文本光标）：软键盘/虚拟全键盘弹出时，
+     * 按光标位置自动抬起画面，避免键盘挡住 PC 端的文本插入符与候选框。
+     * 依赖旁路服务上报的文本光标位置；未连接旁路服务时该功能自然不生效。
+     */
+    var enableKeyboardViewLift = false
+
+    /** 键盘高度阈值（0~100 百分比）：键盘占屏幕高度的比例，默认 55% */
+    var keyboardHeightThreshold = 55
     var optimizeHardwareTouchpad = false
     //自定义按键映射
     var enableCustomKeyMap = false
@@ -347,6 +365,8 @@ class PreferenceConfiguration {
                 .putBoolean(FORCE_MTK_MAX_OPERATING_RATE_PREF_STRING, forceMtkMaxOperatingRate)
                 .putBoolean(ENABLE_DOUBLE_CLICK_DRAG_PREF_STRING, enableDoubleClickDrag)
                 .putBoolean(ENABLE_LOCAL_CURSOR_RENDERING_PREF_STRING, enableLocalCursorRendering)
+                .putBoolean(ENABLE_KEYBOARD_VIEW_LIFT_PREF_STRING, enableKeyboardViewLift)
+                .putInt(KEYBOARD_HEIGHT_THRESHOLD_PREF_STRING, keyboardHeightThreshold)
                 .putBoolean(OPTIMIZE_HARDWARE_TOUCHPAD_PREF_STRING, optimizeHardwareTouchpad)
                 .putFloat(GYRO_SENSITIVITY_MULTIPLIER_PREF_STRING, gyroSensitivityMultiplier)
                 .putBoolean(GYRO_INVERT_X_AXIS_PREF_STRING, gyroInvertXAxis)
@@ -465,6 +485,9 @@ class PreferenceConfiguration {
         copy.forceMtkMaxOperatingRate = this.forceMtkMaxOperatingRate
         copy.enableDoubleClickDrag = this.enableDoubleClickDrag
         copy.enableLocalCursorRendering = this.enableLocalCursorRendering
+        copy.sidebandToken = this.sidebandToken
+        copy.enableKeyboardViewLift = this.enableKeyboardViewLift
+        copy.keyboardHeightThreshold = this.keyboardHeightThreshold
         copy.optimizeHardwareTouchpad = this.optimizeHardwareTouchpad
         copy.gyroToRightStick = this.gyroToRightStick
         copy.gyroToMouse = this.gyroToMouse
@@ -491,6 +514,9 @@ class PreferenceConfiguration {
         private const val ENABLE_DOUBLE_CLICK_DRAG_PREF_STRING = "pref_enable_double_click_drag"
         private const val DOUBLE_TAP_TIME_THRESHOLD_PREF_STRING = "seekbar_double_tap_time_threshold"
         private const val ENABLE_LOCAL_CURSOR_RENDERING_PREF_STRING = "pref_enable_local_cursor_rendering"
+        private const val SIDEBAND_TOKEN_PREF_STRING = "pref_sideband_token"
+        private const val ENABLE_KEYBOARD_VIEW_LIFT_PREF_STRING = "pref_enable_keyboard_view_lift"
+        private const val KEYBOARD_HEIGHT_THRESHOLD_PREF_STRING = "seekbar_keyboard_height_threshold"
         private const val OPTIMIZE_HARDWARE_TOUCHPAD_PREF_STRING = "checkbox_optimize_hardware_touchpad"
 
         private const val LEGACY_RES_FPS_PREF_STRING = "list_resolution_fps"
@@ -1327,6 +1353,9 @@ class PreferenceConfiguration {
             config.enableDoubleClickDrag = prefs.getBoolean(ENABLE_DOUBLE_CLICK_DRAG_PREF_STRING, DEFAULT_ENABLE_DOUBLE_CLICK_DRAG)
             config.doubleTapTimeThreshold = prefs.getInt(DOUBLE_TAP_TIME_THRESHOLD_PREF_STRING, DEFAULT_DOUBLE_TAP_TIME_THRESHOLD)
             config.enableLocalCursorRendering = prefs.getBoolean(ENABLE_LOCAL_CURSOR_RENDERING_PREF_STRING, DEFAULT_ENABLE_LOCAL_CURSOR_RENDERING)
+            config.sidebandToken = (prefs.getString(SIDEBAND_TOKEN_PREF_STRING, "") ?: "").trim()
+            config.enableKeyboardViewLift = prefs.getBoolean(ENABLE_KEYBOARD_VIEW_LIFT_PREF_STRING, false)
+            config.keyboardHeightThreshold = prefs.getInt(KEYBOARD_HEIGHT_THRESHOLD_PREF_STRING, 55)
             config.optimizeHardwareTouchpad = prefs.getBoolean(OPTIMIZE_HARDWARE_TOUCHPAD_PREF_STRING, DEFAULT_OPTIMIZE_HARDWARE_TOUCHPAD)
             config.enableCustomKeyMap = prefs.getBoolean("checkbox_special_key_map", false)
             config.fixMouseMiddle = prefs.getBoolean("checkbox_mouse_middle", false)
