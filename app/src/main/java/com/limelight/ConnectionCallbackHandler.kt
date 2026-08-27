@@ -214,6 +214,14 @@ class ConnectionCallbackHandler(private val game: Game) {
 
             // Cursor negotiation also updates Android views and main-thread timeout state.
             game.cursorServiceManager.onConnectionStarted()
+
+            // 流开始：按需启动旁路通道服务（本地光标渲染样式、显示控制依赖此通道）。
+            // 合并自旁路服务分支（ConnectionCallbackHandler.onConnectionStarted 内原调用），
+            // 条件：本地光标渲染已开启且处于触摸板模式。
+            game.cursorServiceManager.updateServiceState(
+                game.prefConfig.enableLocalCursorRendering && game.prefConfig.touchscreenTrackpad,
+                game.currentHostAddress
+            )
         }
 
         // Report this shortcut being used (off the main thread to prevent ANRs)
