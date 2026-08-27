@@ -552,9 +552,11 @@ class CursorServiceManager(
 
     /**
      * 光标模式刷新（12.12.0 语义）。
-     * sideband 版无光标模式协商，触摸模式切换后仅需同步几何，因此委托 [syncCursorWithStream]。
+     * 合并后各调用方（游戏菜单"本地光标渲染"开关、触摸模式切换）经由此处
+     * 应用渲染器开关状态并同步几何，委托 [refreshLocalCursorState]。
      */
     fun refreshCursorMode() {
+        refreshLocalCursorState(prefConfig.enableLocalCursorRendering)
         syncCursorWithStream()
     }
 
