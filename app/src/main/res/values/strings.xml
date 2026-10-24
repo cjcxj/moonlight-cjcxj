@@ -2187,9 +2187,27 @@ Tap again to replace it.</string>
     <string name="game_menu_display_scale_warning">Note: scaling change requires sign-out / sign-in to take effect.</string>
     <string name="game_menu_display_scale_set_ok">Scaling set to %1$d%%. Sign out and sign back in for it to take effect.</string>
     <string name="game_menu_display_scale_set_failed">Failed to set scaling: %1$s</string>
+    <!-- Sideband audio output control (mirrors Windows Settings > System > Sound > Output) -->
+    <string name="game_menu_audio_control">Audio Output</string>
+    <string name="game_menu_audio_loading">Loading output devices…</string>
+    <string name="game_menu_audio_refresh">Refresh</string>
+    <string name="game_menu_audio_empty">No output devices found</string>
+    <string name="game_menu_audio_error">Error: %1$s</string>
+    <string name="game_menu_audio_is_default">Default</string>
+    <string name="game_menu_audio_set_default">Set as default output</string>
+    <string name="game_menu_audio_volume_value">Volume %1$d%%</string>
+    <string name="game_menu_audio_volume_up">Volume +10%</string>
+    <string name="game_menu_audio_volume_down">Volume -10%</string>
+    <string name="game_menu_audio_mute">Mute</string>
+    <string name="game_menu_audio_unmute">Unmute</string>
+    <string name="game_menu_audio_muted">Muted</string>
+    <string name="game_menu_audio_switch_confirm">Play all sound on the PC through \"%1$s\"? This changes the output device for everything on that computer, not just this stream.</string>
+    <string name="game_menu_audio_switching">Switching output device…</string>
+    <string name="game_menu_audio_switch_success">Sound now plays through %1$s</string>
+    <string name="game_menu_audio_op_failed">Failed: %1$s</string>
     <!-- Sideband service auth -->
     <string name="title_sideband_token">Sideband service token</string>
-    <string name="summary_sideband_token">Required to switch monitors, change resolution or scaling. Copy it from token= in moonlight_sideband.ini on your PC. Leave empty to keep cursor and read-only queries working.</string>
+    <string name="summary_sideband_token">Required to switch monitors, change resolution or scaling, and to change the output device, volume or mute. Copy it from token= in moonlight_sideband.ini on your PC. Leave empty to keep cursor and read-only queries working.</string>
     <string name="dialog_message_sideband_token">On the PC, right-click the moonlight-sideband tray icon and choose "Open config file", then paste the 32-character value of token= here.</string>
     <string name="title_enable_keyboard_view_lift">Enable keyboard anti-occlusion</string>
     <string name="summary_enable_keyboard_view_lift">When the keyboard is open, automatically lift the stream so it does not cover the PC text cursor and IME candidate window. Requires the sideband service for the cursor position.</string>

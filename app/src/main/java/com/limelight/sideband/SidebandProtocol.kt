@@ -30,6 +30,16 @@ object SidebandCmd {
     const val DISPLAY_MODE_SET = 16
     const val DISPLAY_SCALE_SET = 17
 
+    // === Audio 输出控制（对应 PC 上 Windows 声音设置的"选择播放声音的位置"）===
+    // 30 是只读查询；32/33/34 会改系统状态，要求该连接先提交令牌。
+    const val AUDIO_LIST_REQ = 30      // Android -> PC, payload: 空
+    const val AUDIO_LIST_RESP = 31     // PC -> Android, payload: {"devices":[{id,name,volume,muted,is_default,...}]}
+    const val AUDIO_DEFAULT_SET = 32   // Android -> PC, payload: {"device_id":"..."}      [需认证]
+    const val AUDIO_VOLUME_SET = 33    // Android -> PC, payload: {"device_id":"...","volume":0-100}  [需认证]
+    const val AUDIO_MUTE_SET = 34      // Android -> PC, payload: {"device_id":"...","muted":true}    [需认证]
+    const val AUDIO_OP_RESP = 35       // PC -> Android, 上面三条写指令的统一响应 {"ok":bool,...}
+    const val AUDIO_STATE = 36         // PC -> Android, 状态变化主动推送，payload 同 AUDIO_LIST_RESP
+
     // === Sunshine 配置（阶段 3）===
     const val SUNSHINE_CONFIG_READ = 20
     const val SUNSHINE_CONFIG_RESP = 21

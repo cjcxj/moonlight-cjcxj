@@ -229,6 +229,7 @@ class Game : ComponentActivity(), SurfaceHolder.Callback,
     private var jitterMonitorManager: JitterMonitorManager? = null
     lateinit var cursorServiceManager: CursorServiceManager
     lateinit var displayControlManager: com.limelight.sideband.DisplayControlManager
+    lateinit var audioControlManager: com.limelight.sideband.AudioControlManager
     lateinit var floatBallHandler: FloatBallHandler
     lateinit var connectionCallbackHandler: ConnectionCallbackHandler
     lateinit var keyboardInputHandler: KeyboardInputHandler
@@ -535,6 +536,7 @@ class Game : ComponentActivity(), SurfaceHolder.Callback,
         )
 
         displayControlManager = cursorServiceManager.createDisplayControlManager()
+        audioControlManager = cursorServiceManager.createAudioControlManager()
 
         // PC 端插入符位置 -> 输入法避让
         imeCaretAdjuster?.let { adjuster ->

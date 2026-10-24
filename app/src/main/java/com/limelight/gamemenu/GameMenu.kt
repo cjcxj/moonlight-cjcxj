@@ -2238,6 +2238,11 @@ class GameMenu(
             isShowIcon = true, isKeepDialog = true, showChevron = true
         ))
 
+        normalOptions.add(MenuOption(getString(R.string.game_menu_audio_control),
+            false, { showAudioControlMenu() }, "game_menu_audio_control",
+            isShowIcon = true, isKeepDialog = true, showChevron = true
+        ))
+
         normalOptions.add(MenuOption(getString(R.string.game_menu_disconnect), true,
             { game.disconnect() }, "game_menu_disconnect", true))
 
@@ -2317,19 +2322,22 @@ class GameMenu(
     }
 
     /**
-     * 轮询等待旁路通道连接建立，然后请求显示器列表。
-     * 超时（5秒）后显示错误。
+     * 轮询等待旁路通道连接建立，然后请求列表（显示器或音频输出通用）。
+     * 超时（5秒）后把错误文案交给 [onTimeout]。
      */
-    private fun waitForConnectionAndRequestList(timeoutMs: Long = 5000L) {
+    private fun waitForConnectionAndRequestList(
+        timeoutMs: Long = 5000L,
+        onReady: () -> Unit = { requestDisplayListAndShow() },
+        onTimeout: (String) -> Unit = { showDisplayListResult(emptyList(), it) }
+    ) {
         val startTime = System.currentTimeMillis()
         val pollRunnable = object : Runnable {
             override fun run() {
                 if (!isShowing()) return  // 菜单已关闭，停止轮询
                 if (game.cursorServiceManager.isSidebandConnected()) {
-                    requestDisplayListAndShow()
+                    onReady()
                 } else if (System.currentTimeMillis() - startTime > timeoutMs) {
-                    showDisplayListResult(emptyList(),
-                        "连接 PC 旁路服务超时（请确认 moonlight-sideband.exe 正在运行）")
+                    onTimeout("连接 PC 旁路服务超时（请确认 moonlight-sideband.exe 正在运行）")
                 } else {
                     handler.postDelayed(this, 300)
                 }
@@ -2646,6 +2654,223 @@ class GameMenu(
         game.displayControlManager.addListener(l)
     }
 
+    // ========== 声音输出控制（旁路通道） ==========
+
+    /** 当前正在浏览的输出设备列表（列表响应与 PC 推送都会刷新它） */
+    private var audioListCache: List<com.limelight.sideband.AudioControlManager.AudioDeviceInfo> = emptyList()
+
+    /** 详情页正在看的那台设备；为 null 表示当前停在列表页 */
+    private var audioDetailTarget: com.limelight.sideband.AudioControlManager.AudioDeviceInfo? = null
+
+    private var audioListener: com.limelight.sideband.AudioControlManager.AudioListener? = null
+
+    /** 已发出"设为默认输出"、还在等结果的设备，用于决定成功后弹哪条提示 */
+    private var audioSwitchPendingId: String? = null
+
+    /** 音量每次调整的百分比。PC 端接受 0-100 任意整数，这里取一档便于点按。 */
+    private val audioVolumeStep = 10
+
+    /**
+     * 显示"声音输出"主菜单：对应 Windows 设置里的"选择播放声音的位置"。
+     * 旁路通道未连接时按需启动服务并等待连接建立。
+     */
+    private fun showAudioControlMenu() {
+        ensureAudioListener()
+        audioDetailTarget = null
+        val loadingOption = MenuOption(getString(R.string.game_menu_audio_loading), false, null, null, false)
+        val refreshOption = MenuOption(getString(R.string.game_menu_audio_refresh), false,
+            { requestAudioListAndShow() }, "game_menu_audio_control", false, isKeepDialog = true)
+        showSubMenu(getString(R.string.game_menu_audio_control), arrayOf(loadingOption, refreshOption))
+
+        if (!game.cursorServiceManager.isSidebandConnected()) {
+            val host = game.currentHostAddress
+            if (!game.cursorServiceManager.ensureServiceRunning(host)) {
+                showAudioListResult(emptyList(), "未获取到 PC 主机地址")
+                return
+            }
+            waitForConnectionAndRequestList(
+                onReady = { requestAudioListAndShow() },
+                onTimeout = { showAudioListResult(emptyList(), it) }
+            )
+        } else {
+            requestAudioListAndShow()
+        }
+    }
+
+    private fun requestAudioListAndShow() {
+        ensureAudioListener()
+        game.audioControlManager.requestAudioList()
+    }
+
+    /**
+     * 设备列表到手：谁停在声音页上，就原地刷新谁。
+     *
+     * 列表响应和 PC 主动推送（有人在本机改了音量、插拔了设备）都走这里。
+     * 推送可能在用户已经翻到别的页面时到达，因此先比对当前页标题，
+     * 只有确实停在声音列表页 / 声音详情页时才动这个页面，
+     * 否则会把用户正在看的显示器页之类的内容顶掉。
+     */
+    private fun onAudioDevicesChanged(
+        devices: List<com.limelight.sideband.AudioControlManager.AudioDeviceInfo>,
+        error: String?
+    ) {
+        val current = currentMenuPage() ?: return  // 菜单已关闭
+        audioListCache = devices
+
+        if (current.title == getString(R.string.game_menu_audio_control)) {
+            audioDetailTarget = null
+            showAudioListResult(devices, error)
+            return
+        }
+
+        val target = audioDetailTarget
+        if (target == null || current.title != target.name) return  // 不在声音详情页
+        if (error != null) return                                   // 详情页保持原样，失败已有 Toast
+
+        val fresh = devices.firstOrNull { it.id == target.id }
+        if (fresh != null) {
+            audioDetailTarget = fresh
+            renderAudioDetailPage(fresh)
+        } else {
+            // 设备已经消失（被拔掉或禁用），退回列表页
+            audioDetailTarget = null
+            showAudioListResult(devices, null)
+        }
+    }
+
+    private fun showAudioListResult(
+        devices: List<com.limelight.sideband.AudioControlManager.AudioDeviceInfo>,
+        error: String?
+    ) {
+        val options = mutableListOf<MenuOption>()
+
+        if (error != null) {
+            options.add(MenuOption(game.getString(R.string.game_menu_audio_error, error), false, null, null, false))
+        } else if (devices.isEmpty()) {
+            options.add(MenuOption(getString(R.string.game_menu_audio_empty), false, null, null, false))
+        } else {
+            for (d in devices) {
+                options.add(MenuOption(buildAudioDeviceLabel(d), false,
+                    { showAudioDetailMenu(d) }, null, false, isKeepDialog = true, showChevron = true))
+            }
+        }
+
+        options.add(MenuOption(getString(R.string.game_menu_audio_refresh), false,
+            { requestAudioListAndShow() }, "game_menu_audio_control", false, isKeepDialog = true))
+
+        updateCurrentMenuPage(getString(R.string.game_menu_audio_control), options)
+    }
+
+    /** 列表行文案：名称 + 默认标记 + 音量 + 静音标记，等价于设置页那一行 */
+    private fun buildAudioDeviceLabel(d: com.limelight.sideband.AudioControlManager.AudioDeviceInfo): String {
+        val parts = mutableListOf(d.name)
+        if (d.isDefault) parts.add(getString(R.string.game_menu_audio_is_default))
+        parts.add(game.getString(R.string.game_menu_audio_volume_value, d.volume))
+        if (d.muted) parts.add(getString(R.string.game_menu_audio_muted))
+        return parts.joinToString("  ")
+    }
+
+    /** 从列表页进入某台设备的详情页（压栈，返回键能回到列表） */
+    private fun showAudioDetailMenu(d: com.limelight.sideband.AudioControlManager.AudioDeviceInfo) {
+        audioDetailTarget = d
+        showSubMenu(d.name, buildAudioDetailOptions(d).toTypedArray())
+    }
+
+    /** 原地刷新详情页（推送到达时用，不压栈） */
+    private fun renderAudioDetailPage(d: com.limelight.sideband.AudioControlManager.AudioDeviceInfo) {
+        updateCurrentMenuPage(d.name, buildAudioDetailOptions(d))
+    }
+
+    private fun buildAudioDetailOptions(
+        d: com.limelight.sideband.AudioControlManager.AudioDeviceInfo
+    ): List<MenuOption> {
+        val options = mutableListOf<MenuOption>()
+
+        // 音量当前值（不可点击），与下面 ± 两行配合
+        options.add(MenuOption(
+            game.getString(R.string.game_menu_audio_volume_value, d.volume),
+            false, null, null, false, isKeepDialog = true))
+
+        if (d.isDefault) {
+            options.add(MenuOption(getString(R.string.game_menu_audio_is_default),
+                false, null, null, false, isKeepDialog = true))
+        } else {
+            options.add(MenuOption(getString(R.string.game_menu_audio_set_default), false,
+                { confirmSetAudioDefault(d) }, null, false, isKeepDialog = true))
+        }
+
+        options.add(MenuOption(getString(R.string.game_menu_audio_volume_down), false,
+            { changeAudioVolume(d, d.volume - audioVolumeStep) }, null, false, isKeepDialog = true))
+        options.add(MenuOption(getString(R.string.game_menu_audio_volume_up), false,
+            { changeAudioVolume(d, d.volume + audioVolumeStep) }, null, false, isKeepDialog = true))
+
+        options.add(MenuOption(
+            getString(if (d.muted) R.string.game_menu_audio_unmute else R.string.game_menu_audio_mute),
+            false,
+            { game.audioControlManager.setMuted(d.id, !d.muted) }, null, false, isKeepDialog = true))
+
+        options.add(MenuOption(getString(R.string.game_menu_audio_refresh), false,
+            { requestAudioListAndShow() }, "game_menu_audio_control", false, isKeepDialog = true))
+
+        return options
+    }
+
+    private fun changeAudioVolume(d: com.limelight.sideband.AudioControlManager.AudioDeviceInfo, target: Int) {
+        val clamped = target.coerceIn(0, 100)
+        // 已经贴边就不要再发一次请求：PC 端值没变不会推送，页面也无需刷新
+        if (clamped == d.volume) return
+        game.audioControlManager.setVolume(d.id, clamped)
+    }
+
+    /**
+     * 切换系统默认输出设备。这是全机生效的改动（会影响 PC 上正在放的声音），
+     * 和切主显示器同级对待，先确认再发。
+     */
+    private fun confirmSetAudioDefault(d: com.limelight.sideband.AudioControlManager.AudioDeviceInfo) {
+        AlertDialog.Builder(game)
+            .setMessage(game.getString(R.string.game_menu_audio_switch_confirm, d.name))
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                Toast.makeText(game, R.string.game_menu_audio_switching, Toast.LENGTH_SHORT).show()
+                audioSwitchPendingId = d.id
+                game.audioControlManager.setDefaultDevice(d.id)
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
+    }
+
+    private fun ensureAudioListener() {
+        if (audioListener != null) return
+        val l = object : com.limelight.sideband.AudioControlManager.AudioListener {
+            override fun onAudioList(
+                devices: List<com.limelight.sideband.AudioControlManager.AudioDeviceInfo>,
+                error: String?
+            ) {
+                if (!isShowing()) return
+                onAudioDevicesChanged(devices, error)
+            }
+
+            override fun onAudioOp(deviceId: String, success: Boolean, error: String?) {
+                val pendingSwitch = audioSwitchPendingId
+                audioSwitchPendingId = null
+                if (success) {
+                    if (pendingSwitch == deviceId) {
+                        val name = audioListCache.firstOrNull { it.id == deviceId }?.name ?: deviceId
+                        Toast.makeText(game,
+                            game.getString(R.string.game_menu_audio_switch_success, name),
+                            Toast.LENGTH_SHORT).show()
+                    }
+                    // 音量与静音的成功不需要提示：PC 端随后的推送会把新数值刷到页面上
+                } else {
+                    Toast.makeText(game,
+                        game.getString(R.string.game_menu_audio_op_failed, error ?: ""),
+                        Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        audioListener = l
+        game.audioControlManager.addListener(l)
+    }
+
     /**
      * 原地刷新当前子菜单页（对话框已打开时不压栈，否则退化为新开对话框）。
      * 从旧 com.limelight.GameMenu 一并迁移过来，显示器列表刷新依赖它。
@@ -2697,6 +2922,7 @@ class GameMenu(
             "game_menu_disconnect" to R.drawable.ic_disconnect_cute,
             "game_menu_send_keys" to R.drawable.ic_send_keys_cute,
             "game_menu_display_control" to R.drawable.ic_display_control,
+            "game_menu_audio_control" to R.drawable.ic_audio_settings,
             "game_menu_toggle_host_keyboard" to R.drawable.ic_host_keyboard,
             "game_menu_disconnect_and_quit" to R.drawable.ic_btn_quit,
             "game_menu_cancel" to R.drawable.ic_cancel_cute,

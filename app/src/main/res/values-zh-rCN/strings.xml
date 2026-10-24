@@ -2109,9 +2109,27 @@
     <string name="game_menu_display_scale_warning">注意：缩放修改需要注销并重新登录后才能生效。</string>
     <string name="game_menu_display_scale_set_ok">缩放已设为 %1$d%%。需要注销并重新登录后生效。</string>
     <string name="game_menu_display_scale_set_failed">设置缩放失败：%1$s</string>
+    <!-- 旁路服务声音输出控制（对应 Windows 设置 → 系统 → 声音 → 输出） -->
+    <string name="game_menu_audio_control">声音输出</string>
+    <string name="game_menu_audio_loading">正在加载输出设备…</string>
+    <string name="game_menu_audio_refresh">刷新</string>
+    <string name="game_menu_audio_empty">未发现输出设备</string>
+    <string name="game_menu_audio_error">错误：%1$s</string>
+    <string name="game_menu_audio_is_default">当前默认</string>
+    <string name="game_menu_audio_set_default">设为默认输出</string>
+    <string name="game_menu_audio_volume_value">音量 %1$d%%</string>
+    <string name="game_menu_audio_volume_up">音量 +10%</string>
+    <string name="game_menu_audio_volume_down">音量 -10%</string>
+    <string name="game_menu_audio_mute">静音</string>
+    <string name="game_menu_audio_unmute">取消静音</string>
+    <string name="game_menu_audio_muted">已静音</string>
+    <string name="game_menu_audio_switch_confirm">让 PC 上的声音都改从「%1$s」播放？这会改变整台电脑的输出去向，不只是这一路串流。</string>
+    <string name="game_menu_audio_switching">正在切换输出设备…</string>
+    <string name="game_menu_audio_switch_success">声音已切到 %1$s</string>
+    <string name="game_menu_audio_op_failed">操作失败：%1$s</string>
     <!-- 旁路服务认证 -->
     <string name="title_sideband_token">旁路服务令牌</string>
-    <string name="summary_sideband_token">切换显示器、修改分辨率与缩放需要此令牌。请从 PC 端 moonlight_sideband.ini 的 token= 一行复制。留空不影响光标与只读查询。</string>
+    <string name="summary_sideband_token">切换显示器、修改分辨率与缩放、切换输出设备与调节音量需要此令牌。请从 PC 端 moonlight_sideband.ini 的 token= 一行复制。留空不影响光标与只读查询。</string>
     <string name="dialog_message_sideband_token">在 PC 端右键 moonlight-sideband 托盘图标，选择「打开配置文件」，把 token= 后面那串 32 位字符粘贴到这里。</string>
     <string name="title_enable_keyboard_view_lift">启用键盘防遮挡</string>
     <string name="summary_enable_keyboard_view_lift">打开键盘时，如果光标位置较低，自动抬起画面，避免键盘挡住 PC 端的文本插入符与候选框。需要旁路服务提供光标位置。</string>

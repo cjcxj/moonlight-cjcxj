@@ -12,6 +12,7 @@ import android.widget.FrameLayout
 import com.limelight.binding.input.touch.RelativeTouchContext
 import com.limelight.binding.input.touch.TouchContext
 import com.limelight.preferences.PreferenceConfiguration
+import com.limelight.sideband.AudioControlManager
 import com.limelight.sideband.DisplayControlManager
 import com.limelight.sideband.SidebandCmd
 import com.limelight.sideband.SidebandCommandDispatcher
@@ -263,6 +264,16 @@ class CursorServiceManager(
     fun createDisplayControlManager(): DisplayControlManager {
         val mgr = DisplayControlManager(this, animationHandler)
         registerCommandDispatcher("display", mgr)
+        return mgr
+    }
+
+    /**
+     * 创建 [AudioControlManager] 并自动注册为指令分发器。
+     * 与显示器控制共用同一条 TCP 连接与同一次认证。
+     */
+    fun createAudioControlManager(): AudioControlManager {
+        val mgr = AudioControlManager(this, animationHandler)
+        registerCommandDispatcher("audio", mgr)
         return mgr
     }
 
