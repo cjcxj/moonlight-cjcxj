@@ -122,7 +122,7 @@ public class PageConfigController {
             public void onClick(View v) {
                 SuperPageLayout pageWindow = (SuperPageLayout) LayoutInflater.from(context).inflate(R.layout.page_window,null);
                 TextView title = pageWindow.findViewById(R.id.window_title);
-                String titleString = "是否删除:" + configNames.get(configIds.indexOf(currentConfigId));
+                String titleString = context.getString(R.string.crown_delete_prefix) + configNames.get(configIds.indexOf(currentConfigId));
                 title.setText(getCrownDialogTitle(titleString));
                 pageWindow.findViewById(R.id.window_edittext).setVisibility(View.GONE);
                 //窗口确认按钮
@@ -200,6 +200,25 @@ public class PageConfigController {
         adapter.setDropDownViewResource(R.layout.crown_spinner_item);
         configSelectSpinner.setAdapter(adapter);
 
+    }
+
+    public void switchDirectlyToConfig(long targetId) {
+        // A deleted binding disables only this action. Never select by name or fall back.
+        if (currentConfigId.equals(targetId)
+                || !controllerManager.getSuperConfigDatabaseHelper().queryAllConfigIds().contains(targetId)) {
+            return;
+        }
+        PreferenceManager.getDefaultSharedPreferences(context).edit()
+                .putLong(CURRENT_CONFIG_KEY, targetId).apply();
+        initConfig();
+    }
+
+    public List<Long> getDirectSwitchTargetIds() {
+        List<Long> targets = new ArrayList<>();
+        for (Long id : controllerManager.getSuperConfigDatabaseHelper().queryAllConfigIds()) {
+            if (id >= 0L && !id.equals(currentConfigId)) targets.add(id);
+        }
+        return targets;
     }
 
     private void loadCurrentConfig(){

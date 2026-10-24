@@ -23,6 +23,7 @@ class KeyboardUIController(
     interface OnKeyboardEventListener {
         fun sendKeyEvent(down: Boolean, keyCode: Short)
         fun rumbleSingleVibrator(lowFreq: Short, highFreq: Short, duration: Int)
+        fun onKeyboardVisibilityChanged(visible: Boolean) {}
     }
 
     /** 键盘可见性变化监听器（用于输入法避让文本光标联动）。 */
@@ -119,6 +120,7 @@ class KeyboardUIController(
         modifierStates.put(KEY_LALT, MOD_NEUTRAL)
         modifierStates.put(KEY_RALT, MOD_NEUTRAL)
         modifierStates.put(KEY_LWIN, MOD_NEUTRAL)
+        modifierStates.put(KEY_RWIN, MOD_NEUTRAL)
     }
 
     private fun initSeekbars() {
@@ -615,6 +617,7 @@ class KeyboardUIController(
     fun show() {
         keyboardLayout.setVisibility(View.VISIBLE)
         parentContainer.setVisibility(View.VISIBLE)
+        listener.onKeyboardVisibilityChanged(true)
         // 仅在非迷你（全键盘）模式下参与避让
         if (!isMiniMode()) {
             visibilityChangeListener?.onKeyboardVisibilityChanged(true)
@@ -624,6 +627,7 @@ class KeyboardUIController(
     fun hide() {
         keyboardLayout.setVisibility(View.GONE)
         parentContainer.setVisibility(View.GONE)
+        listener.onKeyboardVisibilityChanged(false)
         visibilityChangeListener?.onKeyboardVisibilityChanged(false)
     }
 
@@ -657,6 +661,7 @@ class KeyboardUIController(
         private const val KEY_LALT = 57
         private const val KEY_RALT = 58
         private const val KEY_LWIN = 117
+        private const val KEY_RWIN = 118
         private const val KEY_SPACE = 62
     }
 }

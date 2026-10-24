@@ -13,12 +13,16 @@ import android.security.keystore.KeyProperties
 import android.util.Base64
 import androidx.preference.PreferenceManager
 import com.limelight.binding.audio.MicrophoneButtonPreferences
+import com.limelight.binding.input.virtual_controller.OscSettingsButtonStore
+import com.limelight.binding.input.virtual_controller.VirtualControllerConfigurationLoader
 import com.limelight.ui.FloatBallPreferences
 import com.limelight.binding.input.advance_setting.config.PageConfigController
 import com.limelight.binding.input.advance_setting.sqlite.SuperConfigDatabaseHelper
+import com.limelight.binding.input.advance_setting.DirectConfigTransfer
 import com.limelight.computers.ComputerDatabaseManager
 import com.limelight.preferences.BackgroundSource
 import com.limelight.preferences.PreferenceConfiguration
+import com.limelight.preferences.TouchPointerPresetPreferences
 import com.limelight.nvstream.http.ComputerDetails
 import org.json.JSONArray
 import org.json.JSONException
@@ -238,6 +242,38 @@ class ConfigurationSyncManager(private val context: Context) {
                     )
                 )
             )
+            .put(
+                SECTION_OSC_SETTINGS_BUTTON,
+                JSONObject().put(
+                    KEY_VALUES,
+                    encodePreferences(
+                        SECTION_OSC_SETTINGS_BUTTON,
+                        context.getSharedPreferences(OscSettingsButtonStore.PREFERENCES_NAME, Context.MODE_PRIVATE),
+                        OscSettingsButtonStore.PORTABLE_PREFERENCE_KEYS
+                    )
+                )
+            )
+            .put(
+                SECTION_OSC_LAYOUT_PROFILES,
+                JSONObject().put(
+                    KEY_VALUES,
+                    encodePreferences(
+                        SECTION_OSC_LAYOUT_PROFILES,
+                        context.getSharedPreferences(
+                            VirtualControllerConfigurationLoader.OSC_PREFERENCE,
+                            Context.MODE_PRIVATE
+                        ),
+                        null
+                    )
+                )
+            )
+            .put(
+                SECTION_TOUCH_POINTER_PRESETS,
+                JSONObject().put(
+                    KEY_VALUES,
+                    encodeTouchPointerPresetPreferences()
+                )
+            )
             .put(SECTION_CROWN_PROFILES, exportCrownProfiles())
             .put(SECTION_PAIRING, exportPairingState())
 
@@ -281,10 +317,20 @@ class ConfigurationSyncManager(private val context: Context) {
             appVersionCode = root.optLong(KEY_APP_VERSION_CODE, 0L),
             appVersionName = root.optString(KEY_APP_VERSION_NAME, ""),
             exportedAt = root.optLong(KEY_EXPORTED_AT, 0L),
-            defaultPreferenceCount = countValues(
-                valuesFromSection(sections.optJSONObject(SECTION_DEFAULT_PREFERENCES)),
-                PORTABLE_DEFAULT_PREF_KEYS
-            ),
+            defaultPreferenceCount =
+                countValues(
+                    valuesFromSection(sections.optJSONObject(SECTION_DEFAULT_PREFERENCES)),
+                    PORTABLE_DEFAULT_PREF_KEYS
+                ) + countValues(
+                    valuesFromSection(sections.optJSONObject(SECTION_TOUCH_POINTER_PRESETS)),
+                    TOUCH_POINTER_PRESET_PREF_KEYS
+                ) + countValues(
+                    valuesFromSection(sections.optJSONObject(SECTION_OSC_SETTINGS_BUTTON)),
+                    OscSettingsButtonStore.PORTABLE_PREFERENCE_KEYS
+                ) + countValues(
+                    valuesFromSection(sections.optJSONObject(SECTION_OSC_LAYOUT_PROFILES)),
+                    null
+                ),
             appLastSettingsCount = countValues(
                 valuesFromSection(sections.optJSONObject(SECTION_APP_LAST_SETTINGS)),
                 null
@@ -319,12 +365,21 @@ class ConfigurationSyncManager(private val context: Context) {
         val sections = root.optJSONObject(KEY_SECTIONS)
             ?: throw JSONException("Missing sections")
 
-        val defaultPreferencesImported = applyPreferences(
-            SECTION_DEFAULT_PREFERENCES,
-            PreferenceManager.getDefaultSharedPreferences(context),
-            valuesFromSection(sections.optJSONObject(SECTION_DEFAULT_PREFERENCES)),
-            PORTABLE_DEFAULT_PREF_KEYS
-        )
+        val defaultPreferencesImported =
+            applyPreferences(
+                SECTION_DEFAULT_PREFERENCES,
+                PreferenceManager.getDefaultSharedPreferences(context),
+                valuesFromSection(sections.optJSONObject(SECTION_DEFAULT_PREFERENCES)),
+                PORTABLE_DEFAULT_PREF_KEYS
+            ) + applyPreferences(
+                SECTION_TOUCH_POINTER_PRESETS,
+                context.getSharedPreferences(
+                    TouchPointerPresetPreferences.FILE_NAME,
+                    Context.MODE_PRIVATE
+                ),
+                valuesFromSection(sections.optJSONObject(SECTION_TOUCH_POINTER_PRESETS)),
+                TOUCH_POINTER_PRESET_PREF_KEYS
+            )
         val appLastSettingsImported = applyPreferences(
             SECTION_APP_LAST_SETTINGS,
             context.getSharedPreferences(APP_LAST_SETTINGS_PREFS, Context.MODE_PRIVATE),
@@ -355,16 +410,39 @@ class ConfigurationSyncManager(private val context: Context) {
             valuesFromSection(sections.optJSONObject(SECTION_HIDDEN_APPS)),
             null
         )
+        val oscSettingsButtonImported = applyPreferences(
+            SECTION_OSC_SETTINGS_BUTTON,
+            context.getSharedPreferences(OscSettingsButtonStore.PREFERENCES_NAME, Context.MODE_PRIVATE),
+            valuesFromSection(sections.optJSONObject(SECTION_OSC_SETTINGS_BUTTON)),
+            OscSettingsButtonStore.PORTABLE_PREFERENCE_KEYS,
+            acceptedTypes = { key ->
+                when (key) {
+                    OscSettingsButtonStore.DRAG_ENABLED_KEY -> setOf(TYPE_BOOLEAN, TYPE_DELETED)
+                    OscSettingsButtonStore.SIZE_SCALE_KEY -> setOf(TYPE_FLOAT, TYPE_DELETED)
+                    else -> emptySet()
+                }
+            }
+        )
+        val oscLayoutProfilesImported = applyPreferences(
+            SECTION_OSC_LAYOUT_PROFILES,
+            context.getSharedPreferences(
+                VirtualControllerConfigurationLoader.OSC_PREFERENCE,
+                Context.MODE_PRIVATE
+            ),
+            valuesFromSection(sections.optJSONObject(SECTION_OSC_LAYOUT_PROFILES)),
+            null,
+            acceptedTypes = { _ -> setOf(TYPE_STRING, TYPE_DELETED) }
+        )
 
         val crownResult = importCrownProfiles(sections.optJSONArray(SECTION_CROWN_PROFILES))
         val pairingResult = importPairingState(sections.optJSONObject(SECTION_PAIRING))
 
-        if (defaultPreferencesImported > 0) {
+        if (defaultPreferencesImported > 0 || oscSettingsButtonImported > 0 || oscLayoutProfilesImported > 0) {
             context.sendBroadcast(Intent(BackgroundSource.ACTION_REFRESH))
         }
 
         return ImportResult(
-            defaultPreferencesImported = defaultPreferencesImported,
+            defaultPreferencesImported = defaultPreferencesImported + oscSettingsButtonImported + oscLayoutProfilesImported,
             appLastSettingsImported = appLastSettingsImported,
             customResolutionsImported = customResolutionsImported,
             sceneConfigsImported = sceneConfigsImported,
@@ -1201,6 +1279,17 @@ class ConfigurationSyncManager(private val context: Context) {
         return section?.optJSONObject(KEY_VALUES)
     }
 
+    private fun encodeTouchPointerPresetPreferences(): JSONObject {
+        return encodePreferences(
+            SECTION_TOUCH_POINTER_PRESETS,
+            context.getSharedPreferences(
+                TouchPointerPresetPreferences.FILE_NAME,
+                Context.MODE_PRIVATE
+            ),
+            TOUCH_POINTER_PRESET_PREF_KEYS
+        )
+    }
+
     private fun normalizedSectionsForHash(sections: JSONObject): JSONObject {
         return JSONObject()
             .put(
@@ -1267,6 +1356,36 @@ class ConfigurationSyncManager(private val context: Context) {
                         null,
                         null
                     )
+                )
+            )
+            .put(
+                SECTION_OSC_SETTINGS_BUTTON,
+                JSONObject().put(
+                    KEY_VALUES,
+                    mergeEncodedValues(
+                        valuesFromSection(sections.optJSONObject(SECTION_OSC_SETTINGS_BUTTON)),
+                        null,
+                        OscSettingsButtonStore.PORTABLE_PREFERENCE_KEYS
+                    )
+                )
+            )
+            .put(
+                SECTION_OSC_LAYOUT_PROFILES,
+                JSONObject().put(
+                    KEY_VALUES,
+                    mergeEncodedValues(
+                        valuesFromSection(sections.optJSONObject(SECTION_OSC_LAYOUT_PROFILES)),
+                        null,
+                        null
+                    )
+                )
+            )
+            .put(
+                SECTION_TOUCH_POINTER_PRESETS,
+                mergedTouchPointerPresetSectionCore(
+                    sections.optJSONObject(SECTION_TOUCH_POINTER_PRESETS),
+                    null,
+                    "hash"
                 )
             )
             .put(
@@ -1382,7 +1501,8 @@ class ConfigurationSyncManager(private val context: Context) {
         sectionName: String,
         prefs: SharedPreferences,
         encodedValues: JSONObject?,
-        allowedKeys: Set<String>?
+        allowedKeys: Set<String>?,
+        acceptedTypes: ((key: String) -> Set<String>)? = null
     ): Int {
         if (encodedValues == null) return 0
 
@@ -1394,6 +1514,8 @@ class ConfigurationSyncManager(private val context: Context) {
             if (allowedKeys != null && key !in allowedKeys) continue
 
             val encodedValue = encodedValues.optJSONObject(key) ?: continue
+            val accepted = acceptedTypes?.invoke(key)
+            if (accepted != null && encodedValue.optString(KEY_TYPE) !in accepted) continue
             if (putTypedValue(editor, key, encodedValue)) {
                 rememberImportedValueState(sectionName, key, encodedValue)
                 applied++
@@ -1458,16 +1580,22 @@ class ConfigurationSyncManager(private val context: Context) {
         )
         val seenProfileIds = mutableSetOf<String>()
 
-        for (configId in helper.queryAllConfigIds()) {
+        val payloads = helper.queryAllConfigIds().mapNotNull { configId ->
+            runCatching { helper.exportConfig(configId) }.getOrNull()
+                ?.takeIf { it.isNotBlank() }?.let { configId to it }
+        }.toMap()
+        val profileIds = payloads.mapValues { (configId, payload) ->
+            crownProfileIdForConfig(statePrefs, stateEditor, configId, payload)
+        }
+
+        for ((configId, rawPayload) in payloads) {
             val name = helper.queryConfigAttribute(
                 configId,
                 PageConfigController.COLUMN_STRING_CONFIG_NAME,
                 "default"
             ) as? String ?: "default"
-            val payload = runCatching { helper.exportConfig(configId) }.getOrNull()
-                ?.takeIf { it.isNotBlank() }
-                ?: continue
-            val profileId = crownProfileIdForConfig(statePrefs, stateEditor, configId, payload)
+            val payload = DirectConfigTransfer.forBackup(rawPayload, profileIds)
+            val profileId = profileIds.getValue(configId)
 
             profiles.add(
                 stampCrownProfile(
@@ -1544,8 +1672,14 @@ class ConfigurationSyncManager(private val context: Context) {
         )
         val existingProfileHashes = mutableMapOf<String, Long>()
         val existingConfigIds = helper.queryAllConfigIds().toMutableSet()
+        val localProfileIds = existingConfigIds.mapNotNull { configId ->
+            statePrefs.getString(crownProfileIdByConfigKey(configId), null)?.let { configId to it }
+        }.toMap()
+        val replacements = mutableMapOf<Long, Long?>()
         for (configId in helper.queryAllConfigIds()) {
-            val payload = runCatching { helper.exportConfig(configId) }.getOrNull()
+            val payload = runCatching {
+                DirectConfigTransfer.forBackup(helper.exportConfig(configId), localProfileIds)
+            }.getOrNull()
             val name = helper.queryConfigAttribute(
                 configId,
                 PageConfigController.COLUMN_STRING_CONFIG_NAME,
@@ -1578,6 +1712,7 @@ class ConfigurationSyncManager(private val context: Context) {
             if (profile.optBoolean(KEY_CROWN_PROFILE_DELETED, false)) {
                 val configId = mappedCrownProfileConfigId(statePrefs, profileId, existingConfigIds)
                 if (configId != null) {
+                    replacements[configId] = null
                     helper.deleteConfig(configId)
                     existingConfigIds.remove(configId)
                     replaceSelectedCrownConfig(configId, null)
@@ -1599,7 +1734,9 @@ class ConfigurationSyncManager(private val context: Context) {
             val mappedConfigId = mappedCrownProfileConfigId(statePrefs, profileId, existingConfigIds)
             var replacedConfigId: Long? = null
             if (mappedConfigId != null) {
-                val localPayload = runCatching { helper.exportConfig(mappedConfigId) }.getOrNull()
+                val localPayload = runCatching {
+                    DirectConfigTransfer.forBackup(helper.exportConfig(mappedConfigId), localProfileIds)
+                }.getOrNull()
                 val localName = helper.queryConfigAttribute(
                     mappedConfigId,
                     PageConfigController.COLUMN_STRING_CONFIG_NAME,
@@ -1622,6 +1759,7 @@ class ConfigurationSyncManager(private val context: Context) {
             val importedConfigId = importCrownProfileAndFindId(helper, payload, existingConfigIds)
             if (importedConfigId != null) {
                 if (replacedConfigId != null) {
+                    replacements[replacedConfigId] = importedConfigId
                     helper.deleteConfig(replacedConfigId)
                     existingConfigIds.remove(replacedConfigId)
                     replaceSelectedCrownConfig(replacedConfigId, importedConfigId)
@@ -1638,6 +1776,13 @@ class ConfigurationSyncManager(private val context: Context) {
 
         stateEditor.putStringSet(CROWN_PROFILE_TRACKED_IDS, trackedProfileIds)
         stateEditor.apply()
+        // Resolve only after every profile has an actual local ID, independent of import order.
+        val restoredProfiles = trackedProfileIds.mapNotNull { profileId ->
+            mappedCrownProfileConfigId(statePrefs, profileId, existingConfigIds)?.let { profileId to it }
+        }.toMap()
+        for (configId in existingConfigIds) {
+            helper.restoreDirectConfigActions(configId, replacements, restoredProfiles)
+        }
         return imported to failed
     }
 
@@ -1795,6 +1940,7 @@ class ConfigurationSyncManager(private val context: Context) {
             .put(KEY_PAIRING_COMPUTER_NAME, details.name ?: "")
             .put(KEY_PAIRING_LOCAL_ADDRESS, encodeAddress(details.localAddress))
             .put(KEY_PAIRING_REMOTE_ADDRESS, encodeAddress(details.remoteAddress))
+            .put(KEY_PAIRING_REMOTE_FROM_STUN, details.remoteAddress != null && details.remoteAddressFromStun)
             .put(KEY_PAIRING_MANUAL_ADDRESS, encodeAddress(details.manualAddress))
             .put(KEY_PAIRING_IPV6_ADDRESS, encodeAddress(details.ipv6Address))
             .put(KEY_PAIRING_IPV6_DISABLED, details.ipv6Disabled)
@@ -1820,6 +1966,7 @@ class ConfigurationSyncManager(private val context: Context) {
             this.name = name
             localAddress = decodeAddress(encoded.optJSONObject(KEY_PAIRING_LOCAL_ADDRESS))
             remoteAddress = decodeAddress(encoded.optJSONObject(KEY_PAIRING_REMOTE_ADDRESS))
+            remoteAddressFromStun = remoteAddress != null && encoded.optBoolean(KEY_PAIRING_REMOTE_FROM_STUN, false)
             manualAddress = decodeAddress(encoded.optJSONObject(KEY_PAIRING_MANUAL_ADDRESS))
             ipv6Address = decodeAddress(encoded.optJSONObject(KEY_PAIRING_IPV6_ADDRESS))
             ipv6Disabled = encoded.optBoolean(KEY_PAIRING_IPV6_DISABLED, false)
@@ -1994,7 +2141,7 @@ class ConfigurationSyncManager(private val context: Context) {
         payload: String,
         existingConfigIds: Set<Long>
     ): Long? {
-        if (helper.importConfig(payload) != 0) return null
+        if (helper.importConfigForBackup(payload) != 0) return null
         return helper.queryAllConfigIds()
             .filter { it !in existingConfigIds }
             .maxOrNull()
@@ -2288,6 +2435,32 @@ class ConfigurationSyncManager(private val context: Context) {
                     )
                 )
                 .put(
+                    SECTION_OSC_SETTINGS_BUTTON,
+                    mergedPreferenceSectionCore(
+                        externalSections.optJSONObject(SECTION_OSC_SETTINGS_BUTTON),
+                        localSections.optJSONObject(SECTION_OSC_SETTINGS_BUTTON),
+                        OscSettingsButtonStore.PORTABLE_PREFERENCE_KEYS,
+                        metadata.deviceId
+                    )
+                )
+                .put(
+                    SECTION_OSC_LAYOUT_PROFILES,
+                    mergedPreferenceSectionCore(
+                        externalSections.optJSONObject(SECTION_OSC_LAYOUT_PROFILES),
+                        localSections.optJSONObject(SECTION_OSC_LAYOUT_PROFILES),
+                        null,
+                        metadata.deviceId
+                    )
+                )
+                .put(
+                    SECTION_TOUCH_POINTER_PRESETS,
+                    mergedTouchPointerPresetSectionCore(
+                        externalSections.optJSONObject(SECTION_TOUCH_POINTER_PRESETS),
+                        localSections.optJSONObject(SECTION_TOUCH_POINTER_PRESETS),
+                        metadata.deviceId
+                    )
+                )
+                .put(
                     SECTION_CROWN_PROFILES,
                     mergeCrownProfilesCore(
                         externalSections.optJSONArray(SECTION_CROWN_PROFILES),
@@ -2382,6 +2555,32 @@ class ConfigurationSyncManager(private val context: Context) {
                     )
                 )
                 .put(
+                    SECTION_OSC_SETTINGS_BUTTON,
+                    mergedPreferenceSectionCore(
+                        sections.optJSONObject(SECTION_OSC_SETTINGS_BUTTON),
+                        null,
+                        OscSettingsButtonStore.PORTABLE_PREFERENCE_KEYS,
+                        "hash"
+                    )
+                )
+                .put(
+                    SECTION_OSC_LAYOUT_PROFILES,
+                    mergedPreferenceSectionCore(
+                        sections.optJSONObject(SECTION_OSC_LAYOUT_PROFILES),
+                        null,
+                        null,
+                        "hash"
+                    )
+                )
+                .put(
+                    SECTION_TOUCH_POINTER_PRESETS,
+                    mergedTouchPointerPresetSectionCore(
+                        sections.optJSONObject(SECTION_TOUCH_POINTER_PRESETS),
+                        null,
+                        "hash"
+                    )
+                )
+                .put(
                     SECTION_CROWN_PROFILES,
                     mergeCrownProfilesCore(sections.optJSONArray(SECTION_CROWN_PROFILES), null, "hash")
                 )
@@ -2406,6 +2605,126 @@ class ConfigurationSyncManager(private val context: Context) {
                     fallbackDeviceId
                 )
             )
+        }
+
+        private fun mergedTouchPointerPresetSectionCore(
+            externalSection: JSONObject?,
+            localSection: JSONObject?,
+            fallbackDeviceId: String
+        ): JSONObject {
+            val externalValues = valuesFromSectionCore(externalSection)
+            val localValues = valuesFromSectionCore(localSection)
+            val mergedValues = mergeEncodedValuesCore(
+                externalValues,
+                localValues,
+                TOUCH_POINTER_PRESET_PREF_KEYS,
+                fallbackDeviceId
+            )
+            val deletedIds = mergedStringSetCore(
+                mergedValues.optJSONObject(TouchPointerPresetPreferences.DELETED_IDS_KEY)
+            )
+            mergeTouchPointerPresetJsonCore(
+                externalValues?.optJSONObject(TouchPointerPresetPreferences.JSON_KEY),
+                localValues?.optJSONObject(TouchPointerPresetPreferences.JSON_KEY),
+                deletedIds,
+                fallbackDeviceId
+            )?.let { mergedJson ->
+                mergedValues.put(TouchPointerPresetPreferences.JSON_KEY, mergedJson)
+            }
+            return JSONObject().put(KEY_VALUES, mergedValues)
+        }
+
+        private fun mergeTouchPointerPresetJsonCore(
+            externalValue: JSONObject?,
+            localValue: JSONObject?,
+            deletedIds: Set<String>,
+            fallbackDeviceId: String
+        ): JSONObject? {
+            val genericWinner = mergeTypedValueCore(
+                externalValue,
+                localValue,
+                fallbackDeviceId
+            ) ?: return null
+            if (genericWinner.optString(KEY_TYPE) != TYPE_STRING) return genericWinner
+
+            fun root(encodedValue: JSONObject?): JSONObject? {
+                if (encodedValue?.optString(KEY_TYPE) != TYPE_STRING) return null
+                return runCatching {
+                    JSONObject(encodedValue.optString(KEY_VALUE))
+                }.getOrNull()?.takeIf { it.optJSONArray("presets") != null }
+            }
+
+            val externalRoot = root(externalValue)
+            val localRoot = root(localValue)
+            if (externalRoot == null && localRoot == null) return genericWinner
+
+            data class Candidate(val item: JSONObject, val updatedAt: Long)
+            val byId = LinkedHashMap<String, Candidate>()
+            val externalFirst = when {
+                externalValue == null -> false
+                localValue == null -> true
+                else -> chooseNewerEncodedValueCore(externalValue, localValue) === externalValue
+            }
+
+            fun add(root: JSONObject?, wrapper: JSONObject?) {
+                val presets = root?.optJSONArray("presets") ?: return
+                val wrapperUpdatedAt = wrapper?.let(::updatedAtCore) ?: 0L
+                for (index in 0 until presets.length()) {
+                    val item = presets.optJSONObject(index) ?: continue
+                    val id = item.optString("id").takeIf { it.isNotBlank() } ?: continue
+                    if (id in deletedIds) continue
+                    val updatedAt = item.optLong("updatedAt", wrapperUpdatedAt)
+                        .takeIf { it > 0L } ?: wrapperUpdatedAt
+                    val candidate = Candidate(
+                        JSONObject(item.toString()).put("updatedAt", updatedAt),
+                        updatedAt
+                    )
+                    val existing = byId[id]
+                    if (existing == null || candidate.updatedAt > existing.updatedAt) {
+                        byId[id] = candidate
+                    }
+                }
+            }
+
+            if (externalFirst) {
+                add(externalRoot, externalValue)
+                add(localRoot, localValue)
+            } else {
+                add(localRoot, localValue)
+                add(externalRoot, externalValue)
+            }
+
+            val preferredRoot = if (externalFirst) {
+                externalRoot ?: localRoot
+            } else {
+                localRoot ?: externalRoot
+            } ?: return genericWinner
+            val baseRoot = JSONObject(preferredRoot.toString())
+            val presets = JSONArray()
+            byId.values.take(MAX_TOUCH_POINTER_PRESETS).forEach { presets.put(it.item) }
+            baseRoot
+                .put("version", maxOf(
+                    externalRoot?.optInt("version", 1) ?: 1,
+                    localRoot?.optInt("version", 1) ?: 1
+                ))
+                .put("presets", presets)
+
+            return typedValueCore(TYPE_STRING, baseRoot.toString())
+                .put(KEY_UPDATED_AT, maxOf(
+                    externalValue?.let(::updatedAtCore) ?: 0L,
+                    localValue?.let(::updatedAtCore) ?: 0L
+                ))
+                .put(KEY_UPDATED_BY, genericWinner.optString(KEY_UPDATED_BY, fallbackDeviceId))
+        }
+
+        private fun mergedStringSetCore(encodedValue: JSONObject?): Set<String> {
+            if (encodedValue?.optString(KEY_TYPE) != TYPE_STRING_SET) return emptySet()
+            val values = encodedValue.optJSONArray(KEY_VALUE) ?: return emptySet()
+            return buildSet {
+                for (index in 0 until values.length()) {
+                    values.optString(index).takeIf { it.isNotBlank() }?.let(::add)
+                }
+            }
         }
 
         private fun valuesFromSectionCore(section: JSONObject?): JSONObject? {
@@ -2658,6 +2977,7 @@ class ConfigurationSyncManager(private val context: Context) {
                 .put(KEY_PAIRING_COMPUTER_NAME, name)
                 .put(KEY_PAIRING_LOCAL_ADDRESS, normalizedPairingAddressCore(computer.optJSONObject(KEY_PAIRING_LOCAL_ADDRESS)))
                 .put(KEY_PAIRING_REMOTE_ADDRESS, normalizedPairingAddressCore(computer.optJSONObject(KEY_PAIRING_REMOTE_ADDRESS)))
+                .put(KEY_PAIRING_REMOTE_FROM_STUN, computer.optBoolean(KEY_PAIRING_REMOTE_FROM_STUN, false))
                 .put(KEY_PAIRING_MANUAL_ADDRESS, normalizedPairingAddressCore(computer.optJSONObject(KEY_PAIRING_MANUAL_ADDRESS)))
                 .put(KEY_PAIRING_IPV6_ADDRESS, normalizedPairingAddressCore(computer.optJSONObject(KEY_PAIRING_IPV6_ADDRESS)))
                 .put(KEY_PAIRING_IPV6_DISABLED, computer.optBoolean(KEY_PAIRING_IPV6_DISABLED, false))
@@ -2959,6 +3279,7 @@ class ConfigurationSyncManager(private val context: Context) {
         private const val KEY_PAIRING_PAIR_NAME = "pairName"
         private const val KEY_PAIRING_PORT = "port"
         private const val KEY_PAIRING_REMOTE_ADDRESS = "remoteAddress"
+        private const val KEY_PAIRING_REMOTE_FROM_STUN = "remoteAddressFromStun"
         private const val KEY_PAIRING_SERVER_CERTIFICATE = "serverCertificateDer"
         private const val KEY_PAIRING_UNIQUE_ID = "uniqueId"
 
@@ -2970,6 +3291,9 @@ class ConfigurationSyncManager(private val context: Context) {
         private const val SECTION_HIDDEN_APPS = "hiddenApps"
         private const val SECTION_PAIRING = "pairing"
         private const val SECTION_SCENE_CONFIGS = "sceneConfigs"
+        private const val SECTION_OSC_SETTINGS_BUTTON = "oscSettingsButton"
+        private const val SECTION_OSC_LAYOUT_PROFILES = "oscLayoutProfiles"
+        private const val SECTION_TOUCH_POINTER_PRESETS = "touchPointerPresets"
 
         private const val TYPE_BOOLEAN = "boolean"
         private const val TYPE_DELETED = "deleted"
@@ -2991,6 +3315,12 @@ class ConfigurationSyncManager(private val context: Context) {
         private val APP_VIEW_PREF_KEYS = setOf(
             "app_background_mode"
         )
+
+        private val TOUCH_POINTER_PRESET_PREF_KEYS = setOf(
+            TouchPointerPresetPreferences.JSON_KEY,
+            TouchPointerPresetPreferences.DELETED_IDS_KEY
+        )
+        private const val MAX_TOUCH_POINTER_PRESETS = 12
 
         fun isAutoSnapshotEnabled(context: Context): Boolean {
             return PreferenceManager.getDefaultSharedPreferences(context)
@@ -3067,16 +3397,23 @@ class ConfigurationSyncManager(private val context: Context) {
                 HIDDEN_APPS_PREFS,
                 SCENE_CONFIGS_PREFS -> true
                 APP_VIEW_PREFS -> key in APP_VIEW_PREF_KEYS
+                TouchPointerPresetPreferences.FILE_NAME -> key in TOUCH_POINTER_PRESET_PREF_KEYS
+                OscSettingsButtonStore.PREFERENCES_NAME -> key in OscSettingsButtonStore.PORTABLE_PREFERENCE_KEYS
+                VirtualControllerConfigurationLoader.OSC_PREFERENCE -> true
                 else -> false
             }
         }
 
         private val PORTABLE_DEFAULT_PREF_KEYS = setOf(
             "analog_scrolling",
+            "controller_mouse_speed_percent",
+            "controller_mouse_dpad_behavior",
             "background_image_url",
             "background_source",
             "checkbox_adaptive_bitrate",
+            "auto_adjust_bitrate",
             "checkbox_absolute_mouse_mode",
+            "list_mouse_axis_correction",
             "checkbox_audio_vibration",
             "checkbox_background_audio",
             "checkbox_clipboard_sync_image",
@@ -3128,6 +3465,7 @@ class ConfigurationSyncManager(private val context: Context) {
             "checkbox_mouse_wheel",
             "checkbox_multi_controller",
             "checkbox_only_show_L3R3",
+            "list_osc_layout",
             "checkbox_reduce_refresh_rate",
             "checkbox_reverse_resolution",
             "checkbox_resume_stream",
@@ -3141,6 +3479,7 @@ class ConfigurationSyncManager(private val context: Context) {
             "checkbox_show_onscreen_controls",
             "checkbox_show_onscreen_keyboard",
             "checkbox_small_icon_mode",
+            "checkbox_shizuku_keyboard_accessibility",
             "checkbox_special_key_map",
             "checkbox_stretch_video",
             "checkbox_swap_quit_and_disconnect",
@@ -3155,7 +3494,10 @@ class ConfigurationSyncManager(private val context: Context) {
             "gyro_invert_x_axis",
             "gyro_invert_y_axis",
             "gyro_sensitivity_multiplier",
+            "gyro_to_mouse",
+            "gyro_to_right_stick",
             "list_abr_mode",
+            "list_fec_mode",
             "list_audio_codec",
             "list_audio_config",
             "list_audio_passthrough_buffer",
@@ -3174,9 +3516,11 @@ class ConfigurationSyncManager(private val context: Context) {
             "list_framegen_quality_preset",
             "list_game_rumble_mode",
             "list_hdr_mode",
+            "list_hevc_low_latency_mode",
             "list_languages",
             MicrophoneButtonPreferences.KEY_PRESET_POSITION,
             "list_mic_icon_color",
+            PreferenceConfiguration.MIC_INITIAL_STATE_PREF_STRING,
             "list_mic_volume_processing_mode",
             "list_native_mouse_mode_preset",
             "list_perf_overlay_orientation",
@@ -3189,8 +3533,10 @@ class ConfigurationSyncManager(private val context: Context) {
             "pref_enable_double_click_drag",
             "pref_enable_keyboard_view_lift",
             "pref_enable_local_cursor_rendering",
+            "seekbar_hardware_touchpad_pointer_speed",
             "seekbar_audio_vibration_strength",
             "seekbar_bitrate_kbps",
+            "seekbar_fec_percentage",
             "seekbar_deadzone",
             "seekbar_double_tap_time_threshold",
             "seekbar_flat_region_pixels",
@@ -3219,7 +3565,10 @@ class ConfigurationSyncManager(private val context: Context) {
             APP_VIEW_PREFS,
             CUSTOM_RESOLUTIONS_PREFS,
             HIDDEN_APPS_PREFS,
-            SCENE_CONFIGS_PREFS
+            SCENE_CONFIGS_PREFS,
+            TouchPointerPresetPreferences.FILE_NAME,
+            OscSettingsButtonStore.PREFERENCES_NAME,
+            VirtualControllerConfigurationLoader.OSC_PREFERENCE
         )
     }
 }

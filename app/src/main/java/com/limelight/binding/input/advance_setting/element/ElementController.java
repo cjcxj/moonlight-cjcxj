@@ -14,6 +14,7 @@ import android.os.Looper;
 import android.util.DisplayMetrics;
 import android.view.Gravity;
 import android.view.LayoutInflater;
+import android.view.MotionEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewParent;
@@ -34,8 +35,9 @@ import android.widget.Toast;
 import com.limelight.Game;
 import com.limelight.LimeLog;
 import com.limelight.R;
-import com.limelight.binding.input.ControllerHandler;
 import com.limelight.binding.input.advance_setting.ControllerManager;
+import com.limelight.binding.input.advance_setting.DirectConfigAction;
+import com.limelight.binding.input.advance_setting.DirectConfigSwitchState;
 import com.limelight.binding.input.advance_setting.PageDeviceController;
 import com.limelight.binding.input.advance_setting.config.PageConfigController;
 import com.limelight.binding.input.advance_setting.superpage.NumberSeekbar;
@@ -108,9 +110,10 @@ public class ElementController {
     private final Game game;
     private final Handler handler;
     private Toast currentToast;
+    private final DirectConfigSwitchState directConfigSwitch = new DirectConfigSwitchState();
+    private Element dispatchingElement;
 
     private final ControllerManager controllerManager;
-    private final ControllerHandler controllerHandler;
     private final PageDeviceController pageDeviceController;
 
     private GamepadInputContext gamepadInputContext = new GamepadInputContext();
@@ -250,7 +253,6 @@ public class ElementController {
         this.context = context;
         this.game = (Game) context;
         this.controllerManager = controllerManager;
-        this.controllerHandler = game.getControllerHandler();
         this.pageDeviceController = controllerManager.getPageDeviceController();
         this.handler = new Handler(Looper.getMainLooper());
         this.pageEdit = (SuperPageLayout) LayoutInflater.from(context).inflate(R.layout.page_edit, null);
@@ -359,7 +361,7 @@ public class ElementController {
             @Override
             public void onClick(View v) {
                 DisplayMetrics displayMetrics = context.getResources().getDisplayMetrics();
-                ContentValues contentValues = SimplifyPerformance.getInitialInfo();
+                ContentValues contentValues = SimplifyPerformance.getInitialInfo(context);
                 contentValues.put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, displayMetrics.widthPixels / 2);
                 contentValues.put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 30);
                 addElement(contentValues);
@@ -368,7 +370,7 @@ public class ElementController {
         pageEdit.findViewById(R.id.page_edit_add_digital_combine_button).setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                ContentValues contentValues = DigitalCombineButton.getInitialInfo();
+                ContentValues contentValues = DigitalCombineButton.getInitialInfo(context);
                 addElement(contentValues);
             }
         });
@@ -396,7 +398,7 @@ public class ElementController {
                 @Override
                 public void onCheckedChanged(CompoundButton buttonView, boolean isChecked) {
                     setDragEditEnabled(isChecked);
-                    String message = isChecked ? "长按移动按键" : "可直接拖动按键";
+                    String message = isChecked ? context.getString(R.string.crown_drag_hold) : context.getString(R.string.crown_drag_direct);
                     showToast(message);
                 }
             });
@@ -422,8 +424,37 @@ public class ElementController {
         return handler;
     }
 
+    void beginElementEvent(Element element, int action) {
+        dispatchingElement = element;
+        if (action == MotionEvent.ACTION_DOWN) directConfigSwitch.begin(element);
+    }
+
+    void endElementEvent(Element element, int action) {
+        dispatchingElement = null;
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+            directConfigSwitch.finish(element, action == MotionEvent.ACTION_CANCEL);
+        }
+    }
+
+    public void cancelDirectConfigSwitch() {
+        directConfigSwitch.reset();
+    }
+
+    public void finishStreamTouch(int action) {
+        if (action == MotionEvent.ACTION_CANCEL) {
+            directConfigSwitch.reset();
+        } else if (action == MotionEvent.ACTION_UP) {
+            Long target = directConfigSwitch.takeCompletedTarget();
+            if (target != null && !game.isFinishing() && !game.isDestroyed()
+                    && mode == Mode.Normal && elementsLayout.isAttachedToWindow()) {
+                controllerManager.getPageConfigController().switchDirectlyToConfig(target);
+            }
+        }
+    }
+
 
     public void loadAllElement(Long configId) {
+        directConfigSwitch.reset();
         currentConfigId = configId;
         removeAllElementsOnScreen();
         elementIds = controllerManager.getSuperConfigDatabaseHelper().queryAllElementIds(configId);
@@ -467,6 +498,7 @@ public class ElementController {
     protected void deleteElement(Element element) {
         controllerManager.getSuperConfigDatabaseHelper().deleteElement(currentConfigId, element.elementId);
         if (elements.contains(element)) {
+            element.releaseLatchedInput();
             elementsLayout.removeView(element);
             elements.remove(element);
         }
@@ -474,6 +506,7 @@ public class ElementController {
 
     private void removeAllElementsOnScreen() {
         for (Element element : elements) {
+            element.releaseLatchedInput();
             elementsLayout.removeView(element);
         }
         elements.clear();
@@ -1203,6 +1236,24 @@ public class ElementController {
 
 
     public SendEventHandler getSendEventHandler(String key) {
+        if (key != null && key.startsWith(DirectConfigAction.PREFIX)) {
+            Long target = DirectConfigAction.parse(key);
+            if (target == null) return createEmptyHandler();
+            return new SendEventHandler() {
+                @Override
+                public void sendEvent(boolean down) {
+                    // A toggle button also emits false on a click. The touch transaction,
+                    // not the logical button level, confirms this one-shot action.
+                    if (dispatchingElement != null && target != currentConfigId
+                            && controllerManager.getSuperConfigDatabaseHelper().queryAllConfigIds().contains(target)) {
+                        directConfigSwitch.request(dispatchingElement, target);
+                    }
+                }
+
+                @Override
+                public void sendEvent(int analog1, int analog2) { }
+            };
+        }
         if (key.matches("k\\d+")) {
 
             int keyCode = Integer.parseInt(key.substring(1));
@@ -1702,7 +1753,7 @@ public class ElementController {
     }
 
     public void sendGamepadEvent() {
-        controllerHandler.reportOscState(
+        game.getControllerHandler().reportOscState(
                 gamepadInputContext.inputMap,
                 gamepadInputContext.leftStickX,
                 gamepadInputContext.leftStickY,
@@ -1715,7 +1766,7 @@ public class ElementController {
         Runnable runnable = new Runnable() {
             @Override
             public void run() {
-                controllerHandler.reportOscState(
+                game.getControllerHandler().reportOscState(
                         gamepadInputContext.inputMap,
                         gamepadInputContext.leftStickX,
                         gamepadInputContext.leftStickY,
@@ -1739,7 +1790,7 @@ public class ElementController {
     public void setGameVibrator(boolean gameVibrator) {
         this.gameVibrator = gameVibrator;
         if (!gameVibrator) {
-            controllerHandler.submitLegacyDeviceRumble((short) 0, (short) 0);
+            game.getControllerHandler().submitLegacyDeviceRumble((short) 0, (short) 0);
         }
     }
 
@@ -1751,12 +1802,12 @@ public class ElementController {
 
     public void gameVibrator(short lowFreqMotor, short highFreqMotor) {
         if (gameVibrator) {
-            controllerHandler.submitLegacyDeviceRumble(lowFreqMotor, highFreqMotor);
+            game.getControllerHandler().submitLegacyDeviceRumble(lowFreqMotor, highFreqMotor);
         }
     }
 
 
     public void rumbleSingleVibrator(short lowFreqMotor, short highFreqMotor, int vibratorTime) {
-        controllerHandler.playDeviceTouchHaptic(lowFreqMotor, highFreqMotor, vibratorTime);
+        game.getControllerHandler().playDeviceTouchHaptic(lowFreqMotor, highFreqMotor, vibratorTime);
     }
 }

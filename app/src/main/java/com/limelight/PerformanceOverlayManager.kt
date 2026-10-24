@@ -10,10 +10,13 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
-import android.net.TrafficStats
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
 import android.text.SpannableString
 import android.text.SpannableStringBuilder
 import android.text.Spanned
+import android.text.format.DateFormat
 import android.text.style.ForegroundColorSpan
 import android.text.style.ImageSpan
 import android.text.style.RelativeSizeSpan
@@ -37,16 +40,19 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.edit
 
 import com.limelight.binding.video.PerformanceInfo
+import com.limelight.nvstream.jni.MoonBridge
 import com.limelight.preferences.PerfOverlayDisplayItemsPreference
 import com.limelight.preferences.PreferenceConfiguration
 import com.limelight.ui.StreamView
 import com.limelight.utils.AppDialogStyler
+import com.limelight.utils.BandwidthMeter
 import com.limelight.utils.MoonPhaseUtils
-import com.limelight.utils.NetHelper
 import com.limelight.utils.UiHelper
+import com.limelight.utils.formatBandwidthSpeed
 
 import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.EnumMap
 import java.util.Locale
 import java.util.TimeZone
@@ -61,7 +67,35 @@ class PerformanceOverlayManager(
 ) {
 
     private var performanceOverlayView: LinearLayout? = null
+    private var performanceClockView: TextView? = null
     private lateinit var streamView: StreamView
+
+    private val uiHandler = Handler(Looper.getMainLooper())
+    private var delayedShowPending = false
+    private val delayedShowRunnable = Runnable {
+        delayedShowPending = false
+        val overlay = performanceOverlayView ?: return@Runnable
+        if (activity.isFinishing || (activity as? Game)?.connected != true ||
+            overlay.windowToken == null
+        ) return@Runnable
+
+        prefConfig.enablePerfOverlay = true
+        configurePerformanceOverlay()
+        applyOverlayState()
+        prefConfig.writePreferences(activity)
+    }
+    private val clockUpdateRunnable = object : Runnable {
+        override fun run() {
+            val overlay = performanceOverlayView
+            if (overlay == null || requestedPerformanceOverlayVisibility != View.VISIBLE ||
+                overlay.visibility != View.VISIBLE || performanceClockView?.visibility != View.VISIBLE
+            ) {
+                return
+            }
+            updateClockText()
+            uiHandler.postDelayed(this, clockUpdateDelayMs())
+        }
+    }
 
     private val overlayPrefs: SharedPreferences by lazy {
         activity.getSharedPreferences("performance_overlay", Activity.MODE_PRIVATE)
@@ -91,10 +125,7 @@ class PerformanceOverlayManager(
         BOTTOM_LEFT, BOTTOM_CENTER, BOTTOM_RIGHT
     }
 
-    // 计算带宽用
-    private var previousTimeMillis = 0L
-    private var previousRxBytes = 0L
-    private var lastValidBandwidth = "N/A"
+    private val bandwidthMeter = BandwidthMeter()
 
     // 月相缓存
     private var currentMoonPhaseIcon = "🌙"
@@ -126,7 +157,8 @@ class PerformanceOverlayManager(
         DECODE_LATENCY(R.id.perfDecodeLatency, "decode_latency"),
         HOST_LATENCY(R.id.perfHostLatency, "host_latency"),
         BATTERY(R.id.perfBattery, "battery"),
-        ONE_PERCENT_LOW(R.id.perfOnePercentLow, "one_percent_low")
+        ONE_PERCENT_LOW(R.id.perfOnePercentLow, "one_percent_low"),
+        CLOCK(R.id.perfClock, "clock")
     }
 
     /**
@@ -149,11 +181,14 @@ class PerformanceOverlayManager(
     // 解码器类型信息类
     private class DecoderTypeInfo(val fullName: String, val shortName: String)
 
+    private data class ClockFormat(val pattern: String, val includesSeconds: Boolean)
+
     /**
      * 初始化性能覆盖层
      */
     fun initialize() {
         performanceOverlayView = activity.findViewById(R.id.performanceOverlay)
+        performanceClockView = activity.findViewById(R.id.perfClock)
         streamView = activity.findViewById(R.id.surfaceView)
 
         initializePerformanceItems()
@@ -195,15 +230,24 @@ class PerformanceOverlayManager(
             PerformanceItem.HOST_LATENCY -> Runnable { showHostLatencyInfo() }
             PerformanceItem.BATTERY -> Runnable { showBatteryInfo() }
             PerformanceItem.ONE_PERCENT_LOW -> Runnable { showOnePercentLowInfo() }
+            PerformanceItem.CLOCK -> Runnable { showMoonPhaseInfo() }
         }
     }
 
     fun hideOverlayImmediate() {
+        cancelDelayedShow()
+        stopClockUpdates()
         performanceOverlayView?.visibility = View.GONE
     }
 
     fun applyRequestedVisibility() {
-        performanceOverlayView?.visibility = requestedPerformanceOverlayVisibility
+        val overlay = performanceOverlayView ?: return
+        overlay.visibility = requestedPerformanceOverlayVisibility
+        if (requestedPerformanceOverlayVisibility == View.VISIBLE) {
+            startClockUpdates()
+        } else {
+            stopClockUpdates()
+        }
     }
 
     fun isPerfOverlayVisible(): Boolean {
@@ -213,24 +257,92 @@ class PerformanceOverlayManager(
     fun togglePerformanceOverlay() {
         val overlay = performanceOverlayView ?: return
 
+        cancelDelayedShow()
+
         if (requestedPerformanceOverlayVisibility == View.VISIBLE) {
             requestedPerformanceOverlayVisibility = View.GONE
             hasShownPerfOverlay = false
+            stopClockUpdates()
             fadeOutAndHide(overlay)
         } else {
             requestedPerformanceOverlayVisibility = View.VISIBLE
             hasShownPerfOverlay = true
             overlay.visibility = View.VISIBLE
             overlay.alpha = 1.0f
+            startClockUpdates()
         }
     }
 
+    fun showPerformanceOverlayDelayed() {
+        if (performanceOverlayView == null) return
+        if (requestedPerformanceOverlayVisibility == View.VISIBLE || delayedShowPending) return
+
+        delayedShowPending = true
+        uiHandler.postDelayed(delayedShowRunnable, DELAYED_SHOW_MS)
+    }
+
+    fun cancelPendingTasks() {
+        cancelDelayedShow()
+        stopClockUpdates()
+    }
+
+    private fun cancelDelayedShow() {
+        if (!delayedShowPending) return
+        delayedShowPending = false
+        uiHandler.removeCallbacks(delayedShowRunnable)
+    }
+
+    private fun startClockUpdates() {
+        uiHandler.removeCallbacks(clockUpdateRunnable)
+        if (performanceClockView?.visibility != View.VISIBLE) return
+        updateClockText()
+        uiHandler.post(clockUpdateRunnable)
+    }
+
+    private fun stopClockUpdates() {
+        uiHandler.removeCallbacks(clockUpdateRunnable)
+    }
+
+    private fun updateClockText() {
+        val clock = performanceClockView ?: return
+        val format = clockFormat()
+        clock.text = SimpleDateFormat(format.pattern, Locale.getDefault()).format(Date())
+    }
+
+    private fun clockFormat(): ClockFormat {
+        val systemIs24Hour = DateFormat.is24HourFormat(activity)
+        return when (prefConfig.perfOverlayClockFormat) {
+            "system_seconds" -> if (systemIs24Hour) {
+                ClockFormat("HH:mm:ss", true)
+            } else {
+                ClockFormat("h:mm:ss a", true)
+            }
+            "24_minutes" -> ClockFormat("HH:mm", false)
+            "24_seconds" -> ClockFormat("HH:mm:ss", true)
+            "12_minutes" -> ClockFormat("h:mm a", false)
+            "12_seconds" -> ClockFormat("h:mm:ss a", true)
+            else -> if (systemIs24Hour) {
+                ClockFormat("HH:mm", false)
+            } else {
+                ClockFormat("h:mm a", false)
+            }
+        }
+    }
+
+    private fun clockUpdateDelayMs(): Long {
+        if (clockFormat().includesSeconds) return CLOCK_SECOND_UPDATE_MS
+        val remainder = System.currentTimeMillis() % CLOCK_MINUTE_MS
+        return (CLOCK_MINUTE_MS - remainder).coerceAtLeast(1L)
+    }
+
     fun applyOverlayState() {
+        cancelDelayedShow()
         val overlay = performanceOverlayView ?: return
 
         if (!prefConfig.enablePerfOverlay) {
             requestedPerformanceOverlayVisibility = View.GONE
             hasShownPerfOverlay = false
+            stopClockUpdates()
             fadeOutAndHide(overlay)
             return
         }
@@ -243,10 +355,12 @@ class PerformanceOverlayManager(
             hasShownPerfOverlay = true
         }
 
+        startClockUpdates()
         setupPerformanceOverlayDragging()
     }
 
     private fun fadeOutAndHide(overlay: View) {
+        stopClockUpdates()
         val anim = AnimationUtils.loadAnimation(activity, R.anim.perf_overlay_fadeout)
         overlay.startAnimation(anim)
         anim.setAnimationListener(object : Animation.AnimationListener {
@@ -288,6 +402,7 @@ class PerformanceOverlayManager(
     }
 
     fun recordStreamStart() {
+        bandwidthMeter.reset()
         hasDisplayableBattery = UiHelper.hasDisplayableBattery(activity)
         streamStartBatteryLevel = if (hasDisplayableBattery) {
             UiHelper.getBatteryLevel(activity)
@@ -315,28 +430,11 @@ class PerformanceOverlayManager(
     }
 
     private fun updateBandwidthInfo(performanceInfo: PerformanceInfo) {
-        val currentRxBytes = TrafficStats.getTotalRxBytes()
-        val timeMillis = System.currentTimeMillis()
-        val timeMillisInterval = timeMillis - previousTimeMillis
-
-        val calculatedBandwidth = NetHelper.calculateBandwidth(currentRxBytes, previousRxBytes, timeMillisInterval)
-
-        if (timeMillisInterval > 5000) {
-            performanceInfo.bandWidth = lastValidBandwidth
-            previousTimeMillis = timeMillis
-            previousRxBytes = currentRxBytes
-            return
-        }
-
-        if (calculatedBandwidth != "0 K/s") {
-            performanceInfo.bandWidth = calculatedBandwidth
-            lastValidBandwidth = calculatedBandwidth
-            previousTimeMillis = timeMillis
-        } else {
-            performanceInfo.bandWidth = lastValidBandwidth
-        }
-
-        previousRxBytes = currentRxBytes
+        val bandwidthMbps = bandwidthMeter.update(
+            MoonBridge.getRtpVideoBytesReceived(),
+            SystemClock.elapsedRealtimeNanos()
+        )
+        performanceInfo.bandWidth = bandwidthMbps?.let(::formatBandwidthSpeed) ?: "N/A"
     }
 
     private fun buildDecoderInfo(performanceInfo: PerformanceInfo): String {
@@ -364,6 +462,7 @@ class PerformanceOverlayManager(
             performanceOverlayView?.visibility = View.VISIBLE
             performanceOverlayView?.alpha = 1.0f
             hasShownPerfOverlay = true
+            startClockUpdates()
             setupPerformanceOverlayDragging()
         }
     }
@@ -453,12 +552,12 @@ class PerformanceOverlayManager(
             PerformanceItem.HOST_LATENCY -> updateHostLatencyText(itemInfo.view!!, performanceInfo)
             PerformanceItem.BATTERY -> Unit
             PerformanceItem.ONE_PERCENT_LOW -> updateOnePercentLowText(itemInfo.view!!, performanceInfo)
+            PerformanceItem.CLOCK -> Unit
         }
     }
 
-    @SuppressLint("DefaultLocale")
     private fun updateResolutionText(view: TextView, performanceInfo: PerformanceInfo) {
-        val resValue = String.format("%dx%d@%.0f",
+        val resValue = String.format(Locale.getDefault(), "%dx%d@%.0f",
             performanceInfo.initialWidth, performanceInfo.initialHeight, performanceInfo.totalFps)
         val moonIcon = getCurrentMoonPhaseIcon()
         // 月相位置保持与原版一致：用 emoji 作为前缀图标
@@ -472,51 +571,55 @@ class PerformanceOverlayManager(
         view.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
     }
 
-    @SuppressLint("DefaultLocale")
     private fun updateRenderFpsText(view: TextView, performanceInfo: PerformanceInfo) {
         // NBSP + Word Joiner 围绕 / 防止 TextView 在 "Rx 60 / Rd 60" 任意空格或斜杠处断行
         val fpsValue = if (performanceInfo.framegenFps > 0.5f) {
-            String.format("Rx\u00A0%.0f\u00A0\u2060/\u2060\u00A0Rd\u00A0%.0f\u00A0\u2060/\u2060\u00A0FG\u00A0%.0f",
+            String.format(Locale.getDefault(), "Rx\u00A0%.0f\u00A0\u2060/\u2060\u00A0Rd\u00A0%.0f\u00A0\u2060/\u2060\u00A0FG\u00A0%.0f",
                 performanceInfo.receivedFps, performanceInfo.renderedFps, performanceInfo.framegenFps)
         } else {
-            String.format("Rx\u00A0%.0f\u00A0\u2060/\u2060\u00A0Rd\u00A0%.0f",
+            String.format(Locale.getDefault(), "Rx\u00A0%.0f\u00A0\u2060/\u2060\u00A0Rd\u00A0%.0f",
                 performanceInfo.receivedFps, performanceInfo.renderedFps)
         }
         // 原版本本行无图标
         view.text = createStyledText(null, fpsValue, "FPS", 0xFF0DDAF4.toInt(), textSizePx = view.textSize)
     }
 
-    @SuppressLint("DefaultLocale")
     private fun updatePacketLossText(view: TextView, performanceInfo: PerformanceInfo) {
-        val lossValue = String.format("%.2f", performanceInfo.lostFrameRate)
+        val lossValue = String.format(Locale.getDefault(), "%.2f", performanceInfo.lostFrameRate)
         val lossColor = if (performanceInfo.lostFrameRate < 5.0f) 0xFF7D9D7D.toInt() else 0xFFB57D7D.toInt()
         view.text = createStyledText(R.drawable.phc_perf_signal, lossValue, "%", lossColor, textSizePx = view.textSize)
     }
 
-    @SuppressLint("DefaultLocale")
     private fun updateNetworkLatencyText(view: TextView, performanceInfo: PerformanceInfo) {
         // 带宽用 gauge 仪表盘图标更直观，始终显示
         val iconRes: Int = R.drawable.phc_perf_gauge
-        val bandwidthAndLatency = String.format("%s\u00A0\u00A0\u00A0%d\u00A0\u00B1\u00A0%d",
+        val bandwidthAndLatency = String.format(Locale.getDefault(), "%s\u00A0\u00A0\u00A0%d\u00A0\u00B1\u00A0%d",
             performanceInfo.bandWidth,
             (performanceInfo.rttInfo shr 32).toInt(),
             performanceInfo.rttInfo.toInt())
         view.text = createStyledText(iconRes, bandwidthAndLatency, "ms", 0xFFBCEDD3.toInt(), textSizePx = view.textSize)
     }
 
-    @SuppressLint("DefaultLocale")
     private fun updateDecodeLatencyText(view: TextView, performanceInfo: PerformanceInfo) {
         val isHot = performanceInfo.decodeTimeMs >= 15
         val iconRes: Int? = if (isHot) null else R.drawable.phc_perf_timer
         val iconEmoji: String? = if (isHot) "🥵" else null
-        val latencyValue = String.format("%.2f", performanceInfo.decodeTimeMs)
+        val latencyValue = if (performanceInfo.pyrowaveTimingFrames > 0) {
+            String.format(
+                Locale.getDefault(),
+                "%.2f+%.2f",
+                performanceInfo.pyrowaveDecodeTimeMs,
+                performanceInfo.pyrowavePresentTimeMs,
+            )
+        } else {
+            String.format(Locale.getDefault(), "%.2f", performanceInfo.decodeTimeMs)
+        }
         view.text = createStyledText(iconRes, latencyValue, "ms", 0xFFD597E3.toInt(), iconEmoji, textSizePx = view.textSize)
     }
 
-    @SuppressLint("DefaultLocale")
     private fun updateHostLatencyText(view: TextView, performanceInfo: PerformanceInfo) {
         if (performanceInfo.framesWithHostProcessingLatency > 0) {
-            val latencyValue = String.format("%.1f", performanceInfo.aveHostProcessingLatency)
+            val latencyValue = String.format(Locale.getDefault(), "%.1f", performanceInfo.aveHostProcessingLatency)
             view.text = createStyledText(R.drawable.phc_perf_monitor, latencyValue, "ms", 0xFF009688.toInt(), textSizePx = view.textSize)
         } else {
             // 空置时保持原版本的 🧋 emoji
@@ -549,14 +652,13 @@ class PerformanceOverlayManager(
         view.text = createStyledText(iconRes, batteryLevel.toString(), "%", batteryColor, textSizePx = view.textSize)
     }
 
-    @SuppressLint("DefaultLocale")
     private fun updateOnePercentLowText(view: TextView, performanceInfo: PerformanceInfo) {
         val lowFps = performanceInfo.onePercentLowFps
         if (lowFps <= 0) {
             view.text = createStyledText(null, "1%Low\u00A0—", "FPS", 0xFFFF7043.toInt(), textSizePx = view.textSize)
             return
         }
-        val value = String.format("1%%Low\u00A0%.1f", lowFps)
+        val value = String.format(Locale.getDefault(), "1%%Low\u00A0%.1f", lowFps)
         val color = when {
             lowFps >= performanceInfo.renderedFps * 0.9f -> 0xFF90EE90.toInt()
             lowFps >= performanceInfo.renderedFps * 0.7f -> 0xFFFFD740.toInt()
@@ -797,6 +899,10 @@ class PerformanceOverlayManager(
                 textView.typeface = Typeface.create("sans-serif", Typeface.NORMAL)
                 textView.setTextSize(TypedValue.COMPLEX_UNIT_PX, bodySize)
             }
+            R.id.perfClock -> {
+                textView.typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+                textView.setTextSize(TypedValue.COMPLEX_UNIT_PX, bodySize)
+            }
         }
     }
 
@@ -1014,7 +1120,7 @@ class PerformanceOverlayManager(
     }
 
     private fun showMoonPhaseInfo() {
-        val moonPhaseInfo = MoonPhaseUtils.getCurrentMoonPhaseInfo()
+        val moonPhaseInfo = MoonPhaseUtils.getCurrentMoonPhaseInfo(activity)
         val moonPhase = MoonPhaseUtils.getCurrentMoonPhase()
         val phasePercentage = MoonPhaseUtils.getMoonPhasePercentage(moonPhase)
         val daysInCycle = MoonPhaseUtils.getDaysInMoonCycle(moonPhase)
@@ -1023,6 +1129,7 @@ class PerformanceOverlayManager(
         val currentDate = dateFormat.format(Calendar.getInstance(TimeZone.getDefault()).time)
 
         val moonInfo = String.format(
+            Locale.getDefault(),
             activity.getString(R.string.perf_moon_phase_info),
             moonPhaseInfo.icon, moonPhaseInfo.name, phasePercentage, daysInCycle, currentDate, moonPhaseInfo.description
         )
@@ -1034,7 +1141,7 @@ class PerformanceOverlayManager(
         AlertDialog.Builder(activity, R.style.AppDialogStyle)
             .setTitle(title)
             .setMessage(message)
-            .setPositiveButton("Ok", null)
+            .setPositiveButton(R.string.dialog_button_ok, null)
             .setCancelable(true)
             .show()
             .also { AppDialogStyler.installDismissKeys(it) }
@@ -1053,23 +1160,23 @@ class PerformanceOverlayManager(
         val hostHeight = (perfInfo.initialHeight * scaleFactor).toInt()
 
         val resolutionInfo = StringBuilder()
-        resolutionInfo.append("Client Resolution: ").append(perfInfo.initialWidth)
+        resolutionInfo.append(activity.getString(R.string.perf_client_resolution)).append(perfInfo.initialWidth)
             .append(" × ").append(perfInfo.initialHeight).append("\n")
-        resolutionInfo.append("Host Resolution: ").append(hostWidth)
+        resolutionInfo.append(activity.getString(R.string.perf_host_resolution)).append(hostWidth)
             .append(" × ").append(hostHeight).append("\n")
-        resolutionInfo.append("Scale Factor: ").append(String.format("%.2f", scaleFactor))
+        resolutionInfo.append(activity.getString(R.string.perf_scale_factor)).append(String.format(Locale.getDefault(), "%.2f", scaleFactor))
             .append(" (").append(scalePercent).append("%)\n")
 
         val deviceRefreshRate = UiHelper.getDeviceRefreshRate(activity)
-        resolutionInfo.append("Target FPS: ").append(prefConfig.fps).append(" FPS\n")
-        resolutionInfo.append("Current FPS: ").append(String.format("%.0f", perfInfo.totalFps)).append(" FPS\n")
-        resolutionInfo.append("Device Refresh Rate: ").append(String.format("%.0f", deviceRefreshRate)).append(" Hz\n")
+        resolutionInfo.append(activity.getString(R.string.perf_target_fps)).append(prefConfig.fps).append(" FPS\n")
+        resolutionInfo.append(activity.getString(R.string.perf_current_fps)).append(String.format(Locale.getDefault(), "%.0f", perfInfo.totalFps)).append(" FPS\n")
+        resolutionInfo.append(activity.getString(R.string.perf_device_refresh)).append(String.format(Locale.getDefault(), "%.0f", deviceRefreshRate)).append(" Hz\n")
 
         if (actualDisplayRefreshRate > 0) {
-            resolutionInfo.append("Actual Display Refresh Rate: ").append(String.format("%.2f", actualDisplayRefreshRate)).append(" Hz\n")
+            resolutionInfo.append(activity.getString(R.string.perf_actual_refresh)).append(String.format(Locale.getDefault(), "%.2f", actualDisplayRefreshRate)).append(" Hz\n")
         }
 
-        showInfoDialog("📱 Resolution Information", resolutionInfo.toString())
+        showInfoDialog(activity.getString(R.string.perf_resolution_title), resolutionInfo.toString())
     }
 
     private fun showDecoderInfo() {
@@ -1081,10 +1188,14 @@ class PerformanceOverlayManager(
         val decoderInfo = StringBuilder()
         val perfInfo = currentPerformanceInfo
         if (perfInfo != null) {
-            decoderInfo.append("Codec: ").append(perfInfo.decoder).append("\n\n")
+            decoderInfo.append(activity.getString(R.string.perf_codec_label)).append(perfInfo.decoder).append("\n\n")
             val decoderTypeInfo = getDecoderTypeInfo(perfInfo.decoder)
-            decoderInfo.append("Type: ").append(decoderTypeInfo.fullName).append("\n")
-            decoderInfo.append("Dynamic range: ").append(perfInfo.hdrFormat.diagnosticName).append("\n")
+            decoderInfo.append(activity.getString(R.string.perf_type_label)).append(decoderTypeInfo.fullName).append("\n")
+            decoderInfo.append(activity.getString(R.string.perf_dynamic_range)).append(when (perfInfo.hdrFormat) {
+                com.limelight.binding.video.StreamHdrFormat.HDR10_PLUS -> activity.getString(R.string.hdr_diagnostic_hdr10_plus)
+                com.limelight.binding.video.StreamHdrFormat.DOLBY_VISION -> activity.getString(R.string.hdr_diagnostic_dolby)
+                else -> perfInfo.hdrFormat.displayName
+            }).append("\n")
         }
         decoderInfo.append(activity.getString(R.string.perf_decoder_info))
         return decoderInfo.toString()
@@ -1096,6 +1207,12 @@ class PerformanceOverlayManager(
         }
 
         val lowerName = fullDecoderName.lowercase()
+
+        // The overlay shows the codec name only; the detailed renderer path
+        // (Vulkan Surface vs CPU staging) stays in the decoder detail dialog.
+        if (lowerName.contains("pyrowave")) {
+            return DecoderTypeInfo(fullDecoderName, "PyroWave")
+        }
 
         for ((key, value) in DECODER_TYPE_MAP) {
             if (lowerName.contains(key)) {
@@ -1202,7 +1319,7 @@ class PerformanceOverlayManager(
         val checkedState = intArrayOf(android.R.attr.state_checked)
         val defaultState = intArrayOf()
         val states = arrayOf(checkedState, defaultState)
-        val accent = ContextCompat.getColor(activity, R.color.app_dialog_accent_color)
+        val accent = UiHelper.accentColor(activity)
         val secondary = ContextCompat.getColor(activity, R.color.app_dialog_subtitle_color)
 
         return ColorStateList(
@@ -1394,6 +1511,9 @@ class PerformanceOverlayManager(
     companion object {
         private const val CLICK_THRESHOLD = 10
         private const val DOUBLE_CLICK_TIMEOUT = 300
+        private const val DELAYED_SHOW_MS = 1000L
+        private const val CLOCK_SECOND_UPDATE_MS = 1000L
+        private const val CLOCK_MINUTE_MS = 60_000L
         private const val BATTERY_UPDATE_INTERVAL_MS = 15000L
         private const val OVERLAY_BACKGROUND_RGB = 0x16
 

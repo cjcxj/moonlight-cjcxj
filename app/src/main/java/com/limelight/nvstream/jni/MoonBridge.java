@@ -2,6 +2,7 @@ package com.limelight.nvstream.jni;
 
 import com.limelight.nvstream.Ds5HapticsPcmFrame;
 import com.limelight.nvstream.NvConnectionListener;
+import com.limelight.nvstream.RemoteTextContext;
 import com.limelight.nvstream.av.audio.AudioRenderer;
 import com.limelight.nvstream.av.video.VideoDecoderRenderer;
 
@@ -26,6 +27,7 @@ public class MoonBridge {
     public static final int VIDEO_FORMAT_H265_MAIN10 = 0x0200;
     public static final int VIDEO_FORMAT_AV1_MAIN8 = 0x1000;
     public static final int VIDEO_FORMAT_AV1_MAIN10 = 0x2000;
+    public static final int VIDEO_FORMAT_PYROWAVE = 0x00010000;
 
     public static final int VIDEO_FORMAT_MASK_H264 = 0x000F;
     public static final int VIDEO_FORMAT_MASK_H265 = 0x0F00;
@@ -55,6 +57,9 @@ public class MoonBridge {
     public static final int HDR_MODE_HLG = 2;      // HLG (Hybrid Log-Gamma, ARIB STD-B67)
     public static final int HDR_MODE_HDR10_PLUS = 3; // HDR10/PQ with ST 2094-40 dynamic metadata
     public static final int HDR_MODE_DOLBY_VISION = 4; // HDR10/PQ base with Dolby Vision Profile 8.1 RPU (client-only selection)
+    public static final int HDR_MODE_DOLBY_VISION_84 = 5; // HLG base with Dolby Vision Profile 8.4 RPU (client-only selection)
+    public static final int HDR_MODE_VIVID_PQ = 6; // PyroWave native Vivid over a PQ base
+    public static final int HDR_MODE_VIVID_HLG = 7; // PyroWave native Vivid over an HLG base
 
     // Dynamic HDR capability bits for setDynamicHdrNegotiation() and the
     // x-ss-video[0].dynamicHdrCaps SDP attribute (Sunshine extension).
@@ -63,6 +68,7 @@ public class MoonBridge {
     public static final int DYNAMIC_HDR_CAPS_VIVID_PQ = 1 << 1;
     public static final int DYNAMIC_HDR_CAPS_VIVID_HLG = 1 << 2;
     public static final int DYNAMIC_HDR_CAPS_DOLBY_VISION_81 = 1 << 3;
+    public static final int DYNAMIC_HDR_CAPS_DOLBY_VISION_84 = 1 << 4;
 
     // dynamicHdrPreference values (0 automatic / 1 Dolby Vision / 2 HDR10+ / 3 HDR10 only)
     public static final int DYNAMIC_HDR_PREFERENCE_AUTOMATIC = 0;
@@ -73,13 +79,17 @@ public class MoonBridge {
     // LiGetNegotiatedDynamicHdrFormat() results (X-SS-Dynamic-HDR values)
     public static final int NEGOTIATED_DYNAMIC_HDR_NONE = 0;
     public static final int NEGOTIATED_DYNAMIC_HDR_HDR10_PLUS = 1;
+    public static final int NEGOTIATED_DYNAMIC_HDR_VIVID_PQ = 2;
+    public static final int NEGOTIATED_DYNAMIC_HDR_VIVID_HLG = 3;
     public static final int NEGOTIATED_DYNAMIC_HDR_DOLBY_VISION_PROFILE_81 = 4;
+    public static final int NEGOTIATED_DYNAMIC_HDR_DOLBY_VISION_PROFILE_84 = 5;
 
     public static final int CAPABILITY_DIRECT_SUBMIT = 1;
     public static final int CAPABILITY_REFERENCE_FRAME_INVALIDATION_AVC = 2;
     public static final int CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC = 4;
     public static final int CAPABILITY_REFERENCE_FRAME_INVALIDATION_AV1 = 0x40;
     public static final int CAPABILITY_PRESERVE_HEVC_SEI = 0x80;
+    public static final int CAPABILITY_PYROWAVE = 0x100;
 
     public static final int DR_OK = 0;
     public static final int DR_NEED_IDR = -1;
@@ -214,7 +224,7 @@ public class MoonBridge {
 
     private static AudioRenderer audioRenderer;
     private static VideoDecoderRenderer videoRenderer;
-    private static NvConnectionListener connectionListener;
+    private static volatile NvConnectionListener connectionListener;
 
     static {
         System.loadLibrary("moonlight-core");
@@ -314,6 +324,15 @@ public class MoonBridge {
         else {
             return DR_OK;
         }
+    }
+
+    public static int bridgeDrSubmitPyrowaveDecodeUnit(byte[] data, int length, int type,
+                                                       int frameNumber, int frameType, char hostLatency,
+                                                       long receiveTimeUs, long enqueueTimeUs, long presentationTimeUs,
+                                                       byte[] metadata) {
+        if (videoRenderer == null) return DR_OK;
+        return videoRenderer.submitPyrowaveDecodeUnit(data, length, type, frameNumber, frameType,
+                hostLatency, receiveTimeUs, enqueueTimeUs, presentationTimeUs, metadata);
     }
 
     public static int bridgeArInit(int audioConfiguration, int sampleRate, int samplesPerFrame, int codec, int bitrate) {
@@ -484,6 +503,17 @@ public class MoonBridge {
         }
     }
 
+    public static void bridgeClRemoteTextContext(int[] values, long activationId, long inputToken) {
+        NvConnectionListener listener = connectionListener;
+        if (listener == null || values == null || values.length != 16) return;
+        listener.onRemoteTextContext(new RemoteTextContext(
+                values[0], values[1], activationId, inputToken,
+                values[2], values[3], values[4], values[5],
+                values[6], values[7], values[8], values[9],
+                values[10], values[11], values[12], values[13],
+                values[14], values[15]));
+    }
+
     /**
      * Encode a v1 clipboard frame and send it to the host. Returns 0 on success;
      * negative on failure (-1 invalid args, -2 unsupported by host, -3 transport).
@@ -515,6 +545,12 @@ public class MoonBridge {
         MoonBridge.connectionListener = connectionListener;
     }
 
+    public static synchronized void detachConnectionListener(NvConnectionListener listener) {
+        if (MoonBridge.connectionListener == listener) {
+            MoonBridge.connectionListener = null;
+        }
+    }
+
     public static void cleanupBridge() {
         MoonBridge.videoRenderer = null;
         MoonBridge.audioRenderer = null;
@@ -532,7 +568,7 @@ public class MoonBridge {
                                               int videoCapabilities,
                                               int colorSpace, int colorRange, int hdrMode,
                                               boolean enableMic, boolean controlOnly,
-                                              int audioCodec, int audioBitrate);
+                                              int audioCodec, int audioBitrate, boolean authoredPcmHaptics, int fecPercentage);
 
     // Sunshine dynamic HDR negotiation result. Valid after the connection
     // callback reports the session is established (RTSP handshake complete).
@@ -556,6 +592,12 @@ public class MoonBridge {
     public static native void sendMouseMoveAsMousePosition(short deltaX, short deltaY, short referenceWidth, short referenceHeight);
 
     public static native void sendMouseButton(byte buttonEvent, byte mouseButton);
+
+    public static native int sendMultiControllerInputChecked(short controllerNumber,
+                                                            short activeGamepadMask, int buttonFlags,
+                                                            byte leftTrigger, byte rightTrigger,
+                                                            short leftStickX, short leftStickY,
+                                                            short rightStickX, short rightStickY);
 
     public static native void sendMultiControllerInput(short controllerNumber,
                                     short activeGamepadMask, int buttonFlags,
@@ -620,6 +662,9 @@ public class MoonBridge {
     // The RTT is in the top 32 bits, and the RTT variance is in the bottom 32 bits
     public static native long getEstimatedRttInfo();
 
+    /** Returns wire-level bytes received by the active video RTP stream. */
+    public static native long getRtpVideoBytesReceived();
+
     public static native String getLaunchUrlQueryParameters();
 
     public static native byte guessControllerType(int vendorId, int productId);
@@ -670,4 +715,14 @@ public class MoonBridge {
      */
     public static native int nativeSetSurfaceDataSpace(android.view.Surface surface, int dataSpace);
     public static native int nativeGetSurfaceDataSpace(android.view.Surface surface);
+
+    // Optional PyroWave Vulkan decoder. The implementation is loaded at runtime
+    // so builds without the codec library keep the legacy renderer unchanged.
+    public static native android.os.Bundle pyrowaveGetCapabilities();
+    public static native boolean pyrowaveIsAvailableFor(int width, int height);
+    public static native long pyrowaveCreate(int width, int height, int hdrMode, boolean fullRange);
+    public static native void pyrowaveSetSurface(long decoder, android.view.Surface surface);
+    public static native int pyrowaveSubmit(long decoder, byte[] data, int length);
+    public static native long pyrowaveGetLastTimings(long decoder);
+    public static native void pyrowaveDestroy(long decoder);
 }

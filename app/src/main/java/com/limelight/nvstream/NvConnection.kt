@@ -6,6 +6,7 @@ import android.net.ConnectivityManager
 import android.os.Build
 import android.os.SystemClock
 import android.provider.Settings
+import android.view.Display
 
 import com.limelight.utils.NetHelper
 
@@ -48,6 +49,7 @@ open class NvConnection(
     config: StreamConfiguration,
     private val cryptoProvider: LimelightCryptoProvider,
     serverCert: X509Certificate?,
+    outputDisplay: Display,
     displayName: String? = null,
     forceResumeCurrentSession: Boolean = false
 ) {
@@ -76,21 +78,16 @@ open class NvConnection(
         context.riKey = generateRiAesKey()
         context.riKeyId = generateRiKeyId()
 
-        val brightnessRange = HdrCapabilityHelper.getBrightnessRangeAsInts(appContext).let {
-            if (config.hdrBrightnessOverride) {
-                HdrCapabilityHelper.applyBrightnessOverride(it, config.hdrPeakBrightnessNits)
-            } else {
-                it
-            }
-        }
-        context.minBrightness = brightnessRange[0]
-        context.maxBrightness = brightnessRange[1]
-        context.maxAverageBrightness = brightnessRange[2]
+        context.hdrBrightness = HdrCapabilityHelper.getBrightnessReport(
+            outputDisplay,
+            config.hdrPeakBrightnessNits.takeIf { config.hdrBrightnessOverride },
+        )
 
         if (config.hdrBrightnessOverride) {
+            val brightness = context.hdrBrightness
             LimeLog.info(
-                "HDR brightness override: min=${context.minBrightness}, " +
-                    "max=${context.maxBrightness}, avg=${context.maxAverageBrightness} nits"
+                "HDR brightness override: min=${brightness?.minNits}, " +
+                    "max=${brightness?.maxNits}, avg=${brightness?.maxFullFrameNits} nits"
             )
         }
     }
@@ -218,6 +215,55 @@ open class NvConnection(
         }
     }
 
+    /**
+     * Validate the complete Surface-backed PyroWave path before asking the
+     * renderer for capabilities. This method is called from the connection
+     * worker, never from the Activity's Surface callbacks.
+     */
+    private fun preparePyrowaveForSurface(videoDecoderRenderer: VideoDecoderRenderer): Boolean {
+        if ((context.streamConfig.supportedVideoFormats and MoonBridge.VIDEO_FORMAT_PYROWAVE) == 0) {
+            videoDecoderRenderer.setPyrowavePreflightResult(false)
+            return true
+        }
+        val fullRange = ColorRangePolicy.isFullRange(context.streamConfig.colorRange)
+        val available = videoDecoderRenderer.canInitializePyrowave(
+                context.streamConfig.width,
+                context.streamConfig.height,
+                context.streamConfig.hdrMode,
+                fullRange,
+            )
+        videoDecoderRenderer.setPyrowavePreflightResult(available)
+        if (!available) {
+            LimeLog.warning("PyroWave renderer Surface/device preflight failed; refusing codec fallback")
+        }
+        return available
+    }
+
+    /** Start the native connection with the current negotiated session state. */
+    private fun startNativeConnection(ib: ByteBuffer): Int =
+        MoonBridge.startConnection(
+            context.serverAddress.address,
+            context.serverAppVersion, context.serverGfeVersion, context.rtspSessionUrl,
+            context.serverCodecModeSupport,
+            context.negotiatedWidth, context.negotiatedHeight,
+            context.streamConfig.refreshRate, context.streamConfig.bitrate,
+            context.negotiatedPacketSize, context.negotiatedRemoteStreaming,
+            context.streamConfig.audioConfiguration.toInt(),
+            context.streamConfig.supportedVideoFormats,
+            context.streamConfig.clientRefreshRateX100,
+            context.riKey.encoded, ib.array(),
+            context.videoCapabilities,
+            context.streamConfig.colorSpace,
+            context.streamConfig.colorRange,
+            context.streamConfig.hdrMode,
+            context.streamConfig.getEnableMic(),
+            context.streamConfig.getControlOnly(),
+            context.streamConfig.audioCodec,
+            context.streamConfig.audioBitrate,
+            context.streamConfig.authoredPcmHaptics,
+            context.streamConfig.fecPercentage
+        )
+
     @Throws(XmlPullParserException::class, IOException::class, InterruptedException::class)
     private fun startApp(): Boolean {
         val h = NvHTTP(context.serverAddress, context.httpsPort, uniqueId, clientName, context.serverCert, cryptoProvider)
@@ -238,30 +284,36 @@ open class NvConnection(
 
         if (details.pairState != PairingManager.PairState.PAIRED) {
             LimeLog.warning("Rejecting NOT_PAIRED serverinfo while starting stream; trusted=${details.serverInfoTrustedByCert}")
-            connListener.displayMessage("Device not paired with computer")
+            connListener.displayMessage(appContext.getString(R.string.connection_not_paired))
             return false
         }
 
         context.serverCodecModeSupport = h.getServerCodecModeSupport(serverInfo).toInt()
 
-        context.negotiatedHdr = (streamConfig.supportedVideoFormats and MoonBridge.VIDEO_FORMAT_MASK_10BIT) != 0
-        if ((context.serverCodecModeSupport and 0x20200) == 0 && context.negotiatedHdr) {
-            connListener.displayTransientMessage("Your PC GPU does not support streaming HDR. The stream will be SDR.")
+        val pyrowaveHdrRequested =
+            (streamConfig.supportedVideoFormats and MoonBridge.VIDEO_FORMAT_PYROWAVE) != 0 &&
+                streamConfig.hdrMode != MoonBridge.HDR_MODE_SDR
+        context.negotiatedHdr =
+            (streamConfig.supportedVideoFormats and MoonBridge.VIDEO_FORMAT_MASK_10BIT) != 0 ||
+                pyrowaveHdrRequested
+        if ((context.serverCodecModeSupport and 0x20200) == 0 && context.negotiatedHdr && !pyrowaveHdrRequested) {
+            connListener.displayTransientMessage(appContext.getString(R.string.connection_hdr_unsupported))
             context.negotiatedHdr = false
         }
 
         if ((streamConfig.reqWidth > 4096 || streamConfig.reqHeight > 4096) &&
             (h.getServerCodecModeSupport(serverInfo) and 0x200) == 0L && context.isNvidiaServerSoftware
         ) {
-            connListener.displayMessage("Your host PC does not support streaming at resolutions above 4K.")
+            connListener.displayMessage(appContext.getString(R.string.connection_above_4k_host))
             return false
         } else if ((streamConfig.reqWidth > 4096 || streamConfig.reqHeight > 4096) &&
-            (streamConfig.supportedVideoFormats and MoonBridge.VIDEO_FORMAT_MASK_H264.inv()) == 0
+            ((streamConfig.supportedVideoFormats and MoonBridge.VIDEO_FORMAT_PYROWAVE.inv()) and
+                MoonBridge.VIDEO_FORMAT_MASK_H264.inv()) == 0
         ) {
-            connListener.displayMessage("Your streaming device must support HEVC or AV1 to stream at resolutions above 4K.")
+            connListener.displayMessage(appContext.getString(R.string.connection_above_4k_client))
             return false
         } else if (streamConfig.reqHeight >= 2160 && !h.supports4K(serverInfo)) {
-            connListener.displayTransientMessage("You must update GeForce Experience to stream in 4K. The stream will be 1080p.")
+            connListener.displayTransientMessage(appContext.getString(R.string.connection_4k_update))
             context.negotiatedWidth = 1920
             context.negotiatedHeight = 1080
         } else {
@@ -286,7 +338,7 @@ open class NvConnection(
         if (!streamConfig.app.isInitialized()) {
             LimeLog.info("Using deprecated app lookup method - Please specify an app ID in your StreamConfiguration instead")
             app = h.getAppByName(streamConfig.app.appName) ?: run {
-                connListener.displayMessage("The app ${streamConfig.app.appName} is not in GFE app list")
+                connListener.displayMessage(appContext.getString(R.string.connection_app_missing, streamConfig.app.appName))
                 return false
             }
         }
@@ -319,23 +371,20 @@ open class NvConnection(
 
         try {
             if (!h.launchApp(context, "resume", appId, context.negotiatedHdr)) {
-                connListener.displayMessage("Failed to resume existing session")
+                connListener.displayMessage(appContext.getString(R.string.connection_resume_failed))
                 return false
             }
         } catch (e: HostHttpResponseException) {
             when (e.getErrorCode()) {
                 470 -> {
                     connListener.displayMessage(
-                        "This session wasn't started by this device," +
-                                " so it cannot be resumed. End streaming on the original " +
-                                "device or the PC itself and try again. (Error code: ${e.getErrorCode()})"
+                        appContext.getString(R.string.connection_foreign_session_resumed, e.getErrorCode())
                     )
                     return false
                 }
                 525 -> {
                     connListener.displayMessage(
-                        "The application is minimized. Resume it on the PC manually or " +
-                                "quit the session and start streaming again."
+                        appContext.getString(R.string.connection_app_minimized)
                     )
                     return false
                 }
@@ -357,15 +406,13 @@ open class NvConnection(
 
         try {
             if (!h.quitApp()) {
-                connListener.displayMessage("Failed to quit previous session! You must quit it manually")
+                connListener.displayMessage(appContext.getString(R.string.connection_quit_failed))
                 return false
             }
         } catch (e: HostHttpResponseException) {
             if (e.getErrorCode() == 599) {
                 connListener.displayMessage(
-                    "This session wasn't started by this device," +
-                            " so it cannot be quit. End streaming on the original " +
-                            "device or the PC itself. (Error code: ${e.getErrorCode()})"
+                    appContext.getString(R.string.connection_foreign_session_quit, e.getErrorCode())
                 )
                 return false
             } else {
@@ -383,7 +430,7 @@ open class NvConnection(
         }
 
         if (!h.launchApp(context, "launch", context.streamConfig.app.appId, context.negotiatedHdr)) {
-            context.connListener.displayMessage("Failed to launch application")
+            context.connListener.displayMessage(appContext.getString(R.string.connection_launch_failed))
             return false
         }
 
@@ -403,9 +450,15 @@ open class NvConnection(
     fun start(audioRenderer: AudioRenderer, videoDecoderRenderer: VideoDecoderRenderer, connectionListener: NvConnectionListener) {
         Thread {
             context.connListener = connectionListener
-            context.videoCapabilities = videoDecoderRenderer.getCapabilities()
-
             val appName = context.streamConfig.app.appName
+            // The preflight creates and tears down the Vulkan/Surface candidate.
+            // Keep it on this worker so Surface callbacks remain responsive,
+            // and complete it before capability/RTSP negotiation begins.
+            if (!preparePyrowaveForSurface(videoDecoderRenderer)) {
+                context.connListener.stageFailed(appName, 0, 0)
+                return@Thread
+            }
+            context.videoCapabilities = videoDecoderRenderer.getCapabilities()
 
             context.connListener.stageStarting(appName)
 
@@ -438,7 +491,7 @@ open class NvConnection(
                 context.connListener.stageFailed(appName, MoonBridge.ML_PORT_FLAG_TCP_47984 or MoonBridge.ML_PORT_FLAG_TCP_47989, 0)
                 return@Thread
             } catch (e: InterruptedException) {
-                context.connListener.displayMessage("Connection interrupted")
+                context.connListener.displayMessage(appContext.getString(R.string.connection_interrupted))
                 context.connListener.stageFailed(appName, 0, 0)
                 return@Thread
             }
@@ -467,26 +520,7 @@ open class NvConnection(
                     context.streamConfig.dynamicHdrPreference,
                 )
                 val ret = timeConnectionStep("native connection") {
-                    MoonBridge.startConnection(
-                        context.serverAddress.address,
-                        context.serverAppVersion, context.serverGfeVersion, context.rtspSessionUrl,
-                        context.serverCodecModeSupport,
-                        context.negotiatedWidth, context.negotiatedHeight,
-                        context.streamConfig.refreshRate, context.streamConfig.bitrate,
-                        context.negotiatedPacketSize, context.negotiatedRemoteStreaming,
-                        context.streamConfig.audioConfiguration.toInt(),
-                        context.streamConfig.supportedVideoFormats,
-                        context.streamConfig.clientRefreshRateX100,
-                        context.riKey.encoded, ib.array(),
-                        context.videoCapabilities,
-                        context.streamConfig.colorSpace,
-                        context.streamConfig.colorRange,
-                        context.streamConfig.hdrMode,
-                        context.streamConfig.getEnableMic(),
-                        context.streamConfig.getControlOnly(),
-                        context.streamConfig.audioCodec,
-                        context.streamConfig.audioBitrate
-                    )
+                    startNativeConnection(ib)
                 }
                 if (ret != 0) {
                     connectionAllowed.release()
@@ -539,6 +573,17 @@ open class NvConnection(
             )
         }
     }
+
+    /** Used by ownership handoff: a dropped removal must abort USB export. */
+    fun sendControllerInputChecked(
+        controllerNumber: Short, activeGamepadMask: Short, buttonFlags: Int = 0,
+        leftTrigger: Byte = 0, rightTrigger: Byte = 0,
+        leftStickX: Short = 0, leftStickY: Short = 0,
+        rightStickX: Short = 0, rightStickY: Short = 0
+    ): Int = if (isMonkey) 0 else MoonBridge.sendMultiControllerInputChecked(
+        controllerNumber, activeGamepadMask, buttonFlags, leftTrigger, rightTrigger,
+        leftStickX, leftStickY, rightStickX, rightStickY
+    )
 
     fun sendKeyboardInput(keyMap: Short, keyDirection: Byte, modifier: Byte, flags: Byte) {
         if (!isMonkey) {
@@ -715,32 +760,43 @@ open class NvConnection(
                 LimeLog.info("NvHTTP created successfully for bitrate adjustment")
             } catch (e: IOException) {
                 LimeLog.warning("Failed to create NvHTTP for bitrate adjustment: ${e.message}")
-                callback?.onFailure("Failed to create HTTP connection: ${e.message}")
+                callback?.onFailure(appContext.getString(R.string.connection_http_failed, e.message.orEmpty()))
                 return@Thread
             }
-            try {
+            // The catch blocks cover only the bitrate operation; callbacks run after it
+            // settles so a throwing callback is not re-reported as a second failure.
+            val failureMessage = try {
                 LimeLog.info("Sending bitrate adjustment request...")
-                val success = h.setBitrate(bitrateKbps)
-                if (success) {
+                if (h.setBitrate(bitrateKbps)) {
                     context.streamConfig.bitrate = bitrateKbps
                     LimeLog.info("Bitrate adjustment successful, updated local config to $bitrateKbps kbps")
-                    callback?.onSuccess(bitrateKbps)
+                    null
                 } else {
                     LimeLog.warning("Bitrate adjustment request failed (server returned false)")
-                    callback?.onFailure("Server returned failure response")
+                    appContext.getString(R.string.connection_server_failed)
                 }
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
                 LimeLog.warning("Bitrate adjustment interrupted: ${e.message}")
-                callback?.onFailure("Operation interrupted")
+                appContext.getString(R.string.connection_operation_interrupted)
             } catch (e: IOException) {
                 LimeLog.warning("Failed to set bitrate: ${e.message}")
                 e.printStackTrace()
-                callback?.onFailure("Network error: ${e.message}")
+                appContext.getString(R.string.connection_network_error, e.message.orEmpty())
             } catch (e: XmlPullParserException) {
                 LimeLog.warning("Failed to set bitrate: ${e.message}")
                 e.printStackTrace()
-                callback?.onFailure("Network error: ${e.message}")
+                appContext.getString(R.string.connection_network_error, e.message.orEmpty())
+            } catch (e: Exception) {
+                // A failed background bitrate adjustment must never kill the process.
+                LimeLog.warning("Unexpected error during bitrate adjustment: ${e.message}")
+                e.printStackTrace()
+                appContext.getString(R.string.connection_network_error, e.message.orEmpty())
+            }
+            if (failureMessage != null) {
+                callback?.onFailure(failureMessage)
+            } else {
+                callback?.onSuccess(bitrateKbps)
             }
         }.start()
     }
@@ -762,7 +818,7 @@ open class NvConnection(
                 h = NvHTTP(context.serverAddress, context.httpsPort, uniqueId, clientName, context.serverCert, cryptoProvider)
             } catch (e: IOException) {
                 LimeLog.warning("Failed to create NvHTTP for display rotation: ${e.message}")
-                callback?.onFailure("Failed to create HTTP connection: ${e.message}")
+                callback?.onFailure(appContext.getString(R.string.connection_http_failed, e.message.orEmpty()))
                 return@Thread
             }
 
@@ -775,18 +831,18 @@ open class NvConnection(
                     callback?.onSuccess(angle)
                 } else {
                     LimeLog.warning("Display rotation request failed (server returned false)")
-                    callback?.onFailure("Server returned failure response")
+                    callback?.onFailure(appContext.getString(R.string.connection_server_failed))
                 }
             } catch (e: InterruptedException) {
                 Thread.currentThread().interrupt()
                 LimeLog.warning("Display rotation interrupted: ${e.message}")
-                callback?.onFailure("Operation interrupted")
+                callback?.onFailure(appContext.getString(R.string.connection_operation_interrupted))
             } catch (e: FileNotFoundException) {
                 LimeLog.warning("Display rotation not supported by server (404): ${e.message}")
-                callback?.onFailure("服务端不支持显示旋转功能，请更新服务端版本")
+                callback?.onFailure(appContext.getString(R.string.connection_rotation_unsupported))
             } catch (e: IOException) {
                 LimeLog.warning("Failed to rotate display: ${e.message}")
-                callback?.onFailure("网络错误: ${e.message}")
+                callback?.onFailure(appContext.getString(R.string.connection_network_error, e.message.orEmpty()))
             }
         }.start()
     }

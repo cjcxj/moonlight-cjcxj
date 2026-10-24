@@ -1,6 +1,5 @@
 package com.limelight
 
-import android.app.Activity
 import android.content.ComponentName
 import android.content.Intent
 import android.content.ServiceConnection
@@ -10,6 +9,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import com.limelight.ui.ThemedActivity
 import com.limelight.computers.ComputerManagerService
 import com.limelight.computers.PairStatePreflight
 import com.limelight.grid.AppGridAdapter
@@ -21,6 +21,7 @@ import com.limelight.nvstream.wol.WakeOnLanSender
 import com.limelight.preferences.PreferenceConfiguration
 import com.limelight.ui.AdapterRecyclerBridge
 import com.limelight.utils.CacheHelper
+import com.limelight.utils.HostCacheKey
 import com.limelight.utils.ServerHelper
 import com.limelight.utils.SpinnerDialog
 import com.limelight.utils.UiHelper
@@ -36,7 +37,7 @@ import org.xmlpull.v1.XmlPullParserException
 import java.io.IOException
 import java.io.StringReader
 
-class AppSelectionActivity : Activity() {
+class AppSelectionActivity : ThemedActivity() {
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var pollingCollectJob: Job? = null
@@ -236,8 +237,9 @@ class AppSelectionActivity : Activity() {
 
     private fun getAppListFromCache(uuid: String): List<NvApp>? {
         return try {
+            val cacheKey = HostCacheKey.fromUuid(uuid) ?: return null
             val rawAppList = CacheHelper.readInputStreamToString(
-                CacheHelper.openCacheFileForInput(cacheDir, "applist", uuid)
+                CacheHelper.openCacheFileForInput(cacheDir, "applist", cacheKey)
             )
             if (rawAppList.isEmpty()) null else NvHTTP.getAppListByReader(StringReader(rawAppList))
         } catch (e: IOException) {

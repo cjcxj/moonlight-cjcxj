@@ -38,13 +38,13 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
-import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 
 import org.xmlpull.v1.XmlPullParserException
 
+import com.limelight.ui.ThemedComponentActivity
 import com.limelight.binding.PlatformBinding
 import com.limelight.computers.ComputerManagerService
 import com.limelight.computers.PairStatePreflight
@@ -64,16 +64,20 @@ import com.limelight.ui.AppScreenCombinationOption
 import com.limelight.ui.AppSettingsPanel
 import com.limelight.ui.FeatureGuideRegistry
 import com.limelight.ui.ScreenCombinationModePickerView
+import com.limelight.ui.ScreenCombinationModeSpan
 import com.limelight.ui.SelectionIndicatorAnimator
 import com.limelight.ui.TopPanelHandleController
 import com.limelight.ui.VIRTUAL_DISPLAY_ID
 import com.limelight.ui.ViewFeatureGuide
 import com.limelight.ui.ViewFeatureGuideStep
+import com.limelight.ui.screenCombinationModeIconRes
+import com.limelight.ui.screenCombinationModeShortLabelRes
 import com.limelight.utils.AppSettingsManager
 import com.limelight.utils.AppActionSheet
 import com.limelight.utils.AppBackgroundMode
 import com.limelight.utils.BackgroundImageManager
 import com.limelight.utils.CacheHelper
+import com.limelight.utils.HostCacheKey
 import com.limelight.utils.Dialog
 import com.limelight.utils.FrameMetricsLogger
 import com.limelight.utils.ServerHelper
@@ -81,6 +85,7 @@ import com.limelight.utils.ShortcutHelper
 import com.limelight.utils.SoftBackgroundColorExtractor
 import com.limelight.utils.SpinnerDialog
 import com.limelight.utils.UiHelper
+import com.limelight.utils.AppTheme
 
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -105,7 +110,7 @@ internal fun shouldScheduleAppViewFeatureGuide(
 
 internal fun shouldEnableAppViewResumeTitle(runningAppId: Int): Boolean = runningAppId != 0
 
-class AppView : ComponentActivity(), AdapterFragmentCallbacks {
+class AppView : ThemedComponentActivity(), AdapterFragmentCallbacks {
 
     // 主线程作用域，用于收集 ComputerManagerService 的 Flow。
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -190,6 +195,7 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
     private lateinit var lastSettingsInfo: LinearLayout
     private lateinit var lastSettingsText: TextView
     private lateinit var useLastSettingsCheckbox: CheckBox
+    private lateinit var appViewTargetReminder: TextView
 
     // ==================== UI 组件 - 顶部下拉面板 & 显示器选择 ====================
     private lateinit var topPanelScrim: View
@@ -292,6 +298,7 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
+        refreshTitle()
 
         // If appGridAdapter is initialized, let it know about the configuration change.
         // If not, it will pick it up when it initializes.
@@ -456,6 +463,7 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
         lastSettingsInfo = findViewById(R.id.lastSettingsInfo)
         lastSettingsText = findViewById(R.id.lastSettingsText)
         useLastSettingsCheckbox = findViewById(R.id.useLastSettingsCheckbox)
+        appViewTargetReminder = findViewById(R.id.appViewTargetReminder)
 
         // Initialize top dropdown panel
         topPanelScrim = findViewById(R.id.topPanelScrim)
@@ -484,7 +492,10 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
                 onBackgroundModeSelected = { selectAppBackgroundMode(it) },
                 onScreenCombinationClick = { showScreenCombinationModeView() },
                 onScreenCombinationSelected = { selectScreenCombinationMode(it) },
-                onDisplaySelected = { selectedDisplayId = it },
+                onDisplaySelected = {
+                    selectedDisplayId = it
+                    updateAppViewTargetReminder()
+                },
                 onClearDisplaySelection = { clearDisplaySelection() }
             )
         }
@@ -522,7 +533,7 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
 
         val label = findViewById<TextView>(R.id.appListText)
         title = computerName
-        label.text = computerName
+        refreshTitle()
         // 点击标题恢复串流
         label.setOnClickListener {
             LimeLog.info("Title clicked, lastRunningAppId=$lastRunningAppId")
@@ -562,6 +573,7 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
         val topPanelToggle = findViewById<TextView>(R.id.topPanelToggle)
         topPanelToggle.contentDescription = getString(R.string.appview_quick_settings_title)
         topPanelHandleController = TopPanelHandleController(topPanelToggle)
+        AppTheme.observeAccent(this, this) { topPanelHandleController.refreshAccentColor() }
         topPanelToggle.setOnClickListener { toggleTopPanel() }
         topPanelToggle.setOnKeyListener { _, keyCode, event ->
             when (keyCode) {
@@ -623,15 +635,17 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
     }
 
     /**
-     * 更新标题中恢复箭头的显示
+     * 从当前选中项和运行状态刷新标题。
      */
-    private fun updateRestoreButtonVisibility(hasRunningApp: Boolean) {
+    private fun refreshTitle() {
+        if (!::computerName.isInitialized) return
+
         // 找到当前选中的应用名，或运行中的应用名
         var appName: String? = null
         if (selectedPosition >= 0 && appGridAdapter != null && selectedPosition < (appGridAdapter?.count ?: 0)) {
             val app = appGridAdapter?.getItem(selectedPosition) as AppObject
             appName = app.app.appName
-        } else if (hasRunningApp && appGridAdapter != null) {
+        } else if (lastRunningAppId != 0 && appGridAdapter != null) {
             // 没有选中项时，尝试显示运行中应用的名称
             for (i in 0 until (appGridAdapter?.count ?: 0)) {
                 val app = appGridAdapter?.getItem(i) as AppObject
@@ -651,25 +665,36 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
         val arrow = if (hasRunningApp) " ▸" else ""
         updateResumeTitleInteractivity(label)
 
-        if (!appName.isNullOrEmpty()) {
-            val isLandscape = resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
-            val separator = if (isLandscape) " - " else "\n"
-            val text = "$computerName$separator$appName$arrow"
+        val mode = selectedScreenCombinationMode.takeIf { it != -1 }
+        val icon = mode?.let { screenCombinationModeIconRes(it) }?.let { getDrawable(it)?.mutate() }
+        val prefix = if (icon != null) "\uFFFC\u00A0" else ""
+        val separator = if (resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE) {
+            " - "
+        } else {
+            "\n"
+        }
+        val appTitle = if (appName.isNullOrEmpty()) "" else "$separator$appName"
+        val text = "$prefix$computerName$appTitle$arrow"
+        val spannableString = SpannableString(text)
 
-            val spannableString = SpannableString(text)
-            val appNameStart = computerName.length + separator.length
-
+        if (appTitle.isNotEmpty()) {
+            val appNameStart = prefix.length + computerName.length + separator.length
             spannableString.setSpan(
                     RelativeSizeSpan(0.85f),
                     appNameStart,
                     text.length,
                     Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
             )
-
-            label.text = spannableString
-        } else {
-            label.text = "$computerName$arrow"
         }
+        if (icon != null) {
+            spannableString.setSpan(ScreenCombinationModeSpan(icon, computerName), 0, 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        }
+        label.text = spannableString
+        val modeLabel = mode?.let { value ->
+            screenCombinationModeShortLabelRes(value)?.let { getString(it) }
+                ?: screenCombinationOptions.firstOrNull { it.value == value }?.label
+        }
+        label.contentDescription = listOfNotNull(modeLabel, text.removePrefix(prefix)).joinToString(", ")
     }
 
     private fun updateResumeTitleInteractivity(label: TextView) {
@@ -836,7 +861,7 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
      */
     private fun handleSelectionChange(position: Int, app: AppObject) {
         selectedPosition = position
-        updateTitle(app.app.appName)
+        refreshTitle()
         if (appGridAdapter != null) {
             appGridAdapter?.selectedPosition = position
         }
@@ -1045,6 +1070,7 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
         if (computer == null || computer?.activeAddress == null || managerBinder == null) {
             displayOptions = emptyList()
             selectedDisplayId = null
+            updateAppViewTargetReminder()
             return
         }
 
@@ -1059,11 +1085,13 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
                 } else {
                     displayOptions = emptyList()
                     selectedDisplayId = null
+                    updateAppViewTargetReminder()
                 }
             } catch (e: Exception) {
                 LimeLog.warning("Failed to get displays: " + e.message)
                 displayOptions = emptyList()
                 selectedDisplayId = null
+                updateAppViewTargetReminder()
             }
         }
     }
@@ -1103,7 +1131,7 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
 
         displayOptions = options
         selectedDisplayId = null
-        refreshScreenCombinationModeFromPreferences()
+        updateAppViewTargetReminder()
     }
 
     /**
@@ -1202,6 +1230,7 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
     private fun refreshScreenCombinationModeFromPreferences() {
         refreshScreenCombinationModeOptions()
         selectedScreenCombinationMode = PreferenceConfiguration.readPreferences(this).screenCombinationMode
+        refreshTitle()
     }
 
     private fun persistScreenCombinationMode() {
@@ -1214,11 +1243,32 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
         if (selectedScreenCombinationMode == mode) return
         selectedScreenCombinationMode = mode
         persistScreenCombinationMode()
+        refreshTitle()
     }
 
     private fun clearDisplaySelection() {
         selectedDisplayId = null
-        refreshScreenCombinationModeFromPreferences()
+        updateAppViewTargetReminder()
+    }
+
+    /**
+     * Refreshes the non-focusable display reminder.
+     */
+    private fun updateAppViewTargetReminder() {
+        if (!::appViewTargetReminder.isInitialized) return
+
+        val displayLabel = selectedDisplayId?.let { id ->
+            if (id == VIRTUAL_DISPLAY_ID) {
+                getString(R.string.appview_display_selection_virtual)
+            } else {
+                displayOptions.firstOrNull { it.id == id }?.label
+            }
+        }
+        val reminder = displayLabel.orEmpty()
+
+        appViewTargetReminder.text = reminder
+        appViewTargetReminder.contentDescription = reminder.takeIf { it.isNotEmpty() }
+        appViewTargetReminder.visibility = if (reminder.isEmpty()) View.GONE else View.VISIBLE
     }
 
     /**
@@ -1342,8 +1392,10 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
     private fun populateAppGridWithCache() {
         try {
             // Try to load from cache
+            val cacheKey = HostCacheKey.fromUuid(uuidString)
+                ?: throw IOException("Host cache identifier is unavailable")
             val cachedRawAppList = CacheHelper.readInputStreamToString(
-                CacheHelper.openCacheFileForInput(cacheDir, "applist", uuidString)
+                CacheHelper.openCacheFileForInput(cacheDir, "applist", cacheKey)
             )
             val applist = NvHTTP.getAppListByReader(StringReader(cachedRawAppList))
             updateUiWithAppList(applist)
@@ -1650,7 +1702,7 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
                         existingApp.app.appId == details.runningGameId) {
                     // This app was running and still is, so we're done now
                     // 但仍需要确保箭头可见
-                    updateRestoreButtonVisibility(details.runningGameId != 0)
+                    refreshTitle()
                     return@runOnUiThread
                 } else if (existingApp.app.appId == details.runningGameId) {
                     // This app wasn't running but now is
@@ -1674,7 +1726,7 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
             }
 
             // 根据是否有运行中的应用来显示/隐藏恢复按钮
-            updateRestoreButtonVisibility(details.runningGameId != 0)
+            refreshTitle()
         }
     }
 
@@ -1725,7 +1777,7 @@ class AppView : ComponentActivity(), AdapterFragmentCallbacks {
                 }
 
                 if (!stillExists) {
-                    shortcutHelper.disableAppShortcut(computer!!, existingApp.app, "App removed from PC")
+                    shortcutHelper.disableAppShortcut(computer!!, existingApp.app, this.getString(R.string.shortcut_app_removed))
                 }
             }
 

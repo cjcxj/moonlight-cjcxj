@@ -28,9 +28,12 @@ internal data class GameMenuComposeUiState(
     val visibleCards: GameMenuVisibleCards,
     val bitrate: BitrateCardState,
     val audioHaptics: AudioHapticsCardState,
+    val waveformHaptics: WaveformHapticsCardState,
     val gyro: GyroCardState,
+    val touchPointerSensitivity: TouchPointerSensitivityState,
     val customKeys: List<CustomKeyData>,
     val quickEditMode: Boolean = false,
+    val usbForwardingEnabled: Boolean = false,
     val isSubmenu: Boolean = false,
     val pageLayout: GameMenuPageLayout = GameMenuPageLayout.STANDARD
 )
@@ -86,6 +89,7 @@ internal data class GameMenuVisibleCards(
 
 internal data class GameMenuCallbacks(
     val onDismiss: () -> Unit,
+    val onUsbDevices: () -> Unit = {},
     val onHapticFeedback: (Int) -> Unit,
     val iconForOption: (String?) -> Int,
     val onBack: () -> Unit,
@@ -117,5 +121,11 @@ internal data class GameMenuCallbacks(
     val onGyroSensitivityFinished: () -> Unit,
     val onGyroInvertX: (Boolean) -> Unit,
     val onGyroInvertY: (Boolean) -> Unit,
-    val onCustomKey: (CustomKeyData) -> Unit
+    val onTouchPointerSensitivity: (Float) -> Boolean,
+    val onTouchPointerSensitivityFinished: () -> Unit,
+    val onSaveTouchPointerSensitivityPreset: () -> Unit,
+    val onApplyTouchPointerSensitivityPreset: (String) -> Unit,
+    val onManageTouchPointerSensitivityPresets: () -> Unit,
+    val onCustomKey: (CustomKeyData) -> Unit,
+    val onWaveformTest: (Int, Boolean) -> Unit = { _, _ -> }
 )
