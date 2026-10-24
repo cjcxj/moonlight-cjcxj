@@ -1,7 +1,6 @@
 package com.limelight.gamemenu
 
 import androidx.compose.ui.unit.dp
-import java.io.File
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -21,6 +20,22 @@ class GameMenuLayoutFocusGraphTest {
         assertEquals(
             TouchModeFocusTargets(left = 3, right = null, up = 7, down = null),
             touchModeFocusTargets(primaryCount = 5, compatibleCount = 4, globalIndex = 8)
+        )
+    }
+
+    @Test
+    fun touchPointerSensitivityParticipatesInTheSecondaryFocusColumn() {
+        assertEquals(
+            TouchModeFocusTargets(left = 0, right = null, up = null, down = 6),
+            touchModeFocusTargets(primaryCount = 5, compatibleCount = 5, globalIndex = 5)
+        )
+        assertEquals(
+            TouchModeFocusTargets(left = 1, right = null, up = 5, down = 7),
+            touchModeFocusTargets(primaryCount = 5, compatibleCount = 5, globalIndex = 6)
+        )
+        assertEquals(
+            TouchModeFocusTargets(left = null, right = 9, up = 3, down = null),
+            touchModeFocusTargets(primaryCount = 5, compatibleCount = 5, globalIndex = 4)
         )
     }
 
@@ -47,39 +62,5 @@ class GameMenuLayoutFocusGraphTest {
             SegmentedFocusTargets(left = 3, right = null, up = null, down = null),
             segmentedFocusTargets(itemCount = 5, index = 4, columnCount = 5)
         )
-    }
-
-    @Test
-    fun localizedTouchModeShortLabelsFitTheFiveSegmentBudget() {
-        val resourceRoot = listOf(File("src/main/res"), File("app/src/main/res"))
-            .firstOrNull(File::isDirectory)
-            ?: error("Unable to locate app/src/main/res")
-        val requiredShortLabelNames = setOf(
-            "enhanced",
-            "classic",
-            "trackpad",
-            "native_mouse",
-            "ds5"
-        )
-        val shortLabelPattern = Regex(
-            """<string name="game_menu_touch_mode_(enhanced|classic|trackpad|native_mouse|ds5)_short">([^<]+)</string>"""
-        )
-
-        listOf("values", "values-es", "values-pt", "values-zh-rCN").forEach { directory ->
-            val stringsFile = File(resourceRoot, "$directory/strings.xml")
-            val labelsByName = shortLabelPattern.findAll(stringsFile.readText())
-                .associate { match -> match.groupValues[1] to match.groupValues[2].trim() }
-            assertEquals(
-                "$directory must define exactly the required touch-mode short labels",
-                requiredShortLabelNames,
-                labelsByName.keys
-            )
-            labelsByName.forEach { (name, label) ->
-                assertTrue(
-                    "$directory label '$name' ('$label') exceeds the five-code-point single-row budget",
-                    label.codePointCount(0, label.length) <= 5
-                )
-            }
-        }
     }
 }

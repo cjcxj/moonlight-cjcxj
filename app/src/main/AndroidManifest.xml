@@ -7,7 +7,7 @@
       强制覆盖：framegen 功能本身在 SDK<29 上会通过 FramegenInterceptor.isAvailable()
       返回 false 自动禁用，因此低版本设备不会触达 framegen 代码。
     -->
-    <uses-sdk tools:overrideLibrary="com.limelight.framegen" />
+    <uses-sdk tools:overrideLibrary="com.limelight.framegen,rikka.shizuku.api,rikka.shizuku.provider,rikka.shizuku.shared,rikka.shizuku.aidl" />
 
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -112,10 +112,18 @@
         tools:targetApi="vanillaIceCream">
 
         <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:multiprocess="false"
+            android:enabled="true"
+            android:exported="true"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+
+        <provider
             android:name=".PosterContentProvider"
             android:authorities="poster.${applicationId}"
             android:enabled="true"
-            android:exported="false">
+            android:exported="true">
         </provider>
 
         <!--
@@ -251,6 +259,12 @@
             <meta-data android:name="WindowManagerPreference:FreeformWindowOrientation" android:value="landscape" />
         </activity>
         <activity
+            android:name=".preferences.OpenSourceNoticesActivity"
+            android:exported="false"
+            android:theme="@style/SettingsThemeCompat"
+            android:resizeableActivity="true"
+            android:label="@string/open_source_title" />
+        <activity
             android:name=".preferences.CrownStoreActivity"
             android:theme="@style/SettingsThemeCompat"
             android:resizeableActivity="true"
@@ -269,6 +283,16 @@
             <meta-data android:name="WindowManagerPreference:FreeformWindowSize" android:value="system-default" />
             <meta-data android:name="WindowManagerPreference:FreeformWindowOrientation" android:value="landscape" />
         </activity>
+        <activity
+            android:name=".preferences.StickCalibrationActivity"
+            android:exported="false"
+            android:theme="@style/SettingsThemeCompat"
+            android:label="@string/stick_calibration_title" />
+        <activity
+            android:name=".preferences.ControllerMouseSettingsActivity"
+            android:exported="false"
+            android:theme="@style/SettingsThemeCompat"
+            android:label="@string/title_controller_mouse_settings" />
         <activity
             android:name=".preferences.ControllerDiagnosticActivity"
             android:resizeableActivity="true"
@@ -296,6 +320,7 @@
             android:resizeableActivity="true"
             android:enableOnBackInvokedCallback="false"
             android:launchMode="singleTask"
+            android:windowSoftInputMode="adjustNothing|stateHidden"
 
             android:theme="@style/StreamTheme"
             android:preferMinimalPostProcessing="true"

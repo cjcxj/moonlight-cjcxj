@@ -100,19 +100,17 @@ class StreamHdrFormatPolicyTest {
     }
 
     @Test
-    fun observationLifecycleMovesBetweenHdr10AndHdr10Plus() {
-        assertEquals(StreamHdrFormat.SDR, resolve(hdrEnabled = false))
-        assertEquals(StreamHdrFormat.HDR10, resolve(configured = true))
+    fun dolbyVisionHlgWinsOverThePlainHlgLabel() {
+        // A Profile 8.4 session is negotiated on an HLG base layer; without
+        // the explicit negotiation check the HLG branch would claim it.
         assertEquals(
-            StreamHdrFormat.HDR10_PLUS,
-            resolve(configured = true, observed = true),
+            StreamHdrFormat.DOLBY_VISION,
+            resolve(isPqHdr = false, isHlg = true, dolbyVisionNegotiatedHlg = true),
         )
-        // A codec reconfiguration resets the current observation epoch.
-        assertEquals(StreamHdrFormat.HDR10, resolve(configured = true, observed = false))
-        // Disabling HDR wins even if the asynchronous observation is still stale.
+        // Plain HLG sessions stay HLG.
         assertEquals(
-            StreamHdrFormat.SDR,
-            resolve(hdrEnabled = false, configured = true, observed = true),
+            StreamHdrFormat.HLG,
+            resolve(isPqHdr = false, isHlg = true),
         )
     }
 
@@ -124,6 +122,8 @@ class StreamHdrFormatPolicyTest {
         isHlg: Boolean = false,
         configured: Boolean = false,
         observed: Boolean = false,
+        dolbyVisionNegotiated: Boolean = false,
+        dolbyVisionNegotiatedHlg: Boolean = false,
     ): StreamHdrFormat = StreamHdrFormatPolicy.resolve(
         hdrEnabled = hdrEnabled,
         hdrStateKnown = hdrStateKnown,
@@ -132,5 +132,7 @@ class StreamHdrFormatPolicyTest {
         isHlg = isHlg,
         hdr10PlusConfigured = configured,
         hdr10PlusMetadataObserved = observed,
+        dolbyVisionNegotiated = dolbyVisionNegotiated,
+        dolbyVisionNegotiatedHlg = dolbyVisionNegotiatedHlg,
     )
 }

@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.res.Configuration
 import android.hardware.display.DisplayManager
 import android.media.MediaCodecInfo
 import android.media.MediaCodecList
@@ -13,15 +14,23 @@ import android.os.Build
 import android.os.Bundle
 import android.util.DisplayMetrics
 import android.view.Display
+import android.view.InputDevice
+import android.view.KeyEvent
+import android.view.MotionEvent
+import android.view.View
 import android.view.Window
 import android.view.WindowManager
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.annotation.StringRes
+import androidx.lifecycle.lifecycleScope
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.absolutePadding
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -36,8 +45,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -52,33 +67,69 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.res.colorResource
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.sp
+import com.limelight.ui.ThemedComponentActivity
 import com.limelight.R
+import com.limelight.TargetDisplayResolver
+import com.limelight.binding.input.ControllerHandler
+import com.limelight.binding.input.ControllerPageScrollState
+import com.limelight.binding.input.resolveControllerPageRightStickYAxis
+import com.limelight.ui.UiDialogKeyHandler
 import com.limelight.ui.theme.AppShapes
+import com.limelight.utils.HdrBrightness
 import com.limelight.utils.HdrCapabilityHelper
 import com.limelight.utils.UiHelper
+import kotlinx.coroutines.launch
+import com.limelight.utils.appAccentColor
+import java.util.Locale
 
 /**
  * 编解码与屏幕能力检测页面。
  *
  * 检测逻辑生成结构化数据，Compose 只负责渲染，方便后续继续统一页面风格。
  */
-class CapabilityDiagnosticActivity : ComponentActivity() {
+class CapabilityDiagnosticActivity : ThemedComponentActivity() {
+
+    companion object {
+        const val EXTRA_PYROWAVE_REPORT = "pyrowave_report"
+    }
 
     private lateinit var plainTextReport: StringBuilder
+    @StringRes private var reportLabel = R.string.diag_report_clip_label
+    private var reportCards by mutableStateOf<List<DiagnosticCard>>(emptyList())
+    private val controllerPageScrollState = ControllerPageScrollState()
+    private var controllerScrollSequence by mutableIntStateOf(0)
+    private var controllerScrollDirection by mutableIntStateOf(0)
+    private var controllerScrollDeviceId: Int? = null
 
     private fun tr(@StringRes id: Int, vararg args: Any): String {
         return if (args.isEmpty()) getString(id) else getString(id, *args)
@@ -97,23 +148,194 @@ class CapabilityDiagnosticActivity : ComponentActivity() {
 
         UiHelper.setLocale(this)
 
+        val pyrowaveReport = intent.getBooleanExtra(EXTRA_PYROWAVE_REPORT, false)
+        val title = if (pyrowaveReport) R.string.title_pyrowave_capability_diagnostic
+            else R.string.layout_capability_diagnostic_text_a5e80
+        val subtitle = if (pyrowaveReport) R.string.pyrowave_diag_subtitle
+            else R.string.layout_capability_diagnostic_text_41b60
+        reportLabel = if (pyrowaveReport) title else R.string.diag_report_clip_label
         plainTextReport = StringBuilder()
-        val cards = generateReport()
+        if (pyrowaveReport) {
+            plainTextReport.append(tr(R.string.pyrowave_diag_loading))
+            reportCards = listOf(DiagnosticCard("GPU", tr(title)).apply {
+                badge(tr(R.string.pyrowave_diag_loading), DiagnosticTone.Info)
+            })
+        } else {
+            reportCards = generateReport()
+        }
 
         setContent {
-            CapabilityDiagnosticScreen(
-                    cards = cards,
-                    onBack = { finish() },
-                    onCopy = {
-                        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        clipboard?.setPrimaryClip(
-                                ClipData.newPlainText(tr(R.string.diag_report_clip_label), plainTextReport.toString()))
-                        Toast.makeText(this, R.string.copy_success, Toast.LENGTH_SHORT).show()
-                    }
-            )
+            val direction = if (LocalConfiguration.current.layoutDirection == View.LAYOUT_DIRECTION_RTL)
+                LayoutDirection.Rtl else LayoutDirection.Ltr
+            CompositionLocalProvider(LocalLayoutDirection provides direction) {
+                CapabilityDiagnosticScreen(
+                        cards = reportCards,
+                        title = title,
+                        subtitle = subtitle,
+                        controllerScrollSequence = controllerScrollSequence,
+                        controllerScrollDirection = controllerScrollDirection,
+                        onBack = { finish() },
+                        onCopy = ::copyReport
+                )
+            }
         }
 
         UiHelper.notifyNewRootView(this)
+        if (pyrowaveReport) {
+            lifecycleScope.launch {
+                val capabilities = PyrowaveCapabilityProbe.collect()
+                if (!isFinishing) reportCards = generatePyrowaveReport(capabilities)
+            }
+        }
+    }
+
+    private fun copyReport() {
+        val copied = try {
+            val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+            if (clipboard == null) false else {
+                clipboard.setPrimaryClip(ClipData.newPlainText(tr(reportLabel), plainTextReport.toString()))
+                true
+            }
+        } catch (_: RuntimeException) {
+            false
+        }
+        Toast.makeText(this, if (copied) R.string.pyrowave_diag_copy_success else R.string.pyrowave_diag_copy_failed,
+            Toast.LENGTH_SHORT).show()
+    }
+
+    private fun generatePyrowaveReport(capabilities: PyrowaveCapabilities): List<DiagnosticCard> {
+        val cards = mutableListOf<DiagnosticCard>()
+        val summary = DiagnosticCard("GPU", tr(R.string.title_pyrowave_capability_diagnostic))
+        cards += summary
+        when (capabilities.failure) {
+            PyrowaveProbeFailure.LOADER_UNAVAILABLE -> summary.badge(tr(R.string.pyrowave_diag_loader_missing), DiagnosticTone.Warning)
+            PyrowaveProbeFailure.NO_DEVICES -> summary.badge(tr(R.string.pyrowave_diag_no_devices), DiagnosticTone.Warning)
+            PyrowaveProbeFailure.QUERY_FAILED -> summary.badge(tr(R.string.pyrowave_diag_query_failed), DiagnosticTone.Error)
+            null -> summary.badge(
+                tr(if (capabilities.hasAnyPrerequisites) R.string.pyrowave_diag_ready else R.string.pyrowave_diag_missing),
+                if (capabilities.hasAnyPrerequisites) DiagnosticTone.Success else DiagnosticTone.Warning
+            )
+        }
+        summary.status(tr(R.string.pyrowave_diag_runtime), capabilities.runtimeAvailable)
+        summary.status(tr(R.string.pyrowave_diag_gpu_frontend), capabilities.gpuFrontendAvailable)
+        summary.keyValue("Android", "${Build.VERSION.RELEASE} (API ${Build.VERSION.SDK_INT})")
+        summary.keyValue(tr(R.string.pyrowave_diag_vulkan_loader), if (capabilities.loaderVersion == 0) tr(R.string.pyrowave_diag_unavailable)
+            else vulkanVersionString(capabilities.loaderVersion))
+        capabilities.vkResult?.let { summary.keyValue("VkResult", it.toString()) }
+        summary.badge(tr(R.string.pyrowave_diag_gpu_gate), DiagnosticTone.Info)
+        summary.badge(tr(R.string.pyrowave_diag_scope), DiagnosticTone.Info)
+
+        capabilities.devices.forEachIndexed { index, gpu ->
+            val card = DiagnosticCard("VK", tr(R.string.pyrowave_diag_gpu_title, index + 1))
+            cards += card
+            card.keyValue("GPU", gpu.name)
+            card.keyValue("Vulkan", vulkanVersionString(gpu.apiVersion))
+            card.status(tr(R.string.pyrowave_diag_gpu_backend), capabilities.hasSurfacePrerequisites(gpu))
+            card.status(tr(R.string.pyrowave_diag_staging_backend), capabilities.hasStagingPrerequisites(gpu))
+            card.divider()
+            card.status("${tr(R.string.pyrowave_diag_required_subgroup)} (BASIC / VOTE / ARITHMETIC / BALLOT / SHUFFLE / SHUFFLE_RELATIVE)", gpu.hasSubgroupOperations)
+            card.keyValue(tr(R.string.pyrowave_diag_subgroup_ops), "0x${gpu.subgroupOperations.toString(16)}")
+            card.status("subgroupSizeControl", gpu.subgroupSizeControl)
+            card.status("computeFullSubgroups", gpu.computeFullSubgroups)
+            card.status(tr(R.string.pyrowave_diag_subgroup_range), gpu.hasSubgroupSizeRange)
+            card.keyValue(tr(R.string.pyrowave_diag_subgroup_size), if (gpu.subgroupSize == 0) tr(R.string.pyrowave_diag_unavailable) else gpu.subgroupSize.toString())
+            card.keyValue(tr(R.string.pyrowave_diag_subgroup_limits), if (gpu.minSubgroupSize == 0) tr(R.string.pyrowave_diag_unavailable)
+                else "${gpu.minSubgroupSize} / ${gpu.maxSubgroupSize}")
+            card.divider()
+            card.status(tr(R.string.pyrowave_diag_storage_path), gpu.hasStoragePath)
+            card.status("storageBuffer8BitAccess", gpu.storageBuffer8BitAccess)
+            card.keyValue(tr(R.string.pyrowave_diag_texel_limit), gpu.maxTexelBufferElements.toString())
+            card.status(tr(R.string.pyrowave_diag_queue), gpu.graphicsComputeQueue)
+            card.keyValue(tr(R.string.pyrowave_diag_max_workgroup), gpu.maxComputeWorkGroupInvocations.toString())
+            card.keyValue(tr(R.string.pyrowave_diag_shared_memory), "${gpu.maxComputeSharedMemorySize / 1024} KiB")
+            card.divider()
+            card.status(tr(R.string.pyrowave_diag_android_surface), capabilities.androidSurface)
+            card.status("VK_KHR_swapchain", gpu.swapchain)
+            card.status("VK_EXT_swapchain_colorspace", capabilities.swapchainColorspace)
+            card.status("VK_EXT_hdr_metadata", gpu.hdrMetadata)
+            card.status("VK_HUAWEI_hdr_vivid / hdrVivid", gpu.nativeVivid)
+        }
+
+        plainTextReport = StringBuilder(tr(R.string.title_pyrowave_capability_diagnostic)).append("\n\n")
+        cards.forEach { card ->
+            plainTextReport.append(card.title).append('\n')
+            card.rows.forEach { row ->
+                when (row) {
+                    is DiagnosticRow.KeyValue -> plainTextReport.append(row.key).append(": ").append(row.value).append('\n')
+                    is DiagnosticRow.Badge -> plainTextReport.append(row.message).append('\n')
+                    is DiagnosticRow.Status -> plainTextReport.append(row.label).append(": ")
+                        .append(tr(if (row.ok) R.string.pyrowave_diag_present else R.string.pyrowave_diag_absent)).append('\n')
+                    else -> Unit
+                }
+            }
+            plainTextReport.append('\n')
+        }
+        return cards
+    }
+
+    override fun dispatchGenericMotionEvent(event: MotionEvent): Boolean {
+        if (event.actionMasked == MotionEvent.ACTION_MOVE &&
+                event.source and InputDevice.SOURCE_CLASS_JOYSTICK != 0) {
+            val verticalAxes = collectControllerVerticalAxes(event)
+            if (verticalAxes.isNotEmpty()) {
+                if (controllerScrollDeviceId != event.deviceId) {
+                    controllerPageScrollState.reset()
+                    controllerScrollDeviceId = event.deviceId
+                }
+                val update = controllerPageScrollState.update(verticalAxes, event.eventTime)
+                if (update.shouldScroll) {
+                    controllerScrollDirection = update.direction
+                    controllerScrollSequence++
+                }
+                if (update.consumed) return true
+            }
+        }
+        return super.dispatchGenericMotionEvent(event)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) resetControllerScroll()
+    }
+
+    override fun onStop() {
+        resetControllerScroll()
+        super.onStop()
+    }
+
+    private fun collectControllerVerticalAxes(event: MotionEvent): List<Float> {
+        val device = event.device ?: return emptyList()
+        if (!ControllerHandler.isGameControllerDevice(device)) return emptyList()
+
+        val axes = ArrayList<Float>(3)
+        if (ControllerHandler.getMotionRangeForJoystickAxis(device, MotionEvent.AXIS_HAT_Y) != null) {
+            axes += event.getAxisValue(MotionEvent.AXIS_HAT_Y)
+        }
+
+        val hasRxRy =
+                ControllerHandler.getMotionRangeForJoystickAxis(device, MotionEvent.AXIS_RX) != null &&
+                ControllerHandler.getMotionRangeForJoystickAxis(device, MotionEvent.AXIS_RY) != null
+        val hasZRz =
+                ControllerHandler.getMotionRangeForJoystickAxis(device, MotionEvent.AXIS_Z) != null &&
+                ControllerHandler.getMotionRangeForJoystickAxis(device, MotionEvent.AXIS_RZ) != null
+        val rightStickYAxis = resolveControllerPageRightStickYAxis(
+                hasRxRy = hasRxRy,
+                hasZRz = hasZRz,
+                isLegacyDualShockMapping = device.vendorId == 0x054c &&
+                        device.hasKeys(KeyEvent.KEYCODE_BUTTON_C)[0]
+        )
+        if (rightStickYAxis != null) axes += event.getAxisValue(rightStickYAxis)
+
+        if (ControllerHandler.getMotionRangeForJoystickAxis(device, MotionEvent.AXIS_X) != null &&
+                ControllerHandler.getMotionRangeForJoystickAxis(device, MotionEvent.AXIS_Y) != null) {
+            axes += event.getAxisValue(MotionEvent.AXIS_Y)
+        }
+        return axes
+    }
+
+    private fun resetControllerScroll() {
+        controllerPageScrollState.reset()
+        controllerScrollDeviceId = null
     }
 
     private fun generateReport(): List<DiagnosticCard> {
@@ -214,7 +436,11 @@ class CapabilityDiagnosticActivity : ComponentActivity() {
             return card
         }
 
-        val capInfo = HdrCapabilityHelper.getFullCapabilityInfo(this)
+        val outputDisplay = TargetDisplayResolver(this).resolve(
+            PreferenceConfiguration.isExternalDisplayEnabled(this)
+        )
+        val prefConfig = PreferenceConfiguration.readPreferences(this, outputDisplay)
+        val capInfo = HdrCapabilityHelper.getFullCapabilityInfo(this, outputDisplay)
         val brightness = capInfo.brightness
         val ts = capInfo.typeSupport
 
@@ -262,24 +488,43 @@ class CapabilityDiagnosticActivity : ComponentActivity() {
         card.divider()
         card.section(tr(R.string.diag_screen_brightness))
 
-        var maxDesc = String.format("%.0f nits", brightness.maxLuminance)
-        if (brightness.isDefault) maxDesc += " (${tr(R.string.diag_default_suffix)})"
-        else if (brightness.isFromHdrCaps) maxDesc += " (EDID)"
+        fun luminance(value: Float): String = if (value.isFinite()) "$value nits" else "—"
+        val claimedPeak = brightness.edidPeakNits
+        var maxDesc = luminance(claimedPeak ?: brightness.maxLuminance)
+        if (claimedPeak != null) maxDesc += " (EDID)"
         card.keyValue(tr(R.string.diag_peak_brightness), maxDesc)
-        card.keyValue(tr(R.string.diag_min_brightness), String.format("%.4f nits", brightness.minLuminance))
-        card.keyValue(tr(R.string.diag_avg_brightness), String.format("%.0f nits", brightness.maxAvgLuminance))
+        card.keyValue(tr(R.string.diag_min_brightness), luminance(brightness.minLuminance))
+        card.keyValue(tr(R.string.diag_avg_brightness), luminance(brightness.maxAvgLuminance))
 
         plainTextReport.append("  ").append(tr(R.string.diag_peak_brightness)).append(": ").append(maxDesc).append("\n")
         plainTextReport.append("  ").append(tr(R.string.diag_min_brightness)).append(": ")
-                .append(String.format("%.4f", brightness.minLuminance)).append("\n")
+                .append(luminance(brightness.minLuminance)).append("\n")
         plainTextReport.append("  ").append(tr(R.string.diag_avg_brightness)).append(": ")
-                .append(String.format("%.0f", brightness.maxAvgLuminance)).append("\n")
+                .append(luminance(brightness.maxAvgLuminance)).append("\n")
 
         when {
+            brightness.report == null && brightness.edidPeakNits != null ->
+                card.badge(tr(R.string.diag_edid_brightness_incomplete), DiagnosticTone.Warning)
             brightness.isDefault -> card.badge(tr(R.string.diag_edid_brightness_missing), DiagnosticTone.Warning)
             brightness.maxLuminance >= 1000 -> card.badge(tr(R.string.diag_hdr_panel_high), DiagnosticTone.Success)
             brightness.maxLuminance >= 600 -> card.badge(tr(R.string.diag_hdr_panel_mid), DiagnosticTone.Success)
             brightness.maxLuminance < 400 -> card.badge(tr(R.string.diag_peak_low), DiagnosticTone.Warning)
+        }
+
+        val edidPeak = brightness.edidPeakNits
+        val bestRatio = brightness.bestHdrSdrRatio
+        if (edidPeak != null && bestRatio != null) {
+            val impliedSdr = HdrBrightness.impliedSdrWhiteIfPeakUnderreported(edidPeak, bestRatio)
+            if (impliedSdr != null) {
+                val hint = tr(
+                    R.string.diag_edid_ratio_conflict,
+                    luminance(edidPeak),
+                    String.format(Locale.ROOT, "%.2f", bestRatio),
+                    luminance(impliedSdr),
+                )
+                card.badge(hint, DiagnosticTone.Warning)
+                plainTextReport.append("  ").append(hint).append("\n")
+            }
         }
 
         card.divider()
@@ -303,23 +548,32 @@ class CapabilityDiagnosticActivity : ComponentActivity() {
             plainTextReport.append("  ").append(tr(R.string.diag_highest_ratio)).append(": ")
                     .append(String.format("%.2f", brightness.highestHdrSdrRatio)).append("\n")
 
-            if (brightness.isComputedFromRatio && brightness.computedPeakBrightness > 0) {
-                card.keyValue(tr(R.string.diag_ratio_peak), String.format("%.0f nits", brightness.computedPeakBrightness))
-                plainTextReport.append("  ").append(tr(R.string.diag_ratio_peak)).append(": ").append(
-                        String.format("%.0f", brightness.computedPeakBrightness)).append("\n")
-            }
             card.badge(tr(R.string.diag_sdr_nits_limited), DiagnosticTone.Info)
         }
 
         card.divider()
         card.section(tr(R.string.diag_report_to_host))
 
-        val sv = HdrCapabilityHelper.getBrightnessRangeAsInts(this)
-        card.keyValue("minBrightness", "${sv[0]} nits")
-        card.keyValue("maxBrightness", "${sv[1]} nits")
-        card.keyValue("maxAvgBrightness", "${sv[2]} nits")
-        plainTextReport.append("  ").append(tr(R.string.diag_report_to_host)).append(": min=").append(sv[0]).append(" max=").append(sv[1])
-                .append(" avg=").append(sv[2]).append("\n")
+        val report = HdrCapabilityHelper.getBrightnessReport(
+            outputDisplay,
+            prefConfig.hdrPeakBrightnessNits.takeIf { prefConfig.enableHdr && prefConfig.hdrBrightnessOverride },
+        )
+        if (report == null) {
+            val fallback = tr(R.string.diag_hdr_brightness_host_fallback)
+            card.badge(fallback, DiagnosticTone.Warning)
+            plainTextReport.append("  ").append(fallback).append("\n")
+        } else {
+            if (report.isEstimatedFromRatio) {
+                val estimated = tr(R.string.diag_hdr_brightness_estimated)
+                card.badge(estimated, DiagnosticTone.Warning)
+                plainTextReport.append("  ").append(estimated).append("\n")
+            }
+            card.keyValue("minBrightness", luminance(report.minNits))
+            card.keyValue("maxBrightness", luminance(report.maxNits))
+            card.keyValue("maxAverageBrightness", luminance(report.maxFullFrameNits))
+            plainTextReport.append("  ").append(tr(R.string.diag_report_to_host)).append(": min=").append(report.minNits)
+                    .append(" max=").append(report.maxNits).append(" avg=").append(report.maxFullFrameNits).append("\n")
+        }
 
         card.divider()
         card.section(tr(R.string.diag_system_brightness))
@@ -599,6 +853,10 @@ class CapabilityDiagnosticActivity : ComponentActivity() {
     @Composable
     private fun CapabilityDiagnosticScreen(
             cards: List<DiagnosticCard>,
+            @StringRes title: Int,
+            @StringRes subtitle: Int,
+            controllerScrollSequence: Int,
+            controllerScrollDirection: Int,
             onBack: () -> Unit,
             onCopy: () -> Unit
     ) {
@@ -606,7 +864,37 @@ class CapabilityDiagnosticActivity : ComponentActivity() {
         val panel = Color(0xE6101020)
         val primary = Color(0xFFEEEEEE)
         val secondary = Color(0xAAFFFFFF)
-        val accent = colorResource(R.color.crown_accent)
+        val accent = appAccentColor()
+        val reportFocusRequester = remember { FocusRequester() }
+        val backFocusRequester = remember { FocusRequester() }
+        val copyFocusRequester = remember { FocusRequester() }
+        val listState = rememberLazyListState()
+        val scope = rememberCoroutineScope()
+        val scrollStep = with(LocalDensity.current) { 88.dp.toPx() }
+        val configuration = LocalConfiguration.current
+        val isLandscape = configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
+        val layoutDirection = LocalLayoutDirection.current
+        val isRtl = layoutDirection == LayoutDirection.Rtl
+        val leftFocusRequester = if (isRtl) copyFocusRequester else backFocusRequester
+        val rightFocusRequester = if (isRtl) backFocusRequester else copyFocusRequester
+        val safeArea = WindowInsets.systemBars
+                .union(WindowInsets.displayCutout)
+                .asPaddingValues()
+        val safeRight = if (isLandscape) safeArea.calculateRightPadding(layoutDirection) else 0.dp
+        val safeBottom = safeArea.calculateBottomPadding()
+        fun requestFocus(target: CapabilityDiagnosticFocusTarget) {
+            when (target) {
+                CapabilityDiagnosticFocusTarget.REPORT -> reportFocusRequester.requestFocus()
+                CapabilityDiagnosticFocusTarget.BACK -> backFocusRequester.requestFocus()
+                CapabilityDiagnosticFocusTarget.COPY -> copyFocusRequester.requestFocus()
+            }
+        }
+        LaunchedEffect(Unit) { reportFocusRequester.requestFocus() }
+        LaunchedEffect(controllerScrollSequence) {
+            if (controllerScrollSequence > 0 && controllerScrollDirection != 0) {
+                listState.scrollBy(scrollStep * controllerScrollDirection)
+            }
+        }
 
         MaterialTheme(
                 colorScheme = darkColorScheme(
@@ -621,28 +909,92 @@ class CapabilityDiagnosticActivity : ComponentActivity() {
                             .fillMaxSize()
                             .background(background)
             ) {
-                Column(modifier = Modifier.fillMaxSize()) {
+                Column(
+                        modifier = Modifier
+                                .fillMaxSize()
+                                .absolutePadding(right = safeRight, bottom = safeBottom)
+                ) {
                     DiagnosticTopBar(
+                            title = title,
+                            subtitle = subtitle,
                             panel = panel,
                             primary = primary,
                             secondary = secondary,
                             accent = accent,
+                            reportFocusRequester = reportFocusRequester,
+                            backFocusRequester = backFocusRequester,
+                            copyFocusRequester = copyFocusRequester,
+                            onFocusTargetRequested = ::requestFocus,
                             onBack = onBack,
                             onCopy = onCopy
                     )
 
-                    LazyColumn(
-                            modifier = Modifier.fillMaxSize(),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
-                                    start = 16.dp,
-                                    end = 16.dp,
-                                    top = 12.dp,
-                                    bottom = 80.dp
-                            ),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                    Box(
+                            modifier = Modifier
+                                    .fillMaxSize()
+                                    .focusRequester(reportFocusRequester)
+                                    .focusProperties {
+                                        up = reportFocusRequester
+                                        down = reportFocusRequester
+                                        left = leftFocusRequester
+                                        right = rightFocusRequester
+                                    }
+                                    .onPreviewKeyEvent { event ->
+                                        val nativeEvent = event.nativeKeyEvent
+                                        when (nativeEvent.keyCode) {
+                                            KeyEvent.KEYCODE_DPAD_UP,
+                                            KeyEvent.KEYCODE_PAGE_UP -> {
+                                                if (nativeEvent.action == KeyEvent.ACTION_DOWN) {
+                                                    scope.launch { listState.scrollBy(-scrollStep) }
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_DOWN,
+                                            KeyEvent.KEYCODE_PAGE_DOWN -> {
+                                                if (nativeEvent.action == KeyEvent.ACTION_DOWN) {
+                                                    scope.launch { listState.scrollBy(scrollStep) }
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_LEFT -> {
+                                                if (nativeEvent.action == KeyEvent.ACTION_DOWN) {
+                                                    requestFocus(if (isRtl) CapabilityDiagnosticFocusTarget.COPY else CapabilityDiagnosticFocusTarget.BACK)
+                                                }
+                                                true
+                                            }
+                                            KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                                                if (nativeEvent.action == KeyEvent.ACTION_DOWN) {
+                                                    requestFocus(if (isRtl) CapabilityDiagnosticFocusTarget.BACK else CapabilityDiagnosticFocusTarget.COPY)
+                                                }
+                                                true
+                                            }
+                                            else -> UiDialogKeyHandler.handle(
+                                                    action = nativeEvent.action,
+                                                    keyCode = nativeEvent.keyCode,
+                                                    onDismiss = onBack,
+                                                    onConfirm = {}
+                                            )
+                                        }
+                                    }
+                                    .focusable()
+                                    .testTag(CapabilityDiagnosticTags.REPORT)
                     ) {
-                        items(cards) { card ->
-                            DiagnosticCardView(card)
+                        LazyColumn(
+                                state = listState,
+                                modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag(CapabilityDiagnosticTags.LIST),
+                                contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                        start = 16.dp,
+                                        end = 16.dp,
+                                        top = 12.dp,
+                                        bottom = 80.dp
+                                ),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            items(cards) { card ->
+                                DiagnosticCardView(card)
+                            }
                         }
                     }
                 }
@@ -652,53 +1004,92 @@ class CapabilityDiagnosticActivity : ComponentActivity() {
 
     @Composable
     private fun DiagnosticTopBar(
+            @StringRes title: Int,
+            @StringRes subtitle: Int,
             panel: Color,
             primary: Color,
             secondary: Color,
             accent: Color,
+            reportFocusRequester: FocusRequester,
+            backFocusRequester: FocusRequester,
+            copyFocusRequester: FocusRequester,
+            onFocusTargetRequested: (CapabilityDiagnosticFocusTarget) -> Unit,
             onBack: () -> Unit,
             onCopy: () -> Unit
     ) {
+        var backFocused by remember { mutableStateOf(false) }
+        var copyFocused by remember { mutableStateOf(false) }
+        val backShape = CircleShape
+        val copyShape = RoundedCornerShape(999.dp)
+        val isRtl = LocalLayoutDirection.current == LayoutDirection.Rtl
+        val leftFocusRequester = if (isRtl) copyFocusRequester else backFocusRequester
+        val rightFocusRequester = if (isRtl) backFocusRequester else copyFocusRequester
+
         Surface(
                 color = panel,
                 tonalElevation = 0.dp,
                 shadowElevation = 6.dp
         ) {
-            Box(
+            Row(
                     modifier = Modifier
                             .fillMaxWidth()
                             .statusBarsPadding()
                             .heightIn(min = 60.dp)
-                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
                         onClick = onBack,
                         modifier = Modifier
-                                .align(Alignment.CenterStart)
                                 .size(40.dp)
+                                .focusRequester(backFocusRequester)
+                                .focusProperties {
+                                    up = backFocusRequester
+                                    down = reportFocusRequester
+                                    left = leftFocusRequester
+                                    right = rightFocusRequester
+                                }
+                                .onFocusChanged {
+                                    backFocused = it.isFocused
+                                }
+                                .then(
+                                        if (backFocused) Modifier.border(2.dp, accent, backShape)
+                                        else Modifier
+                                )
+                                .onPreviewKeyEvent { event ->
+                                    handleCapabilityTopBarKey(
+                                            event = event.nativeKeyEvent,
+                                            horizontalKeyCode = if (isRtl) KeyEvent.KEYCODE_DPAD_LEFT else KeyEvent.KEYCODE_DPAD_RIGHT,
+                                            horizontalTarget = CapabilityDiagnosticFocusTarget.COPY,
+                                            onFocusTargetRequested = onFocusTargetRequested,
+                                            onDismiss = onBack,
+                                            onConfirm = onBack
+                                    )
+                                }
+                                .testTag(CapabilityDiagnosticTags.BACK)
                 ) {
                     Icon(
                             painter = painterResource(R.drawable.ic_arrow_right),
-                            contentDescription = "Back",
+                            contentDescription = stringResource(R.string.pyrowave_diag_back),
                             tint = primary,
                             modifier = Modifier
                                     .size(20.dp)
-                                    .rotate(180f)
+                                    .rotate(if (isRtl) 0f else 180f)
                     )
                 }
 
                 Column(
-                        modifier = Modifier.align(Alignment.Center),
+                        modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                            text = stringResource(R.string.layout_capability_diagnostic_text_a5e80),
+                            text = stringResource(title),
                             color = primary,
                             fontSize = 17.sp,
                             fontWeight = FontWeight.Bold
                     )
                     Text(
-                            text = stringResource(R.string.layout_capability_diagnostic_text_41b60),
+                            text = stringResource(subtitle),
                             color = secondary,
                             fontSize = 11.sp,
                             modifier = Modifier.padding(top = 1.dp)
@@ -711,11 +1102,36 @@ class CapabilityDiagnosticActivity : ComponentActivity() {
                                 containerColor = accent.copy(alpha = 0.18f),
                                 contentColor = primary
                         ),
-                        shape = RoundedCornerShape(999.dp),
-                        modifier = Modifier.align(Alignment.CenterEnd)
+                        shape = copyShape,
+                        modifier = Modifier
+                                .focusRequester(copyFocusRequester)
+                                .focusProperties {
+                                    up = copyFocusRequester
+                                    down = reportFocusRequester
+                                    left = leftFocusRequester
+                                    right = rightFocusRequester
+                                }
+                                .onFocusChanged {
+                                    copyFocused = it.isFocused
+                                }
+                                .then(
+                                        if (copyFocused) Modifier.border(2.dp, accent, copyShape)
+                                        else Modifier
+                                )
+                                .onPreviewKeyEvent { event ->
+                                    handleCapabilityTopBarKey(
+                                            event = event.nativeKeyEvent,
+                                            horizontalKeyCode = if (isRtl) KeyEvent.KEYCODE_DPAD_RIGHT else KeyEvent.KEYCODE_DPAD_LEFT,
+                                            horizontalTarget = CapabilityDiagnosticFocusTarget.BACK,
+                                            onFocusTargetRequested = onFocusTargetRequested,
+                                            onDismiss = onBack,
+                                            onConfirm = onCopy
+                                    )
+                                }
+                                .testTag(CapabilityDiagnosticTags.COPY)
                 ) {
                     Text(
-                            text = stringResource(R.string.layout_capability_diagnostic_text_79d3a),
+                            text = stringResource(R.string.pyrowave_diag_copy),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                     )
@@ -742,12 +1158,12 @@ class CapabilityDiagnosticActivity : ComponentActivity() {
                 ) {
                     Text(
                             text = card.icon,
-                            color = colorResource(R.color.crown_accent),
+                            color = appAccentColor(),
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold,
                             modifier = Modifier
                                     .clip(AppShapes.small)
-                                    .background(colorResource(R.color.crown_accent).copy(alpha = 0.18f))
+                                    .background(appAccentColor().copy(alpha = 0.18f))
                                     .padding(horizontal = 8.dp, vertical = 4.dp)
                     )
                     Spacer(modifier = Modifier.width(10.dp))
@@ -815,7 +1231,7 @@ class CapabilityDiagnosticActivity : ComponentActivity() {
             is DiagnosticRow.Section -> {
                 Text(
                         text = row.title,
-                        color = colorResource(R.color.crown_accent),
+                        color = appAccentColor(),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.padding(top = 2.dp)
@@ -1007,4 +1423,45 @@ class CapabilityDiagnosticActivity : ComponentActivity() {
         Info(Color(0xFF42A5F5), Color(0x1A42A5F5)),
         Muted(Color(0x66FFFFFF), Color(0x10FFFFFF))
     }
+}
+
+internal object CapabilityDiagnosticTags {
+    const val REPORT = "capability_diagnostic_report"
+    const val LIST = "capability_diagnostic_list"
+    const val BACK = "capability_diagnostic_back"
+    const val COPY = "capability_diagnostic_copy"
+}
+
+internal enum class CapabilityDiagnosticFocusTarget {
+    REPORT,
+    BACK,
+    COPY
+}
+
+private fun handleCapabilityTopBarKey(
+    event: KeyEvent,
+    horizontalKeyCode: Int,
+    horizontalTarget: CapabilityDiagnosticFocusTarget,
+    onFocusTargetRequested: (CapabilityDiagnosticFocusTarget) -> Unit,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit
+): Boolean = when (event.keyCode) {
+    horizontalKeyCode -> {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            onFocusTargetRequested(horizontalTarget)
+        }
+        true
+    }
+    KeyEvent.KEYCODE_DPAD_DOWN -> {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            onFocusTargetRequested(CapabilityDiagnosticFocusTarget.REPORT)
+        }
+        true
+    }
+    else -> UiDialogKeyHandler.handle(
+        action = event.action,
+        keyCode = event.keyCode,
+        onDismiss = onDismiss,
+        onConfirm = onConfirm
+    )
 }

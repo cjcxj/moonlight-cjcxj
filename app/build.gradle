@@ -57,10 +57,15 @@ android {
         targetSdk 35
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
+        // minSdk 22 ≥ 21：系统原生支持 VectorDrawable，禁用为 API<21 设备生成位图
+        // 回退的老管线（其栅格化器无法解析矢量里的 ?attr 主题色，Material You
+        // 强调色会让它直接构建失败；这些 PNG 在 22+ 设备上本来也永远不会被用到）。
+        vectorDrawables.useSupportLibrary = true
+
         // 记录最近一次发布的版本。发版时由 CI 依据 tag 和发布历史覆写
         // （见 .github/release/version-code.sh）。
-        versionName "12.12.0"
-        versionCode = 121200001
+        versionName "12.14.0-beta.1"
+        versionCode = 121400001
 
         // Optional GitHub OAuth App client ID. Enable Device Flow on the OAuth app,
         // then set githubOAuthClientId in local.properties, pass -PgithubOAuthClientId=...,
@@ -88,6 +93,7 @@ android {
     flavorDimensions.add("root")
 
     buildFeatures {
+        aidl = true
         buildConfig = true
         compose = true
     }
@@ -233,6 +239,8 @@ android {
 }
 
 dependencies {
+    implementation project(':pyrowave-runtime')
+    implementation project(':usbip-backend')
     // Desugaring 支持，用于在旧版 Android 上使用 Java 8+ API
     coreLibraryDesugaring libs.desugar.jdk.libs
 
@@ -262,6 +270,8 @@ dependencies {
     implementation libs.flexbox
     implementation libs.tvprovider
     implementation libs.zxing.embedded
+    implementation libs.shizuku.api
+    implementation libs.shizuku.provider
     implementation libs.androidx.activity.compose
     implementation platform(libs.androidx.compose.bom)
     implementation libs.androidx.compose.foundation
@@ -286,6 +296,9 @@ dependencies {
 
     testImplementation libs.junit
     testImplementation libs.json
+    testImplementation libs.okhttp.tls
+    testImplementation libs.okhttp.mockwebserver
+    testImplementation libs.kxml2
     androidTestImplementation platform(libs.androidx.compose.bom)
     androidTestImplementation libs.androidx.compose.ui.test.junit4
     androidTestImplementation libs.androidx.test.ext.junit
