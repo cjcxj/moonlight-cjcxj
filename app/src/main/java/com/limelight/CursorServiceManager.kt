@@ -674,3 +674,42 @@ class CursorServiceManager(
         private const val AUTH_REQ_ID = Int.MAX_VALUE
     }
 }
+
+internal object CursorModePolicy {
+    fun shouldUseLocalMode(
+        nativePointerSupported: Boolean,
+        nativePointerEnabled: Boolean,
+        touchpadEnabled: Boolean,
+        localCursorEnabled: Boolean,
+        hasCursorOverlay: Boolean
+    ): Boolean {
+        val nativePointer = nativePointerSupported && nativePointerEnabled
+        val touchpadOverlay = touchpadEnabled && localCursorEnabled && hasCursorOverlay
+        return nativePointer || touchpadOverlay
+    }
+
+    fun shouldRenderTouchpadOverlay(
+        localModeActive: Boolean,
+        nativePointerSupported: Boolean,
+        touchpadEnabled: Boolean,
+        localCursorEnabled: Boolean,
+        nativePointerEnabled: Boolean
+    ): Boolean {
+        return localModeActive && touchpadEnabled && localCursorEnabled &&
+                !(nativePointerSupported && nativePointerEnabled)
+    }
+}
+
+internal object CursorPixelConverter {
+    fun bgraToArgb(pixels: ByteArray): IntArray {
+        require(pixels.size % 4 == 0) { "BGRA payload length must be divisible by 4" }
+        return IntArray(pixels.size / 4) { index ->
+            val offset = index * 4
+            val b = pixels[offset].toInt() and 0xFF
+            val g = pixels[offset + 1].toInt() and 0xFF
+            val r = pixels[offset + 2].toInt() and 0xFF
+            val a = pixels[offset + 3].toInt() and 0xFF
+            (a shl 24) or (r shl 16) or (g shl 8) or b
+        }
+    }
+}

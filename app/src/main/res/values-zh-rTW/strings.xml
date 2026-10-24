@@ -1078,4 +1078,13 @@
     <string name="summary_fec_fixed">用戶端指定比例優先於相容主機的 FEC 設定，下次連線生效。</string>
     <string name="numeric_parameter_range">請輸入 %1$s–%2$s %3$s 內的有效數值。</string>
     <string name="pyrowave_negotiation_fallback">PyroWave 協商失敗，已改用 %1$s。</string>
+    <string name="title_local_cursor_rendering">低延遲本地游標</string>
+    <string name="summary_local_cursor_rendering">僅跟隨本機觸控板；使用主機滑鼠、Steam Input 或 FPS 遊戲時請關閉。</string>
+    <string name="title_sideband_token">旁路服務權杖</string>
+    <string name="summary_sideband_token">切換顯示器、修改解析度與縮放、切換輸出裝置與調節音量需要此權杖。請從 PC 端 moonlight_sideband.ini 的 token= 一行複製。留空不影響游標與唯讀查詢。</string>
+    <string name="dialog_message_sideband_token">在 PC 端右鍵 moonlight-sideband 系統匣圖示，選擇「開啟設定檔」，把 token= 後面那串 32 位字元貼到這裡。</string>
+    <string name="title_enable_keyboard_view_lift">啟用鍵盤防遮蔽</string>
+    <string name="summary_enable_keyboard_view_lift">開啟鍵盤時，如果游標位置較低，自動抬起畫面，避免鍵盤擋住 PC 端的文字插入符與候選框。需要旁路服務提供游標位置。</string>
+    <string name="title_keyboard_height_threshold">鍵盤高度閾值</string>
+    <string name="summary_keyboard_height_threshold">鍵盤佔螢幕高度的比例（預設 55%）。游標落後鍵盤頂端時自動抬起畫面。</string>
 </resources>

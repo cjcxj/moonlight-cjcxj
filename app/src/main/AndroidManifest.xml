@@ -324,7 +324,6 @@
 
             android:theme="@style/StreamTheme"
             android:preferMinimalPostProcessing="true"
-            android:windowSoftInputMode="adjustResize"
             android:multiprocess="true">
 
             <meta-data android:name="WindowManagerPreference:FreeformWindowSize" android:value="system-default" />
