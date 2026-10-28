@@ -8,6 +8,7 @@ import android.view.MotionEvent
 import android.view.KeyEvent
 import android.view.View
 import android.widget.FrameLayout
+import androidx.preference.PreferenceManager
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.rules.ActivityScenarioRule
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -155,6 +156,46 @@ class KeyboardUIControllerTouchTest {
             manager.setVirtualElementsSuppressedByKeyboard(true)
             manager.setVirtualElementsSuppressedByKeyboard(false)
             assertEquals(View.INVISIBLE, crownElementLayer.visibility)
+        }
+    }
+
+    @Test
+    fun hideWithKeyboardSettingDecidesWhetherTheElementLayerFoldsAway() {
+        activityRule.scenario.onActivity { activity ->
+            val prefs = PreferenceManager.getDefaultSharedPreferences(activity)
+            val saved = prefs.getBoolean(ControllerManager.HIDES_ELEMENTS_WITH_KEYBOARD_PREF, true)
+            val parent = FrameLayout(activity).apply {
+                id = R.id.advance_setting_view
+                addView(FrameLayout(activity).apply {
+                    id = R.id.layer_2_element
+                    visibility = View.VISIBLE
+                })
+                addView(FrameLayout(activity).apply {
+                    id = R.id.super_pages_box
+                })
+            }
+            val crownElementLayer = parent.findViewById<View>(R.id.layer_2_element)
+            val manager = ControllerManager(parent, activity)
+            try {
+                prefs.edit()
+                    .putBoolean(ControllerManager.HIDES_ELEMENTS_WITH_KEYBOARD_PREF, false)
+                    .commit()
+                manager.setVirtualElementsSuppressedByKeyboard(true)
+                assertEquals(View.VISIBLE, crownElementLayer.visibility)
+
+                prefs.edit()
+                    .putBoolean(ControllerManager.HIDES_ELEMENTS_WITH_KEYBOARD_PREF, true)
+                    .commit()
+                manager.setVirtualElementsSuppressedByKeyboard(true)
+                assertEquals(View.GONE, crownElementLayer.visibility)
+
+                manager.setVirtualElementsSuppressedByKeyboard(false)
+                assertEquals(View.VISIBLE, crownElementLayer.visibility)
+            } finally {
+                prefs.edit()
+                    .putBoolean(ControllerManager.HIDES_ELEMENTS_WITH_KEYBOARD_PREF, saved)
+                    .commit()
+            }
         }
     }
 

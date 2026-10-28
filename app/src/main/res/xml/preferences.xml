@@ -1183,6 +1183,12 @@
             android:key="crown_config_management"
             android:title="@string/title_crown_config_management"
             android:summary="@string/summary_crown_config_management" />
+        <CheckBoxPreference
+            android:defaultValue="true"
+            android:dependency="checkbox_show_onscreen_keyboard"
+            android:key="checkbox_hide_elements_with_keyboard"
+            android:title="@string/title_hide_elements_with_keyboard"
+            android:summary="@string/summary_hide_elements_with_keyboard" />
     </PreferenceCategory>
     <PreferenceCategory android:title="@string/category_backup_restore"
         android:key="category_backup_restore"

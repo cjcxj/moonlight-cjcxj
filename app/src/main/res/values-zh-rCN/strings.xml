@@ -831,6 +831,8 @@
     <string name="summary_merge_super_config">将新的配置的按键合并到现有配置中。</string>
     <string name="title_crown_config_management">管理 Crown 配置</string>
     <string name="summary_crown_config_management">创建、选择、导入、导出或合并屏幕控制与触控配置。</string>
+    <string name="title_hide_elements_with_keyboard">全键盘弹出时收起屏幕按键</string>
+    <string name="summary_hide_elements_with_keyboard">王冠全键盘弹出时自动收起屏幕按键，关闭键盘后恢复。关掉此项则按键留在键盘下面。</string>
     <string name="crown_config_action_import">导入配置</string>
     <string name="crown_config_action_export">导出配置</string>
     <string name="crown_config_action_merge">合并配置</string>

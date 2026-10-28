@@ -3,6 +3,7 @@ package com.limelight.binding.input.advance_setting
 import android.content.Context
 import android.view.View
 import android.widget.FrameLayout
+import androidx.preference.PreferenceManager
 import com.limelight.Game
 import com.limelight.R
 import com.limelight.binding.input.advance_setting.config.PageConfigController
@@ -135,7 +136,8 @@ class ControllerManager(layout: FrameLayout, context: Context) {
 
     fun setVirtualElementsSuppressedByKeyboard(suppressed: Boolean) {
         val layer = virtualElementsLayer ?: return
-        if (suppressed) {
+        val shouldSuppress = suppressed && hidesElementsWithKeyboard
+        if (shouldSuppress) {
             if (virtualElementsVisibilityBeforeKeyboard == null) {
                 virtualElementsVisibilityBeforeKeyboard = layer.visibility
             }
@@ -145,5 +147,14 @@ class ControllerManager(layout: FrameLayout, context: Context) {
             virtualElementsVisibilityBeforeKeyboard = null
             layer.visibility = previousVisibility
         }
+    }
+
+    /** 设置里的"全键盘弹出时收起屏幕按键"；关掉后键盘会直接压在按键上。 */
+    private val hidesElementsWithKeyboard: Boolean
+        get() = PreferenceManager.getDefaultSharedPreferences(context)
+            .getBoolean(HIDES_ELEMENTS_WITH_KEYBOARD_PREF, true)
+
+    companion object {
+        const val HIDES_ELEMENTS_WITH_KEYBOARD_PREF = "checkbox_hide_elements_with_keyboard"
     }
 }

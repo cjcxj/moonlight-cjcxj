@@ -654,6 +654,8 @@
     <string name="native_mouse_mode_preset_custom">自訂（從舊版設定還原）</string>
     <string name="title_crown_config_management">管理 Crown 設定檔</string>
     <string name="summary_crown_config_management">建立、選擇、匯入、匯出或合併螢幕控制與觸控設定檔。</string>
+    <string name="title_hide_elements_with_keyboard">全鍵盤彈出時收起螢幕按鍵</string>
+    <string name="summary_hide_elements_with_keyboard">王冠全鍵盤彈出時自動收起螢幕按鍵，關閉鍵盤後恢復。關閉此項則按鍵留在鍵盤下方。</string>
     <string name="summary_config_sync_select_directory_none">選擇用於雙向設定同步的資料夾，也可以選擇雲端資料夾。</string>
     <string name="title_config_sync_background_sync">自動同步設定</string>
     <string name="summary_config_sync_background_sync">與所選資料夾雙向合併變更；屬於這台裝置的較新外部設定可能會被自動套用。</string>

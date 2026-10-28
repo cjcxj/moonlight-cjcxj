@@ -928,6 +928,8 @@
     <string name="summary_merge_super_config">Merge new configuration buttons into existing configuration</string>
     <string name="title_crown_config_management">Manage Crown profiles</string>
     <string name="summary_crown_config_management">Create, select, import, export, or merge on-screen control and touch profiles.</string>
+    <string name="title_hide_elements_with_keyboard">Hide Crown buttons when the keyboard opens</string>
+    <string name="summary_hide_elements_with_keyboard">The virtual full keyboard folds the on-screen buttons away while it is up. Turn this off to leave the buttons under the keyboard.</string>
     <string name="crown_config_action_import">Import Configuration</string>
     <string name="crown_config_action_export">Export Configuration</string>
     <string name="crown_config_action_import_legacy">Import Legacy .mdat</string>
