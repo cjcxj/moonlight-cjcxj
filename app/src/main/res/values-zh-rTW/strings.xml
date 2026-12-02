@@ -411,6 +411,8 @@
     <string name="toast_zero_deadzone_warning" formatted="false">0% 死區會傳送所有非零搖桿位移，手把漂移可能導致意外移動。</string>
     <string name="title_checkbox_absolute_mouse_mode">遠端桌面滑鼠模式</string>
     <string name="summary_checkbox_absolute_mouse_mode">這可以讓滑鼠在遠端桌面使用中的加速表現更加自然，但與很多遊戲不相容。</string>
+    <string name="title_checkbox_auto_mouse_mode">自動切換滑鼠模式</string>
+    <string name="summary_checkbox_auto_mouse_mode">依 PC 前景應用程式，自動在絕對（桌面）與相對（遊戲）滑鼠模式之間切換。觸控板模式下，主機擷取指標時會暫停本地游標。需要 PC 端執行旁路服務。</string>
     <string name="title_list_mouse_axis_correction">滑鼠方向修正</string>
     <string name="summary_list_mouse_axis_correction">傳送到主機前旋轉已擷取的滑鼠移動。僅在部分 Android 裝置錯誤旋轉滑鼠軸時修改。</string>
     <string name="mouse_axis_correction_off">關閉</string>
@@ -1198,6 +1200,9 @@
     <string name="pyrowave_negotiation_fallback">PyroWave 協商失敗，已改用 %1$s。</string>
     <string name="title_local_cursor_rendering">低延遲本地游標</string>
     <string name="summary_local_cursor_rendering">僅跟隨本機觸控板；使用主機滑鼠、Steam Input 或 FPS 遊戲時請關閉。</string>
+    <string name="game_menu_auto_mouse_mode_summary">跟隨主機：桌面用絕對、遊戲擷取指標用相對。對外接滑鼠與觸控板生效。</string>
+    <string name="toast_auto_mouse_mode_enabled">自動切換滑鼠模式已開啟</string>
+    <string name="toast_auto_mouse_mode_disabled">自動切換滑鼠模式已關閉</string>
     <string name="title_sideband_token">旁路服務權杖</string>
     <string name="summary_sideband_token">切換顯示器、修改解析度與縮放、切換輸出裝置與調節音量需要此權杖。請從 PC 端 moonlight_sideband.ini 的 token= 一行複製。留空不影響游標與唯讀查詢。</string>
     <string name="dialog_message_sideband_token">在 PC 端右鍵 moonlight-sideband 系統匣圖示，選擇「開啟設定檔」，把 token= 後面那串 32 位字元貼到這裡。</string>

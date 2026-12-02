@@ -870,6 +870,11 @@
                     android:title="@string/title_checkbox_absolute_mouse_mode"
                     android:summary="@string/summary_checkbox_absolute_mouse_mode"
                     android:defaultValue="false" />
+                <CheckBoxPreference
+                    android:key="checkbox_auto_mouse_mode"
+                    android:title="@string/title_checkbox_auto_mouse_mode"
+                    android:summary="@string/summary_checkbox_auto_mouse_mode"
+                    android:defaultValue="true" />
                 <ListPreference
                     android:key="list_mouse_axis_correction"
                     android:title="@string/title_list_mouse_axis_correction"

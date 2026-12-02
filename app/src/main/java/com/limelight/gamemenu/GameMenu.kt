@@ -834,6 +834,39 @@ class GameMenu(
             )
         }
 
+        // 自动切换鼠标模式：外接鼠标与触控板可用；直接触摸模式始终发绝对坐标，不适用
+        if (game.prefConfig.supportsDesktopMouseMode &&
+            !game.prefConfig.screenDs5Touchpad &&
+            (game.prefConfig.enableNativeMousePointer || isTouchscreenTrackpad)
+        ) {
+            val autoMouseModeAction = Runnable {
+                val enabled = !game.prefConfig.enableAutoMouseMode
+                game.setAutoMouseModeEnabled(enabled)
+                Toast.makeText(
+                    game,
+                    if (enabled) R.string.toast_auto_mouse_mode_enabled
+                    else R.string.toast_auto_mouse_mode_disabled,
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            touchModeOptionsList.add(
+                MenuOption(
+                    label = getString(R.string.title_checkbox_auto_mouse_mode),
+                    isWithGameFocus = false,
+                    runnable = autoMouseModeAction,
+                    iconKey = null,
+                    isShowIcon = false,
+                    isKeepDialog = true,
+                    subtitle = getString(R.string.game_menu_auto_mouse_mode_summary),
+                    inlineControl = InlineControl.Toggle(
+                        checked = game.prefConfig.enableAutoMouseMode,
+                        toggleAction = autoMouseModeAction
+                    ),
+                    presentation = GameMenuOptionPresentation.COMPATIBLE_ACTION
+                )
+            )
+        }
+
         touchModeOptionsList.add(
             MenuOption(
                 label = getString(R.string.game_menu_toggle_remote_mouse),

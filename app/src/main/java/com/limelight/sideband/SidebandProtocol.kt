@@ -49,6 +49,11 @@ object SidebandCmd {
 
     // === 用户扩展区 ===
     const val USER_RESERVED_START = 100
+    // PC -> Android，扩展文本光标推送（需 HELLO 声明 caret_ext）
+    const val TEXT_CURSOR_EXT = 102
+    // PC -> Android，鼠标模式建议（需 HELLO 声明 mouse_mode）
+    // payload: {"mode":"absolute"|"relative","reason":"desktop"|"fullscreen"|"cursor_hidden"|"cursor_clipped"}
+    const val MOUSE_MODE_HINT = 103
 }
 
 /**

@@ -546,6 +546,8 @@
     <string name="title_checkbox_absolute_mouse_mode">Remote desktop mouse mode</string>
     <string name="game_menu_external_mouse_desktop_summary">On: point to a desktop position. Off: capture the mouse for relative movement in games.</string>
     <string name="summary_checkbox_absolute_mouse_mode">This can make mouse acceleration behave more naturally for remote desktop usage, but it is incompatible with many games.</string>
+    <string name="title_checkbox_auto_mouse_mode">Automatic mouse mode</string>
+    <string name="summary_checkbox_auto_mouse_mode">Switch between desktop (absolute) and relative mouse mode automatically, based on the foreground app on the PC. In touchpad mode the local cursor is paused while the host captures the pointer. Requires the sideband service.</string>
     <string name="title_list_mouse_axis_correction">Mouse direction correction</string>
     <string name="summary_list_mouse_axis_correction">Rotate captured mouse movement before sending it to the host. Change this only if an Android device reports rotated mouse axes.</string>
     <string name="mouse_axis_correction_off">Off</string>
@@ -1291,6 +1293,7 @@
     <string name="game_menu_touch_mode_trackpad_short">Pad</string>
     <string name="game_menu_touch_mode_native_mouse_short">Ext.</string>
     <string name="game_menu_local_cursor_rendering">Low-latency local cursor</string>
+    <string name="game_menu_auto_mouse_mode_summary">Follow the host: desktop uses absolute, captured games use relative. Applies to external mouse and touchpad.</string>
     <string name="game_menu_touch_mode_native_mouse">External mouse</string>
     <string name="game_menu_touch_mode_enhanced_summary">Touch the host screen directly; supports multi-touch</string>
     <string name="game_menu_touch_mode_classic_summary">The touched position directly controls the mouse</string>
@@ -2024,6 +2027,8 @@ Tap again to replace it.</string>
     <string name="game_menu_off">Off</string>
     <string name="toast_local_cursor_enabled">Low-latency local cursor enabled</string>
     <string name="toast_local_cursor_disabled">Low-latency local cursor disabled</string>
+    <string name="toast_auto_mouse_mode_enabled">Automatic mouse mode enabled</string>
+    <string name="toast_auto_mouse_mode_disabled">Automatic mouse mode disabled</string>
     <string name="toast_crown_not_enabled">Crown is off</string>
     <string name="game_menu_toggle_touch">Touch Input</string>
     <string name="ds5_touchpad_active_title">DS5 touchpad active</string>

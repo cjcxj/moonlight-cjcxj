@@ -722,6 +722,8 @@
     <string name="title_checkbox_absolute_mouse_mode">适合远程桌面的鼠标模式</string>
     <string name="game_menu_external_mouse_desktop_summary">开启时按桌面位置定位，关闭时捕获外接鼠标，向游戏发送相对移动。</string>
     <string name="summary_checkbox_absolute_mouse_mode">这可以使得鼠标加速在远程桌面使用中表现得更自然，但它与许多游戏不兼容。</string>
+    <string name="title_checkbox_auto_mouse_mode">自动切换鼠标模式</string>
+    <string name="summary_checkbox_auto_mouse_mode">根据 PC 前台应用，自动在绝对（桌面）与相对（游戏）鼠标模式之间切换。触控板模式下，主机捕获指针时会暂停本地光标。需要 PC 端运行旁路服务。</string>
     <string name="title_list_mouse_axis_correction">鼠标方向修正</string>
     <string name="summary_list_mouse_axis_correction">发送到主机前旋转被捕获的鼠标移动。仅在某些安卓设备错误旋转鼠标轴时修改。</string>
     <string name="mouse_axis_correction_off">关闭</string>
@@ -1059,6 +1061,7 @@
     <string name="game_menu_touch_mode_trackpad_short">触控板</string>
     <string name="game_menu_touch_mode_native_mouse_short">外设</string>
     <string name="game_menu_local_cursor_rendering">低延迟本地光标</string>
+    <string name="game_menu_auto_mouse_mode_summary">跟随主机：桌面用绝对、游戏捕获指针用相对。对外接鼠标与触控板生效。</string>
     <string name="game_menu_touch_mode_native_mouse">外接鼠标</string>
     <string name="game_menu_touch_mode_enhanced_summary">直接触摸主机画面，支持多点触控</string>
     <string name="game_menu_touch_mode_classic_summary">触摸位置直接控制鼠标</string>
@@ -1720,6 +1723,8 @@
     <string name="game_menu_off">关闭</string>
     <string name="toast_local_cursor_enabled">低延迟本地光标已开启</string>
     <string name="toast_local_cursor_disabled">低延迟本地光标已关闭</string>
+    <string name="toast_auto_mouse_mode_enabled">自动切换鼠标模式已开启</string>
+    <string name="toast_auto_mouse_mode_disabled">自动切换鼠标模式已关闭</string>
     <string name="toast_crown_not_enabled">王冠未启用</string>
     <string name="game_menu_toggle_touch">触控输入</string>
     <string name="ds5_touchpad_active_title">DS5 触控板已激活</string>

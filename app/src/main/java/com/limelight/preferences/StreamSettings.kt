@@ -3345,6 +3345,7 @@ class StreamSettings : ThemedAppCompatActivity() {
             // and NVIDIA SHIELD devices (which support raw mouse input in pointer capture mode)
             if (!PreferenceConfiguration.supportsDesktopMouseMode(requireContext())) {
                 findPreference<Preference>(PreferenceConfiguration.ABSOLUTE_MOUSE_MODE_PREF_STRING)?.let { it.parent?.removePreference(it) }
+                findPreference<Preference>(PreferenceConfiguration.AUTO_MOUSE_MODE_PREF_STRING)?.let { it.parent?.removePreference(it) }
             }
 
             // Keep the controller-sensor option visible on Android 12/12L as an explicit

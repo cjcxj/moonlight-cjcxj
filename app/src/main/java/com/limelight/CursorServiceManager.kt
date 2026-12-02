@@ -9,11 +9,13 @@ import android.util.LruCache
 import android.view.Gravity
 import android.view.PointerIcon
 import android.widget.FrameLayout
+import com.limelight.binding.input.touch.LocalCursorRenderer
 import com.limelight.binding.input.touch.RelativeTouchContext
 import com.limelight.binding.input.touch.TouchContext
 import com.limelight.preferences.PreferenceConfiguration
 import com.limelight.sideband.AudioControlManager
 import com.limelight.sideband.DisplayControlManager
+import com.limelight.sideband.MouseModeControlManager
 import com.limelight.sideband.SidebandCmd
 import com.limelight.sideband.SidebandCommandDispatcher
 import com.limelight.sideband.SidebandProtocol
@@ -95,6 +97,17 @@ class CursorServiceManager(
 
     /** 串流输出到外接屏/演示屏时，PointerIcon 无法画到视频画面，退回主机合成光标。 */
     private var externalDisplayActive = false
+
+    /**
+     * 主机提示“游戏捕获指针”时，会话内暂停触控板的本地光标覆盖层。
+     * 只影响渲染，不改用户的 [PreferenceConfiguration.enableLocalCursorRendering]，
+     * 也不停旁路通道 —— 停了就收不到后续“回到桌面”的恢复提示。
+     */
+    @Volatile
+    private var localCursorSuppressed = false
+
+    /** 所有相对触控上下文共享的本地光标渲染器（主机只有一个光标，位置必须唯一）。 */
+    private var localCursorRenderer: LocalCursorRenderer? = null
 
     /** 最近一次收到的光标图案，触摸光标 overlay 直接复用 */
     private var lastCursorBitmap: Bitmap? = null
@@ -228,6 +241,28 @@ class CursorServiceManager(
     }
 
     /**
+     * 声明本端支持的旁路扩展能力。每次连接建立后都要重发。
+     *
+     * PC 端只向声明了 "mouse_mode":true 的连接推送 CmdID=103；
+     * 不声明 caret_ext 是因为本端仍走老的 CmdID=2 文本光标包。
+     * 老服务端会忽略未知字段，只回一张能力表。
+     */
+    private fun sendHello() {
+        val payload = JSONObject().apply {
+            put("proto_ver", 1)
+            // 能力始终声明；自动开关只在本地决定是否应用。
+            // 这样会话中打开开关时，已经收到的建议可以立即生效。
+            put("mouse_mode", true)
+        }.toString().toByteArray()
+
+        if (sendSidebandCommand(SidebandCmd.HELLO, HELLO_REQ_ID, payload)) {
+            LimeLog.info("Sideband: 已发送 HELLO（mouse_mode）")
+        } else {
+            LimeLog.warning("Sideband: HELLO 发送失败")
+        }
+    }
+
+    /**
      * 处理 PC 端返回的认证结果。
      * 注意 AUTH_RESP 有两种来源，靠 reqId 区分：
      *   reqId == AUTH_REQ_ID  → 这是本次认证的结果
@@ -289,27 +324,53 @@ class CursorServiceManager(
         return mgr
     }
 
+    /**
+     * 创建 [MouseModeControlManager] 并自动注册为指令分发器。
+     * PC 端只向 HELLO 声明 "mouse_mode":true 的连接推送 CmdID=103。
+     */
+    fun createMouseModeControlManager(): MouseModeControlManager {
+        val mgr = MouseModeControlManager(animationHandler)
+        registerCommandDispatcher("mouse_mode", mgr)
+        return mgr
+    }
+
     // ========== 本地光标渲染器管理 ==========
 
     fun initializeLocalCursorRenderers(width: Int, height: Int) {
         if (cursorOverlay == null) return
 
+        val renderer = localCursorRenderer
+        val shared = if (renderer == null) {
+            LocalCursorRenderer(cursorOverlay, width, height).also { localCursorRenderer = it }
+        } else {
+            renderer.setViewDimensions(width, height)
+            renderer
+        }
+
+        val shouldShow = prefConfig.enableLocalCursorRendering &&
+                !localCursorSuppressed &&
+                prefConfig.touchscreenTrackpad &&
+                !prefConfig.usesSystemMousePointer &&
+                !externalDisplayActive
+
         for (context in relativeTouchContextMap) {
             if (context != null && context is RelativeTouchContext) {
-                context.initializeLocalCursorRenderer(cursorOverlay, width, height)
-                val shouldShow = prefConfig.enableLocalCursorRendering &&
-                        prefConfig.touchscreenTrackpad &&
-                        !prefConfig.usesSystemMousePointer &&
-                        !externalDisplayActive
+                context.setLocalCursorRenderer(shared)
                 context.setEnableLocalCursorRendering(shouldShow)
             }
         }
+        applyLocalCursorVisibility(shouldShow)
     }
 
     fun destroyLocalCursorRenderers() {
+        localCursorRenderer?.let {
+            it.hide()
+            it.destroy()
+        }
+        localCursorRenderer = null
         for (context in relativeTouchContextMap) {
             if (context != null && context is RelativeTouchContext) {
-                context.destroyLocalCursorRenderer()
+                context.setLocalCursorRenderer(null)
             }
         }
     }
@@ -318,14 +379,52 @@ class CursorServiceManager(
         if (!prefConfig.usesSystemMousePointer) {
             touchCursorVisible = false
         }
-        val shouldRender = enabled && !prefConfig.usesSystemMousePointer && !externalDisplayActive
+        val shouldRender = enabled && !localCursorSuppressed &&
+                !prefConfig.usesSystemMousePointer && !externalDisplayActive
 
         for (context in relativeTouchContextMap) {
             if (context != null && context is RelativeTouchContext) {
                 context.setEnableLocalCursorRendering(shouldRender)
             }
         }
-        updateServiceState(enabled)
+        applyLocalCursorVisibility(shouldRender)
+        // 外接鼠标的自动切换依赖旁路通道下发 CmdID=103，
+        // 即使本地光标渲染关着也要保持连接（触控板场景由本地光标本身拉起）。
+        updateServiceState(enabled || keepSidebandForAutoMouseMode())
+    }
+
+    private fun keepSidebandForAutoMouseMode(): Boolean =
+        prefConfig.enableAutoMouseMode &&
+        prefConfig.supportsDesktopMouseMode &&
+        prefConfig.enableNativeMousePointer
+
+    /**
+     * 主机建议相对（游戏捕获指针）时暂停本地光标覆盖层，回到绝对（桌面）时恢复。
+     * 会话内生效，不改用户保存的本地光标开关，也不停旁路通道。
+     */
+    fun setLocalCursorSuppressed(suppressed: Boolean) {
+        if (localCursorSuppressed == suppressed) return
+        localCursorSuppressed = suppressed
+
+        val shouldRender = prefConfig.enableLocalCursorRendering &&
+                !localCursorSuppressed &&
+                prefConfig.touchscreenTrackpad &&
+                !prefConfig.usesSystemMousePointer &&
+                !externalDisplayActive
+
+        for (context in relativeTouchContextMap) {
+            if (context != null && context is RelativeTouchContext) {
+                context.setEnableLocalCursorRendering(shouldRender)
+            }
+        }
+        applyLocalCursorVisibility(shouldRender)
+    }
+
+    /** 覆盖层可见性只由共享渲染器控制，各触控上下文不再各自 show/hide。 */
+    private fun applyLocalCursorVisibility(visible: Boolean) {
+        localCursorRenderer?.let {
+            if (visible) it.show() else it.hide()
+        }
     }
 
     /**
@@ -425,6 +524,7 @@ class CursorServiceManager(
                     // 新连接一律从未认证开始，然后立即提交令牌。
                     // 这是重连路径的必经之处，因此重连后会自动重新认证。
                     sidebandAuthenticated = false
+                    sendHello()
                     sendAuthRequest()
 
                     while (isCursorNetworking) {
@@ -736,6 +836,9 @@ class CursorServiceManager(
          * 避免与业务请求撞号；也不能用 0，那是 PC 端主动推送的保留值。
          */
         private const val AUTH_REQ_ID = Int.MAX_VALUE
+
+        /** HELLO 专用的 reqId，同样避开业务请求与 PC 推送的保留值。 */
+        private const val HELLO_REQ_ID = Int.MAX_VALUE - 1
     }
 }
 

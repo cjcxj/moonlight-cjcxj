@@ -67,6 +67,7 @@ import com.limelight.preferences.DisplayChoiceLists
 import com.limelight.preferences.GlPreferences
 import com.limelight.preferences.LegacySettingsModeStore
 import com.limelight.preferences.PreferenceConfiguration
+import com.limelight.sideband.MouseModeControlManager
 import com.limelight.services.StreamNotificationService
 import com.limelight.ui.CursorView
 import com.limelight.ui.GameGestures
@@ -328,6 +329,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     lateinit var cursorServiceManager: CursorServiceManager
     lateinit var displayControlManager: com.limelight.sideband.DisplayControlManager
     lateinit var audioControlManager: com.limelight.sideband.AudioControlManager
+    lateinit var mouseModeControlManager: MouseModeControlManager
     lateinit var floatBallHandler: FloatBallHandler
     private var hostUnlockController: HostUnlockController? = null
     private lateinit var connectionCallbackHandler: ConnectionCallbackHandler
@@ -352,6 +354,11 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
 
     var currentHostAddress: String? = null
+    /** CmdID=103 强制相对模式前保存的绝对模式值；收到 absolute 建议时还原。 */
+    private var mouseModeHintSavedAbsoluteMode: Boolean? = null
+    /** 最近一次 103 建议；自动开关关闭时也保存，供中途打开开关立即应用。 */
+    private var latestMouseModeHintAbsolute: Boolean? = null
+    private var latestMouseModeHintReason: String = ""
     private var isExtremeResumeEnabled = false
     @Volatile private var isChangingResolution = false
     private var displaySettingsCommitted = false
@@ -666,6 +673,12 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
         displayControlManager = cursorServiceManager.createDisplayControlManager()
         audioControlManager = cursorServiceManager.createAudioControlManager()
+        mouseModeControlManager = cursorServiceManager.createMouseModeControlManager()
+        mouseModeControlManager.addListener(object : MouseModeControlManager.Listener {
+            override fun onMouseModeHint(absolute: Boolean, reason: String) {
+                applyMouseModeHint(absolute, reason)
+            }
+        })
 
         // PC 端插入符位置 -> 输入法避让
         imeCaretAdjuster?.let { adjuster ->
@@ -1590,6 +1603,8 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         connectionRetained: Boolean,
         externalMouseSelected: Boolean = prefConfig.enableNativeMousePointer
     ) {
+        // 重连/重读偏好后，旧的 103 建议基线不再有效
+        mouseModeHintSavedAbsoluteMode = null
         val previousMode = prefConfig.externalMouseMode
         prefConfig.enableNativeMousePointer = externalMouseSelected
         prefConfig.absoluteMouseMode = enabled
@@ -2698,6 +2713,12 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         LimeLog.info("Setting native mouse pointer: $enable")
         prefConfig.enableNativeMousePointer = enable
 
+        // 鼠标模式建议（CmdID=103）走旁路通道；自动模式开启时确保通道已连接，
+        // 否则流中临时按 Ctrl+Alt+Shift+M 打开该模式时收不到主机建议。
+        if (enable && prefConfig.enableAutoMouseMode && prefConfig.supportsDesktopMouseMode) {
+            cursorServiceManager.ensureServiceRunning(currentHostAddress)
+        }
+
         cursorVisible = prefConfig.usesSystemMousePointer
         setInputGrabState(if (enable) grabbedInput else true)
         if (cursorVisible) {
@@ -2708,6 +2729,8 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     }
 
     fun setExternalMouseDesktopMode(enabled: Boolean) {
+        // 用户手动切换后不再沿用之前 103 建议保存的基线
+        mouseModeHintSavedAbsoluteMode = null
         val preferences = defaultPreferences()
         LegacySettingsModeStore(preferences).ensureTouchDefaults(
             packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
@@ -2734,6 +2757,83 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
                 ),
                 Toast.LENGTH_SHORT
             ).show()
+        }
+    }
+
+    /**
+     * PC 端识别到全屏游戏 / 指针捕获后给出的模式建议（CmdID=103）。
+     *
+     * 建议始终缓存；是否应用由「自动切换鼠标模式」开关决定，
+     * 因此会话中打开开关能立即用上最近一次建议。
+     */
+    private fun applyMouseModeHint(absolute: Boolean, reason: String) {
+        latestMouseModeHintAbsolute = absolute
+        latestMouseModeHintReason = reason
+        applyLatestMouseModeHint()
+    }
+
+    private fun applyLatestMouseModeHint() {
+        val absolute = latestMouseModeHintAbsolute ?: return
+        val reason = latestMouseModeHintReason
+        if (!prefConfig.enableAutoMouseMode ||
+            !prefConfig.supportsDesktopMouseMode ||
+            prefConfig.screenDs5Touchpad
+        ) {
+            return
+        }
+
+        // 本地光标只在触控板模式下存在；只刷新渲染可见性，不停旁路通道
+        cursorServiceManager.setLocalCursorSuppressed(!absolute)
+
+        if (prefConfig.enableNativeMousePointer) {
+            mouseModeHintSavedAbsoluteMode = null
+            if (prefConfig.absoluteMouseMode == absolute) return
+
+            LimeLog.info(
+                "Sideband: 主机建议${if (absolute) "绝对" else "相对"}鼠标模式 (reason=$reason)"
+            )
+            prefConfig.absoluteMouseMode = absolute
+            // 与手动切换走同一条生效路径（抓取状态 / 光标显示 / 捕获提供者刷新），但不落盘
+            enableNativeMousePointer(true)
+            return
+        }
+
+        if (!prefConfig.touchscreenTrackpad) return
+
+        if (absolute) {
+            mouseModeHintSavedAbsoluteMode?.let {
+                prefConfig.absoluteMouseMode = it
+                mouseModeHintSavedAbsoluteMode = null
+            }
+            LimeLog.info("Sideband: 主机建议绝对鼠标模式，恢复本地光标 (reason=$reason)")
+        } else {
+            if (mouseModeHintSavedAbsoluteMode == null) {
+                mouseModeHintSavedAbsoluteMode = prefConfig.absoluteMouseMode
+            }
+            // 本地光标已暂停；其余触控板拖拽路径也改走相对增量
+            prefConfig.absoluteMouseMode = false
+            LimeLog.info("Sideband: 主机建议相对鼠标模式，暂停本地光标并改发增量 (reason=$reason)")
+        }
+    }
+
+    /**
+     * 游戏菜单里的「自动切换鼠标模式」开关。
+     * 关闭时立刻恢复本地光标与触控板基线，不需要等下一次主机建议。
+     */
+    fun setAutoMouseModeEnabled(enabled: Boolean) {
+        if (prefConfig.enableAutoMouseMode == enabled) return
+        prefConfig.enableAutoMouseMode = enabled
+        prefConfig.writePreferences(this)
+        LimeLog.info("Sideband: 自动鼠标模式${if (enabled) "已开启" else "已关闭"}")
+
+        if (enabled) {
+            applyLatestMouseModeHint()
+        } else {
+            cursorServiceManager.setLocalCursorSuppressed(false)
+            mouseModeHintSavedAbsoluteMode?.let {
+                prefConfig.absoluteMouseMode = it
+                mouseModeHintSavedAbsoluteMode = null
+            }
         }
     }
 
