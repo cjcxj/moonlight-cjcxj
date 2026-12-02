@@ -146,7 +146,6 @@
     <string name="pcview_menu_details">Переглянути деталі</string>
     <string name="poor_connection_msg">Слабке з\'єднання з пристроєм</string>
     <string name="title_details">Деталі</string>
-    <string name="title_unlock_fps">Розблокувати всі можливі частоти кадрів</string>
     <string name="applist_details_id">ID застосунку:</string>
     <string name="summary_checkbox_vibrate_osc">Вібрація пристрою для емуляції вібровіддачі при екранному управлінні</string>
     <string name="summary_checkbox_mouse_nav_buttons">Вмикання цієї опції може привести до неправильної роботи правої клавіші миші на деяких пристроях</string>
@@ -157,7 +156,6 @@
     <string name="title_checkbox_mouse_nav_buttons">Увімкнути ґудзики «вперед» та «назад» для миші</string>
     <string name="slow_connection_msg">Повільне підключення
 \nЗменшіть швидкість потоку</string>
-    <string name="summary_unlock_fps">Трансляція зі швидкістю 90 або 120 кадрів на секунду може зменшити затримку на швидких пристроях але, може викликати затримки або збої на слабших</string>
     <string name="perf_overlay_decoder">Розцифрувач: %1$s</string>
     <string name="perf_overlay_incomingfps">Вхідна частота кадрів з мережі: %1$.2f FPS</string>
     <string name="perf_overlay_renderingfps">Частота кадрів при відтворенні: %1$.2f FPS</string>
@@ -166,7 +164,6 @@
     <string name="summary_fps_list">Збільшіть для плавнішого відео потоку. Зменшіть для кращої продуктивності на повільних пристроях.</string>
     <string name="scut_invalid_uuid">Зазначений пристрій недійсний</string>
     <string name="scut_invalid_app_id">Зазначений застосунок недійсний</string>
-    <string name="title_osc_opacity">Змінити прозорість екранних елементів керування</string>
     <string name="summary_osc_opacity">Зробити екранні елементи керування більш/менш прозорими</string>
     <string name="dialog_title_osc_opacity">Зміна прозорості</string>
     <string name="suffix_osc_opacity">%</string>
@@ -178,7 +175,6 @@
     <string name="nettest_text_success">Схоже що ваша мережа не блокує Moonlight. Якщо у вас й надалі проблеми з підключенням, перевірте налаштування брандмауера.
 \n
 \nЯкщо ви намагаєтеся транслювати через Інтернет, встановіть на своєму пристрої Moonlight Internet Hosting Tool, та запустіть випробування мережі щоб перевірити ваше з\'єднання до Інтернету.</string>
-    <string name="resolution_prefix_native_fullscreen">Рідний повноекранний</string>
     <string name="resolution_prefix_native">Рідна</string>
     <string name="suffix_seekbar_bitrate_mbps">Мб/с</string>
     <string name="text_native_res_dialog">Власна роздільна здатність і/або FPS можуть не підтримуватися потоковим сервером. Ймовірно, вам доведеться вручну налаштувати відповідний спеціальний режим відображення для головного ПК.
@@ -227,10 +223,6 @@
     <string name="resolution_1080p">1080p</string>
     <string name="resolution_1440p">1440p</string>
     <string name="resolution_4k">4K</string>
-    <string name="fps_30">30 кадрів/сек</string>
-    <string name="fps_60">60 кадрів/сек</string>
-    <string name="fps_90">90 кадрів/сек</string>
-    <string name="fps_120">120 кадрів/сек</string>
     <string name="audioconf_stereo">Стерео</string>
     <string name="audioconf_51surround">5.1 Об\'ємний Звук</string>
     <string name="audioconf_71surround">7.1 Об\'ємний Звук</string>
@@ -244,8 +236,6 @@
     <string name="title_setup_guide">Гайд по налаштуванню</string>
     <string name="summary_setup_guide">Переглянути інструкцію, як налаштувати ігровий ПК для стрімінгу</string>
     <string name="pacing_balanced_alt">Обмежити вихідний FPS (до частоти оновлення екрана)</string>
-    <string name="resolution_prefix_native_landscape">(Горизонтальний)</string>
-    <string name="resolution_prefix_native_portrait">(Портретний)</string>
     <string name="title_checkbox_enable_audiofx">Увімкнення підтримки системного еквалайзера</string>
     <string name="summary_checkbox_absolute_mouse_mode">Це може зробити прискорення миші більш природним під час використання віддаленого робочого столу, але воно несумісне з багатьма іграми.</string>
     <string name="title_checkbox_reduce_refresh_rate">Дозволити зниження частоти оновлення</string>
@@ -264,7 +254,6 @@
     <string name="videoformat_av1always">Використовувати AV1 (експериментальний)</string>
     <string name="videoformat_h264always">Використовувати H.264</string>
     <string name="fps_suffix_fps">FPS</string>
-    <string name="title_native_fps_dialog">Попередження рідного FPS</string>
     <string name="category_gamepad_settings">Налаштування геймпада</string>
     <string name="title_analog_scrolling">Використовувати аналоговий стік для прокручування</string>
     <string name="summary_analog_scrolling">Виберіть аналоговий стік для прокручування під час режиму емуляції миші</string>
@@ -281,7 +270,7 @@
     <string name="toast_controller_type_changed">Тип геймпада може бути змінений через емуляцію датчика руху</string>
     <string name="pcview_menu_eol">Закриття сервісів NVIDIA GameStream</string>
     <string name="perf_overlay_hostprocessinglatency">Затримка обробки хостом мін./макс./середня: %1$.1f/%2$.1f/%3$.1f мс</string>
-    <string name="title_screen_combination_mode">Налаштування комбінації екранів</string>
+    <string name="title_screen_combination_mode">Комбінація екранів</string>
     <string name="summary_screen_combination_mode">Керування дисплеями Foundation Sunshine</string>
     <string name="screen_combination_mode_dialog_subtitle">Застосовується до керування дисплеями Foundation Sunshine</string>
     <string name="screen_mode_host_default">Слідувати хосту</string>
@@ -347,7 +336,7 @@
     <string name="pyrowave_diag_copy">Копіювати</string>
     <string name="pyrowave_diag_copy_success">Звіт скопійовано до буфера обміну</string>
     <string name="pyrowave_diag_unavailable">Не вдалося отримати</string>
-    <string name="image_saved_successfully">Зображення успішно збережено в: Picture/vplus</string>
+    <string name="image_saved_successfully">Зображення успішно збережено в: Pictures/vplus</string>
     <string name="image_save_failed_with_error">Не вдалося зберегти зображення: %1$s</string>
     <string name="tip_double_tap_mouse">Порада: натисніть і утримуйте порожню область угорі списку комп\'ютерів, щоб зберегти поточне фонове зображення.</string>
     <string name="pyrowave_negotiation_fallback">Не вдалося узгодити PyroWave. Перехід на %1$s.</string>
@@ -359,4 +348,97 @@
     <string name="mouse_axis_correction_270">Повернути на 270 градусів</string>
     <string name="summary_checkbox_reverse_resolution">Вмикайте лише якщо орієнтація або розміри зображення неправильні; може конфліктувати з поворотом відповідно до орієнтації пристрою.</string>
     <string name="summary_checkbox_rotable_screen">Автоматично синхронізує макет трансляції, коли пристрій перемикається між книжковою та альбомною орієнтацією.</string>
+    <string name="layout_page_device_text_1a70f">Перемикач дотиків</string>
+    <string name="game_menu_perf_metrics">Показники для відображення</string>
+    <string name="game_menu_perf_orientation_fixed">Цей стиль використовує фіксоване компонування. Вибрана орієнтація застосовується після переходу на стандартний стиль.</string>
+    <string name="game_menu_perf_orientation_docked">Вибрана орієнтація застосовується після виходу із закріпленого компонування.</string>
+    <string name="game_menu_perf_orientation_portrait">У книжковій орієнтації компонування завжди вертикальне.</string>
+    <string name="perf_sheet_previous_page">Попередня сторінка</string>
+    <string name="perf_sheet_next_page">Наступна сторінка</string>
+    <string name="perf_sheet_settings">Налаштування</string>
+    <string name="game_menu_perf_position_reset">Скинути положення</string>
+    <string name="game_menu_perf_gestures">Жести</string>
+    <string name="game_menu_perf_gestures_full">Усі</string>
+    <string name="game_menu_perf_gestures_long_only">Лише утримання</string>
+    <string name="game_menu_perf_gestures_custom">Поточні жести налаштовано вручну</string>
+    <string name="game_menu_perf_moon">Фаза місяця</string>
+    <string name="crown_config_segment_layout">Розкладка</string>
+    <string name="crown_config_segment_touch">Дотик</string>
+    <string name="crown_config_segment_feedback">Вібрація</string>
+    <string name="toast_absolute_mouse_mode_enabled">Абсолютний режим миші ввімкнено</string>
+    <string name="toast_relative_mouse_mode_enabled">Відносний режим миші ввімкнено</string>
+    <string name="error_vdd_unsupported">Цей хост не підтримує потокову передачу на віртуальний дисплей.</string>
+    <string name="error_vdd_unavailable">Драйвер віртуального дисплея на хості недоступний. Встановіть або відновіть Foundation Sunshine\'s ZakoVDD на хості і спробуйте ще раз.</string>
+    <!-- Special key panel: matrix view, reorder, import/share -->
+    <string name="special_key_action_grid">Сітка</string>
+    <string name="special_key_action_list">Список</string>
+    <string name="special_key_action_add">Додати</string>
+    <string name="special_key_action_delete">Видалити</string>
+    <string name="special_key_action_reorder">Сортування</string>
+    <string name="special_key_action_done">Готово</string>
+    <string name="special_key_action_import">Імпорт</string>
+    <string name="special_key_action_share">Поділитися</string>
+    <string name="special_key_reorder_hint">Утримуйте та перетягуйте для сортування. Геймпад: A — взяти, хрестовина — рухати, A — покласти, B — скасувати</string>
+    <string name="special_key_reorder_picked_hint">Взято: A — покласти, B — скасувати</string>
+    <string name="special_key_empty_hint">Спеціальних клавіш ще немає. Торкніться «Додати», щоб створити.</string>
+    <string name="dialog_title_edit_custom_key">Редагувати спеціальну клавішу</string>
+    <string name="dialog_hint_short_label">Коротка назва (необов\'язково)</string>
+    <string name="special_key_import_title">Імпорт спеціальних клавіш</string>
+    <string name="special_key_import_scan">Сканувати QR-код</string>
+    <string name="special_key_import_gallery">Вибрати QR-зображення</string>
+    <string name="special_key_import_paste">Вставити текст</string>
+    <string name="special_key_import_paste_hint">Вставте сюди текст імпорту</string>
+    <string name="special_key_import_preview_title">Попередній перегляд</string>
+    <string name="special_key_import_preview_count">Клавіш: %1$d</string>
+    <string name="special_key_import_choose_strategy">Виберіть режим імпорту…</string>
+    <string name="special_key_import_strategy_title">Режим імпорту</string>
+    <string name="special_key_import_merge">Об\'єднати</string>
+    <string name="special_key_import_merge_description">Зберігає наявні клавіші та додає лише нові</string>
+    <string name="special_key_import_update">Оновити збіги</string>
+    <string name="special_key_import_update_description">Оновлює записи з такою самою назвою та кодами</string>
+    <string name="special_key_import_duplicate">Дублювати</string>
+    <string name="special_key_import_duplicate_description">Імпортує як копії; однакові назви дозволені</string>
+    <string name="special_key_import_replace">Замінити все</string>
+    <string name="special_key_import_replace_description">Видаляє наявні клавіші та імпортує цей набір (незворотно)</string>
+    <string name="special_key_import_replace_confirm_title">Замінити всі клавіші?</string>
+    <string name="special_key_import_replace_confirm">Замінює всі наявні спеціальні клавіші</string>
+    <string name="special_key_import_success">Імпортовано клавіш: %1$d</string>
+    <string name="special_key_import_invalid">Недійсний вміст імпорту</string>
+    <string name="special_key_import_invalid_empty">Вміст імпорту порожній</string>
+    <string name="special_key_import_invalid_json">Вміст імпорту пошкоджено</string>
+    <string name="special_key_import_invalid_type">Непідтримуваний тип імпорту</string>
+    <string name="special_key_import_invalid_version">Непідтримувана версія набору</string>
+    <string name="special_key_import_invalid_count">Кількість клавіш у наборі поза межами</string>
+    <string name="special_key_import_invalid_name">Назва порожня або надто довга</string>
+    <string name="special_key_import_invalid_short_label">Коротка назва надто довга</string>
+    <string name="special_key_import_invalid_keys">Для кожної клавіші потрібно 1–8 кодів</string>
+    <string name="special_key_import_invalid_keycode">Недійсний код клавіші</string>
+    <string name="special_key_import_invalid_qr">QR-код недійсний або пошкоджений</string>
+    <string name="special_key_share_title">Поділитися спеціальними клавішами</string>
+    <string name="special_key_share_all">Поділитися всіма</string>
+    <string name="special_key_share_selected">Поділитися вибраними</string>
+    <string name="special_key_share_qr_title">QR-код спеціальних клавіш</string>
+    <string name="special_key_share_qr_too_large">Вміст завеликий для QR-коду; текст імпорту скопійовано</string>
+    <string name="special_key_share_image">Поділитися зображенням</string>
+    <string name="special_key_save_image">Зберегти в галерею</string>
+    <string name="special_key_copy_text">Копіювати текст</string>
+    <string name="special_key_text_copied">Текст скопійовано</string>
+    <string name="special_key_qr_saved">QR-код збережено в галерею</string>
+    <string name="special_key_qr_save_failed">Не вдалося зберегти QR-код</string>
+    <string name="special_key_qr_permission_retry">Надайте дозвіл на сховище та повторіть спробу</string>
+    <string name="special_key_pack_default_name">Спеціальні клавіші</string>
+    <!-- Special key panel: selection mode & edit hint -->
+    <string name="special_key_selected_count">Вибрано: %1$d</string>
+    <string name="special_key_select_all">Вибрати всі</string>
+    <string name="special_key_delete_success">Видалено клавіш: %1$d</string>
+    <string name="special_key_edit_hint">Комбінація залишається, якщо її не змінювати</string>
+    <!-- Special key panel: edit mode -->
+    <string name="special_key_action_edit">Редагувати</string>
+    <string name="special_key_edit_mode_hint">Перетягніть для сортування · Торкніться для правки · − вилучити</string>
+    <string name="special_key_key_removed">Клавішу %1$s вилучено</string>
+    <!-- Special key panel: remove badge a11y -->
+    <string name="special_key_remove_badge">Вилучити</string>
+    <!-- Special key panel: import result stats -->
+    <string name="special_key_import_result">Додано: %1$d, оновлено: %2$d</string>
+    <!-- Special key panel: list edit hint -->
 </resources>

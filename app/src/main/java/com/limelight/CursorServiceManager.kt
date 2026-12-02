@@ -89,6 +89,18 @@ class CursorServiceManager(
 
     private val cursorCache = LruCache<Int, Bitmap>(100)
 
+    /** 系统鼠标指针模式下，触摸操作由 overlay 代为显示主机光标（PointerIcon 只跟随真实指针）。 */
+    @Volatile
+    private var touchCursorVisible = false
+
+    /** 串流输出到外接屏/演示屏时，PointerIcon 无法画到视频画面，退回主机合成光标。 */
+    private var externalDisplayActive = false
+
+    /** 最近一次收到的光标图案，触摸光标 overlay 直接复用 */
+    private var lastCursorBitmap: Bitmap? = null
+    private var lastCursorHotX = 0
+    private var lastCursorHotY = 0
+
     // ========== 旁路指令分发 ==========
 
     /**
@@ -287,7 +299,8 @@ class CursorServiceManager(
                 context.initializeLocalCursorRenderer(cursorOverlay, width, height)
                 val shouldShow = prefConfig.enableLocalCursorRendering &&
                         prefConfig.touchscreenTrackpad &&
-                        !prefConfig.enableNativeMousePointer
+                        !prefConfig.usesSystemMousePointer &&
+                        !externalDisplayActive
                 context.setEnableLocalCursorRendering(shouldShow)
             }
         }
@@ -302,7 +315,10 @@ class CursorServiceManager(
     }
 
     fun refreshLocalCursorState(enabled: Boolean) {
-        val shouldRender = enabled && !prefConfig.enableNativeMousePointer
+        if (!prefConfig.usesSystemMousePointer) {
+            touchCursorVisible = false
+        }
+        val shouldRender = enabled && !prefConfig.usesSystemMousePointer && !externalDisplayActive
 
         for (context in relativeTouchContextMap) {
             if (context != null && context is RelativeTouchContext) {
@@ -310,6 +326,41 @@ class CursorServiceManager(
             }
         }
         updateServiceState(enabled)
+    }
+
+    /**
+     * 外接屏/演示屏切换回调。
+     * PointerIcon 只能画在本机输入屏，外接输出时退回主机合成光标。
+     */
+    fun setExternalDisplayActive(active: Boolean) {
+        if (externalDisplayActive == active) return
+        externalDisplayActive = active
+        refreshCursorMode()
+    }
+
+    /** 系统指针模式下触摸时，由 overlay 代为显示主机光标（PointerIcon 只跟随真实指针）。 */
+    fun showTouchCursorAt(x: Float, y: Float) {
+        if (!prefConfig.usesSystemMousePointer || externalDisplayActive || cursorOverlay == null) return
+
+        touchCursorVisible = true
+        val bmp = lastCursorBitmap
+        if (bmp != null) {
+            cursorOverlay.setCursorBitmap(bmp, lastCursorHotX, lastCursorHotY)
+        } else {
+            cursorOverlay.resetToDefault()
+        }
+        cursorOverlay.updateCursorPosition(x, y)
+        cursorOverlay.show()
+    }
+
+    fun hideTouchCursor() {
+        if (!touchCursorVisible) return
+
+        touchCursorVisible = false
+        cursorOverlay?.hide()
+        if (!(Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && prefConfig.usesSystemMousePointer)) {
+            cursorOverlay?.resetToDefault()
+        }
     }
 
     // ========== 光标与视频流同步 ==========
@@ -518,6 +569,8 @@ class CursorServiceManager(
 
     fun stopService() {
         isCursorNetworking = false
+        touchCursorVisible = false
+        externalDisplayActive = false
 
         cursorNetworkThread?.interrupt()
 
@@ -637,11 +690,22 @@ class CursorServiceManager(
     }
 
     private fun setSystemOrOverlayCursor(bitmap: Bitmap, hotX: Int, hotY: Int) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && prefConfig.enableNativeMousePointer) {
+        lastCursorBitmap = bitmap
+        lastCursorHotX = hotX
+        lastCursorHotY = hotY
+        if (externalDisplayActive) {
+            // 外接屏：PointerIcon 只能画在本机屏，光标交给主机合成
+            restoreDefaultCursorOnUiThread()
+            return
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && prefConfig.usesSystemMousePointer) {
             try {
                 val pointerIcon = PointerIcon.create(bitmap, hotX.toFloat(), hotY.toFloat())
                 streamView.pointerIcon = pointerIcon
             } catch (_: Exception) {}
+            if (touchCursorVisible) {
+                cursorOverlay?.setCursorBitmap(bitmap, hotX, hotY)
+            }
         } else {
             cursorOverlay?.setCursorBitmap(bitmap, hotX, hotY)
         }
@@ -652,7 +716,7 @@ class CursorServiceManager(
     }
 
     private fun restoreDefaultCursorOnUiThread() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && prefConfig.enableNativeMousePointer) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && prefConfig.usesSystemMousePointer) {
             try {
                 streamView.pointerIcon = PointerIcon.getSystemIcon(
                     streamView.context, PointerIcon.TYPE_ARROW
@@ -676,13 +740,30 @@ class CursorServiceManager(
 }
 
 internal object CursorModePolicy {
+    fun shouldShowPlaceholderSystemCursor(
+        cursorStateKnown: Boolean,
+        hostCursorVisible: Boolean,
+        hasCursorShape: Boolean,
+        usesSystemMousePointer: Boolean
+    ): Boolean {
+        return usesSystemMousePointer &&
+                (!cursorStateKnown || (hostCursorVisible && !hasCursorShape))
+    }
+
     fun shouldUseLocalMode(
         nativePointerSupported: Boolean,
         nativePointerEnabled: Boolean,
         touchpadEnabled: Boolean,
         localCursorEnabled: Boolean,
-        hasCursorOverlay: Boolean
+        hasCursorOverlay: Boolean,
+        externalDisplayActive: Boolean = false
     ): Boolean {
+        // Android may keep the system pointer on the tablet's input display. A
+        // PointerIcon on the Presentation cannot move it to the video display.
+        // Keep the host cursor in the video for external output, including when
+        // the saved touchpad preference requests a local overlay on the tablet.
+        if (externalDisplayActive) return false
+
         val nativePointer = nativePointerSupported && nativePointerEnabled
         val touchpadOverlay = touchpadEnabled && localCursorEnabled && hasCursorOverlay
         return nativePointer || touchpadOverlay

@@ -2,9 +2,9 @@
 package com.limelight
 
 import com.limelight.ui.ThemedComponentActivity
-import com.limelight.binding.input.driver.UsbWaveformBackends
 
-import android.hardware.usb.UsbManager
+import com.limelight.binding.input.haptics.WaveformHapticsDevices
+import com.limelight.nvstream.Ds5HapticsState
 
 import com.limelight.binding.PlatformBinding
 import com.limelight.binding.audio.AndroidAudioRenderer
@@ -17,13 +17,17 @@ import com.limelight.binding.audio.MicrophoneManager
 import com.limelight.binding.input.ControllerHandler
 import com.limelight.binding.input.GameInputDevice
 import com.limelight.binding.input.KeyboardTranslator
+import com.limelight.binding.input.GyroAssistantMode
 import com.limelight.binding.input.StartWheelAction
+import com.limelight.binding.input.StartWheelSnapshot
 import com.limelight.binding.input.advance_setting.ControllerManager
+import com.limelight.binding.input.advance_setting.CrownConfigChoice
 import com.limelight.binding.input.advance_setting.CrownConfigPickerDialog
 import com.limelight.binding.input.advance_setting.KeyboardUIController
 import com.limelight.binding.input.capture.InputCaptureManager
 import com.limelight.binding.input.capture.InputCaptureProvider
 import com.limelight.binding.input.touch.AbsoluteTouchContext
+import com.limelight.binding.input.touchpad.ScreenDs5Touchpad
 import com.limelight.binding.input.touchpad.TouchpadPointerSpeed
 import com.limelight.binding.input.touch.NativeTouchContext
 import com.limelight.binding.input.touch.RelativeTouchContext
@@ -40,6 +44,7 @@ import com.limelight.framegen.FramegenPerformanceEnricher
 import com.limelight.framegen.FramegenRuntimeConfig
 import com.limelight.framegen.FramegenRuntimePlanner
 import com.limelight.gamemenu.GameMenu
+import com.limelight.gamemenu.BitrateCardController
 import com.limelight.binding.video.MediaCodecHelper
 import com.limelight.binding.video.PerfOverlayListener
 import com.limelight.binding.video.PerformanceInfo
@@ -57,25 +62,34 @@ import com.limelight.nvstream.http.NvHTTP
 import com.limelight.nvstream.input.ClipboardSyncManager
 import com.limelight.nvstream.input.MouseButtonPacket
 import com.limelight.nvstream.jni.MoonBridge
+import com.limelight.perfhud.PerfHudDensity
+import com.limelight.preferences.DisplayChoiceLists
 import com.limelight.preferences.GlPreferences
+import com.limelight.preferences.LegacySettingsModeStore
 import com.limelight.preferences.PreferenceConfiguration
 import com.limelight.services.StreamNotificationService
 import com.limelight.ui.CursorView
-import com.limelight.ui.Ds5TouchpadFeedbackView
 import com.limelight.ui.GameGestures
 import com.limelight.ui.GameMenuAxisSourceLifecycle
 import com.limelight.ui.StreamView
 import com.limelight.ui.StartHoldWheelOverlay
+import com.limelight.ui.START_WHEEL_DISCONNECT_COUNTDOWN_MS
+import com.limelight.ui.StartWheelFeatureState
+import com.limelight.ui.StartWheelUiState
+import com.limelight.utils.AppActionSheet
 import com.limelight.utils.Dialog
 import com.limelight.utils.ImeCaretAdjuster
 import com.limelight.utils.PanZoomHandler
 import com.limelight.utils.RemoteImeController
 import com.limelight.utils.FullscreenProgressOverlay
+import com.limelight.utils.StreamReconnectBackdrop
+import com.limelight.utils.ResolutionTransitionOverlay
 import com.limelight.utils.HdrCapabilityHelper
 import com.limelight.utils.UiHelper
 import com.limelight.utils.AnalyticsManager
 import com.limelight.utils.AppCacheManager
 import com.limelight.utils.AppSettingsManager
+import com.limelight.unlock.HostUnlockController
 import com.limelight.services.KeyboardAccessibilityEnabler
 import com.limelight.services.KeyboardAccessibilityService
 
@@ -96,6 +110,8 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Bundle
 import android.os.PowerManager
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import androidx.preference.PreferenceManager
 import android.util.Rational
@@ -169,6 +185,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     var controllerManager: ControllerManager? = null
     private val crownSessionController = CrownSessionController(this) { controllerManager }
     private var standaloneKeyboardUI: KeyboardUIController? = null
+    private var pendingImeShow: Runnable? = null
     private val performanceInfoDisplays = ArrayList<PerformanceInfoDisplay>()
 
     var microphoneManager: MicrophoneManager? = null
@@ -178,7 +195,9 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     lateinit var orientationManager: OrientationManager
     private lateinit var tombstonePrefs: SharedPreferences
 
+    private val streamSession = StreamSessionCoordinator()
     var conn: NvConnection? = null
+        private set
     var progressOverlay: FullscreenProgressOverlay? = null
 
     // 智能码率
@@ -189,8 +208,8 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     private var clipboardSyncManager: ClipboardSyncManager? = null
 
     var displayedFailureDialog = false
-    var connecting = false
-    var connected = false
+    val connected: Boolean
+        get() = streamSession.isConnected
     private var usbForwarding: UsbForwardingController? = null
     private var usbForwardingCreationPending = false
     private val usbForwardingReadyActions = mutableListOf<(UsbForwardingController) -> Unit>()
@@ -242,11 +261,25 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         usbForwarding?.let(action)
     }
     private var activeGameMenu: GameMenu? = null
+    private var streamInForeground = false
+    private var bitrateCardControllerCache: Pair<NvConnection, BitrateCardController>? = null
+    private var crownConfigHasFocus = false
+    private var crownProfileNameDialog: android.app.AlertDialog? = null
     private var crownConfigPicker: CrownConfigPickerDialog? = null
     private var controllerShortcutHintView: View? = null
     private var startHoldWheelView: ComposeView? = null
-    private val startHoldWheelVisible = mutableStateOf(false)
-    private val startHoldWheelSelection = mutableStateOf(StartWheelAction.CONTINUE)
+    private val startHoldWheelState = mutableStateOf(StartWheelUiState())
+    // The controller that opened the wheel; its mouse mode is what the wheel reports.
+    private var startHoldWheelDevice: GameInputDevice? = null
+    /** The features the wheel marks, read once when it opens; they only change through its items. */
+    private var startHoldWheelFeatures = StartWheelFeatureState()
+    private val startWheelStreamActions by lazy { StreamActionExecutor(game = this, connProvider = { conn }) }
+    // Gyro mode to bring back when the wheel switches the assistant on again this session.
+    private var startWheelLastGyroMode: GyroAssistantMode? = null
+    // A chosen disconnect waits out a short window in which B still calls it off.
+    private var startWheelDisconnectPending = false
+    private val startWheelDisconnectHandler = Handler(Looper.getMainLooper())
+    private val startWheelDisconnectTimeout = Runnable { endStartWheelDisconnect(disconnect = true) }
     private val pipInteractiveOverlayState = PipInteractiveOverlayState()
     /** Preserve virtual-controller visibility across OEM-specific stop/PiP callback ordering. */
     private var virtualControllerVisibleBeforeStop: Boolean? = null
@@ -254,7 +287,6 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     private var pipOverlayRestoreGeneration = 0L
     private var autoEnterPip = false
     private var surfaceCreated = false
-    var attemptedConnection = false
     var analyticsManager: AnalyticsManager? = null
     var streamStartTime: Long = 0
     var accumulatedStreamTime: Long = 0
@@ -273,7 +305,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     var grabbedInput = true
     var cursorVisible = false
     lateinit var streamView: StreamView
-    var ds5TouchpadFeedbackView: Ds5TouchpadFeedbackView? = null
+    val screenDs5Touchpad = ScreenDs5Touchpad(this)
 
     /** Host support for controller touch, learned from the first touch packet of a stream. */
     enum class ScreenDs5HostSupport { UNKNOWN, SUPPORTED, UNSUPPORTED }
@@ -285,9 +317,11 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     fun setScreenDs5TouchpadHostSupport(supported: Boolean) {
         screenDs5TouchpadHostSupport =
             if (supported) ScreenDs5HostSupport.SUPPORTED else ScreenDs5HostSupport.UNSUPPORTED
+        screenDs5Touchpad.onHostSupportKnown(supported)
     }
 
     private var externalStreamView: StreamView? = null
+    private var externalCaptureProviderReady = false
     lateinit var notificationOverlayManager: NotificationOverlayManager
     private var performanceOverlayManager: PerformanceOverlayManager? = null
     private var jitterMonitorManager: JitterMonitorManager? = null
@@ -295,7 +329,9 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     lateinit var displayControlManager: com.limelight.sideband.DisplayControlManager
     lateinit var audioControlManager: com.limelight.sideband.AudioControlManager
     lateinit var floatBallHandler: FloatBallHandler
-    lateinit var connectionCallbackHandler: ConnectionCallbackHandler
+    private var hostUnlockController: HostUnlockController? = null
+    private lateinit var connectionCallbackHandler: ConnectionCallbackHandler
+    private lateinit var streamConnectionListener: StreamConnectionListenerAdapter
     lateinit var keyboardInputHandler: KeyboardInputHandler
 
     private var decoderRenderer: MediaCodecDecoderRenderer? = null
@@ -316,9 +352,16 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     private var lowLatencyWifiLock: WifiManager.WifiLock? = null
 
     var currentHostAddress: String? = null
-    private var shouldResumeSession = false
     private var isExtremeResumeEnabled = false
-    private var isChangingResolution = false
+    @Volatile private var isChangingResolution = false
+    private var displaySettingsCommitted = false
+    private val resolutionSwitchController = ResolutionSwitchController(this, ::changeResolution) { width, height ->
+        cursorServiceManager.onStreamResolutionChanged(width, height)
+        orientationManager.onServerResolutionChanged(width > height)
+        updateStreamViewSize(width, height)
+    }
+    internal val isApplyingDisplaySettings: Boolean
+        get() = isChangingResolution || resolutionSwitchController.isApplying
     private var audioRenderer: com.limelight.binding.audio.SmartAudioRenderer? = null
 
     enum class BackKeyMenuMode {
@@ -364,6 +407,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         usbAutoShareSession = UsbAutoShareSession(savedInstanceState?.getStringArrayList("usb_auto_suppressed").orEmpty())
 
         isChangingResolution = false
+        displaySettingsCommitted = savedInstanceState?.getBoolean(STATE_DISPLAY_SETTINGS_COMMITTED, false) == true
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             window.setDecorFitsSystemWindows(false)
@@ -388,6 +432,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             PreferenceConfiguration.isExternalDisplayEnabled(this)
         )
         prefConfig = PreferenceConfiguration.readPreferences(this, initialTargetDisplay)
+        val committedDisplaySettings = if (displaySettingsCommitted) DisplayReconnectSettings.capture(prefConfig) else null
         orientationManager = OrientationManager(
             this,
             prefConfig.width,
@@ -413,6 +458,9 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         if (customScreenMode != -1) {
             prefConfig.screenCombinationMode = customScreenMode
         }
+        // Launch overrides are still useful for other per-app settings. Display
+        // choices saved during this session must win when its Activity reconnects.
+        committedDisplaySettings?.applyTo(prefConfig)
         NativeTouchContext.INTIAL_ZONE_PIXELS = prefConfig.longPressflatRegionPixels.toFloat()
         NativeTouchContext.ENABLE_ENHANCED_TOUCH = prefConfig.enableEnhancedTouch
         NativeTouchContext.ENHANCED_TOUCH_ON_RIGHT = if (prefConfig.enhancedTouchOnWhichSide) -1 else 1
@@ -438,15 +486,19 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         }
 
         streamView = findViewById(R.id.surfaceView)
+        streamView.viewTreeObserver.addOnGlobalFocusChangeListener { _, _ ->
+            val focused = controllerManager?.pageConfigController?.hasNavigationFocus() == true
+            if (focused != crownConfigHasFocus) {
+                crownConfigHasFocus = focused
+                updateKeyboardInterception()
+            }
+        }
         streamView.setOnGenericMotionListener(this)
         streamView.setOnKeyListener(this)
         streamView.setInputCallbacks(this)
         installStartHoldWheelOverlay(streamView.parent as FrameLayout)
 
-        if (prefConfig.screenDs5Touchpad) {
-            addDs5TouchpadFeedbackView()
-        }
-
+        screenDs5Touchpad.attachIfEnabled(streamView.parent as FrameLayout)
         val cursorOverlayView = findViewById<CursorView>(R.id.cursorOverlay)
         panZoomHandler = PanZoomHandler(this, this, streamView, cursorOverlayView, prefConfig)
         remoteImeController = RemoteImeController(this, streamView, panZoomHandler,
@@ -469,13 +521,8 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         backgroundTouchView.setOnTouchListener(this)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val sourceFlags = InputDevice.SOURCE_CLASS_BUTTON or
-                    InputDevice.SOURCE_CLASS_JOYSTICK or
-                    InputDevice.SOURCE_CLASS_POINTER or
-                    InputDevice.SOURCE_CLASS_POSITION or
-                    InputDevice.SOURCE_CLASS_TRACKBALL
-            streamView.requestUnbufferedDispatch(sourceFlags)
-            backgroundTouchView.requestUnbufferedDispatch(sourceFlags)
+            requestUnbufferedDispatch(streamView)
+            requestUnbufferedDispatch(backgroundTouchView)
         }
 
         notificationOverlayManager = NotificationOverlayManager(
@@ -489,9 +536,12 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             MicrophoneButtonPositionController.attach(this, it)
         }
 
-        performanceOverlayManager = PerformanceOverlayManager(this, prefConfig) { enabled ->
-            jitterMonitorManager?.setEnabled(enabled)
-        }
+        performanceOverlayManager = PerformanceOverlayManager(
+            this,
+            prefConfig,
+            onJitterMonitorChanged = { enabled -> jitterMonitorManager?.setEnabled(enabled) },
+            onOpenSettings = { showPerformanceOverlayMenu() }
+        )
         performanceOverlayManager?.initialize()
 
         jitterMonitorManager = JitterMonitorManager(this, prefConfig)
@@ -501,6 +551,10 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             streamView.setOnCapturedPointerListener { _, event ->
+                usbForwarding?.consumes(event.device) == true ||
+                    touchInputHandler.handleMotionEvent(getMotionEventTargetView(), event)
+            }
+            findViewById<View>(R.id.backgroundTouchView).setOnCapturedPointerListener { _, event ->
                 usbForwarding?.consumes(event.device) == true ||
                     touchInputHandler.handleMotionEvent(getMotionEventTargetView(), event)
             }
@@ -667,12 +721,11 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
         DisplayPositionManager(this, prefConfig, streamView).setupDisplayPosition()
 
-        setupExternalDisplay()
-
         floatBallHandler = FloatBallHandler(this, prefConfig)
         floatBallHandler.initialize()
 
         connectionCallbackHandler = ConnectionCallbackHandler(this)
+        bindExternalDisplay()
     }
 
     private fun getOrCreateKeyboardUIController(): KeyboardUIController? {
@@ -698,7 +751,18 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     }
 
     fun toggleVirtualKeyboard() {
-        getOrCreateKeyboardUIController()?.toggle()
+        val controller = getOrCreateKeyboardUIController() ?: return
+        controller.toggle()
+        if (controller.isVisible) {
+            hideLocalSoftKeyboard()
+        }
+    }
+
+    private fun hideLocalSoftKeyboard() {
+        pendingImeShow?.let { streamView.removeCallbacks(it) }
+        pendingImeShow = null
+        val inputManager = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
+        inputManager.hideSoftInputFromWindow(streamView.windowToken, 0)
     }
 
     // region ---- Extracted helpers to reduce duplication ----
@@ -725,32 +789,109 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         view.setOnGenericMotionListener(this)
         view.setOnKeyListener(this)
         view.setInputCallbacks(this)
-        findViewById<View>(R.id.backgroundTouchView)?.setOnTouchListener(this)
+        view.rootView.findViewById<View>(R.id.backgroundTouchView)?.setOnTouchListener(this)
         view.holder.addCallback(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            view.setOnCapturedPointerListener { _, event ->
+                usbForwarding?.consumes(event.device) == true ||
+                    touchInputHandler.handleMotionEvent(getMotionEventTargetView(), event)
+            }
+        }
+        requestUnbufferedDispatch(view)
+        view.isFocusableInTouchMode = true
+        view.requestFocus()
+    }
+
+    private fun requestUnbufferedDispatch(view: View) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        val sourceFlags = InputDevice.SOURCE_CLASS_BUTTON or
+                InputDevice.SOURCE_CLASS_JOYSTICK or
+                InputDevice.SOURCE_CLASS_POINTER or
+                InputDevice.SOURCE_CLASS_POSITION or
+                InputDevice.SOURCE_CLASS_TRACKBALL
+        view.requestUnbufferedDispatch(sourceFlags)
+    }
+
+    private fun prepareExternalCaptureHost() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val captureHost = findViewById<View>(R.id.backgroundTouchView)
+        captureHost.isFocusable = true
+        captureHost.isFocusableInTouchMode = true
+        captureHost.defaultFocusHighlightEnabled = false
+        captureHost.requestFocus()
+    }
+
+    private fun releaseExternalCaptureHost() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
+        val captureHost = findViewById<View>(R.id.backgroundTouchView)
+        captureHost.clearFocus()
+        captureHost.isFocusable = false
+        captureHost.isFocusableInTouchMode = false
+        streamView.requestFocus()
     }
 
     /** Create the ExternalDisplayManager callback (shared by onCreate & prepareConnection). */
     private fun createExternalDisplayCallback(): ExternalDisplayManager.ExternalDisplayCallback {
         return object : ExternalDisplayManager.ExternalDisplayCallback {
             override fun onExternalDisplayConnected(display: Display) {
+                if (externalCaptureProviderReady && externalStreamView != null) {
+                    LimeLog.info("External display already active, preserving input capture target")
+                    cursorServiceManager.setExternalDisplayActive(true)
+                    setInputGrabState(grabbedInput)
+                    return
+                }
+
                 LimeLog.info("External display connected, reinitializing input capture provider")
+                prepareExternalCaptureHost()
                 inputCaptureProvider.disableCapture()
-                inputCaptureProvider = InputCaptureManager.getInputCaptureProviderForExternalDisplay(this@Game, this@Game)
+                inputCaptureProvider.destroy()
+                inputCaptureProvider = InputCaptureManager.getInputCaptureProviderForExternalDisplay(
+                    this@Game,
+                    this@Game,
+                    findViewById(R.id.backgroundTouchView),
+                    externalStreamView
+                )
+                externalCaptureProviderReady = true
+                cursorServiceManager.setExternalDisplayActive(true)
             }
 
             override fun onExternalDisplayDisconnected() {
                 externalStreamView = null
+                externalCaptureProviderReady = false
                 LimeLog.info("External display disconnected, cleared externalStreamView")
                 retargetTouchContexts(this@Game.streamView)
                 inputCaptureProvider.disableCapture()
+                inputCaptureProvider.destroy()
                 inputCaptureProvider = InputCaptureManager.getInputCaptureProvider(this@Game, this@Game)
+                releaseExternalCaptureHost()
+                setInputGrabState(grabbedInput)
+                cursorServiceManager.setExternalDisplayActive(false)
             }
 
             override fun onStreamViewReady(streamView: StreamView) {
                 externalStreamView = streamView
                 retargetTouchContexts(streamView)
                 setupStreamViewListeners(streamView)
+                inputCaptureProvider.disableCapture()
+                inputCaptureProvider.destroy()
+                inputCaptureProvider = InputCaptureManager.getInputCaptureProviderForExternalDisplay(
+                    this@Game,
+                    this@Game,
+                    findViewById(R.id.backgroundTouchView),
+                    streamView
+                )
+                externalCaptureProviderReady = true
+                setInputGrabState(grabbedInput)
+                if (streamView.hasWindowFocus()) {
+                    inputCaptureProvider.onWindowFocusChanged(true)
+                }
                 LimeLog.info("External display StreamView ready: ${streamView.width}x${streamView.height}")
+            }
+
+            override fun onExternalDisplayWindowFocusChanged(hasFocus: Boolean) {
+                if (externalStreamView != null) {
+                    inputCaptureProvider.onWindowFocusChanged(hasFocus)
+                }
             }
         }
     }
@@ -774,6 +915,8 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         computer.name = pcName
         computer.uuid = intent.getStringExtra(EXTRA_PC_UUID)
         progressOverlay?.computer = computer
+        val reconnectBackdrop = StreamReconnectBackdrop.consume()
+        reconnectBackdrop?.let { progressOverlay?.setAppPoster(it) }
         progressOverlay?.show(
             resources.getString(R.string.conn_establishing_title),
             resources.getString(R.string.conn_establishing_msg)
@@ -825,6 +968,8 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     /**
      * Parse intent extras, build stream config, create NvConnection + ControllerHandler.
      * Shared by [onCreate] (first launch) and [prepareConnection] (resume reconnect).
+     * Output preparation may fall back before Native/HDR/refresh-rate decisions are made.
+     * Call [bindExternalDisplay] only after the connection and touch contexts are ready.
      */
     private fun createConnectionAndHandler() {
         usbForwarding?.close()
@@ -847,8 +992,21 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         }
         val displayName = intent.getStringExtra(EXTRA_DISPLAY_NAME)
         val forceResumeCurrentSession = intent.getBooleanExtra(EXTRA_FORCE_RESUME_CURRENT_SESSION, false)
+        val forceLaunchCurrentSession = intent.getBooleanExtra(EXTRA_FORCE_LAUNCH_CURRENT_APP, false)
+        val hostRestartFailed = intent.getBooleanExtra(EXTRA_HOST_RESTART_FAILED, false)
         val serverCert = parseServerCert()
 
+        // These flags describe only the first connection after a host restart.
+        if (forceLaunchCurrentSession) intent.removeExtra(EXTRA_FORCE_LAUNCH_CURRENT_APP)
+        if (hostRestartFailed) intent.removeExtra(EXTRA_HOST_RESTART_FAILED)
+
+        prepareExternalDisplay()
+        if (prefConfig.isNativeResolution) {
+            DisplayChoiceLists.nativeSize(this, currentTargetDisplay)?.let { (width, height) ->
+                prefConfig.width = if (prefConfig.reverseResolution) height else width
+                prefConfig.height = if (prefConfig.reverseResolution) width else height
+            }
+        }
         val streamConfigResult = buildStreamConfiguration(
             host, port, httpsPort, uniqueId, pairName, pcUseVdd, serverCert, displayName
         )
@@ -860,34 +1018,67 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         conn = NvConnection(
             connectionContext,
             ComputerDetails.AddressTuple(host, port),
-            httpsPort, uniqueId, pairName, config,
-            PlatformBinding.getCryptoProvider(this), serverCert, currentTargetDisplay, displayName, forceResumeCurrentSession
+            httpsPort, uniqueId, pairName, config, PlatformBinding.getCryptoProvider(this), serverCert,
+            currentTargetDisplay, displayName,
+            forceResumeCurrentSession = forceResumeCurrentSession,
+            forceLaunchCurrentSession = forceLaunchCurrentSession,
+            hostRestartFailed = hostRestartFailed
         )
-        orientationManager.connection = conn
+        val connection = conn!!
+        if (::streamConnectionListener.isInitialized) {
+            MoonBridge.detachConnectionListener(streamConnectionListener)
+        }
+        // Bind lifecycle callbacks to their originating connection before they reach
+        // the UI queue. A previous startup or network probe can outlive a reconnect.
+        streamConnectionListener = StreamConnectionListenerAdapter(
+            connection = connection,
+            delegate = this,
+            postToUi = { action -> runOnUiThread(action) },
+            isCurrent = ::isCurrentStream,
+        )
+        orientationManager.connection = connection
         controllerHandler = ControllerHandler(
             this,
             conn!!,
             this,
             prefConfig,
             onTogglePerformanceOverlay = ::togglePerformanceOverlay,
-            onExitStream = ::exitStreamFromDriverShortcut
+            onExitStream = ::exitStreamFromDriverShortcut,
+            onStartWheelAction = ::runStartWheelAction
         )
         virtualController?.rebindControllerHandler(controllerHandler)
+        if (crownProfileNameDialog?.isShowing == true) controllerHandler.onExternalGameMenuOpened()
         // Re-arm the persisted gyro assistant; a physical gamepad that shows up later
         // re-runs this path once it claims controller 0.
         controllerHandler.onSensorsReenabled()
     }
 
-    /** Create or re-create ExternalDisplayManager with the standard callback. */
-    private fun setupExternalDisplay() {
-        val manager = ExternalDisplayManager(
-            this,
-            prefConfig,
-            targetDisplayResolver
-        )
+    /**
+     * Create the output window and settle any fallback before building the connection.
+     * Leave callbacks detached: Presentation.onCreate() can run synchronously in initialize().
+     */
+    private fun prepareExternalDisplay() {
+        externalDisplayManager?.cleanup()
+        externalStreamView = null
+        externalCaptureProviderReady = false
+        val manager = ExternalDisplayManager(this, prefConfig, targetDisplayResolver)
         externalDisplayManager = manager
-        manager.callback = createExternalDisplayCallback()
-        manager.initialize(initialDisplayMode = selectedDisplayMode)
+        // Input and Surface callbacks need the new connection and touch contexts first.
+        manager.initialize()
+        externalStreamView = manager.getStreamView()
+    }
+
+    /** Bind the settled output after connection, touch contexts and callback handlers exist. */
+    private fun bindExternalDisplay() {
+        val manager = externalDisplayManager ?: return
+        val callback = createExternalDisplayCallback()
+        manager.callback = callback
+        if (manager.isUsingExternalDisplay()) {
+            callback.onExternalDisplayConnected(manager.getTargetDisplay())
+            externalStreamView?.let(callback::onStreamViewReady)
+        } else {
+            callback.onExternalDisplayDisconnected()
+        }
     }
 
     /** Bind or re-bind the USB driver service with the current controllerHandler. */
@@ -1066,7 +1257,17 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             decoderRenderer = newRenderer
             // 首帧解码到达时立刻隐藏 loading overlay，无缝切到真实画面
             decoderRenderer?.firstFrameCallback = {
+                val outputSize = newRenderer.decodedOutputSize()
                 runOnUiThread {
+                    if (decoderRenderer !== newRenderer || destroying || isFinishing) return@runOnUiThread
+                    if (!isApplyingDisplaySettings && prefConfig.resolutionScale == 100 && outputSize != null) {
+                        // A fallback reconnect may encode 720p from an unchanged 4K desktop.
+                        // Keep stream choices tied to decoded output, not that desktop notice.
+                        prefConfig.width = outputSize.first
+                        prefConfig.height = outputSize.second
+                        conn?.applyResolutionLocally(outputSize.first, outputSize.second)
+                        updateStreamViewSize(outputSize.first, outputSize.second)
+                    }
                     // OnFrameRenderedListener 触发时 SurfaceFlinger 还要等几个 vsync 才把帧真正合成上屏，
                     // 此时立即 GONE overlay 仍会暴露空缝；延迟 ~3 帧让 SurfaceView 上的视频稳定再隐藏。
                     streamView.postDelayed({
@@ -1238,10 +1439,16 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         negotiatedHdrEnabled = willStreamHdr && prefConfig.hdrMode != MoonBridge.HDR_MODE_SDR
         framegenInputHdrEnabled = negotiatedHdrEnabled
 
-        val waveformController = UsbWaveformBackends.hasEligibleController(
-            getSystemService(USB_SERVICE) as? UsbManager,
-            prefConfig.allowExperimentalHaptics)
+        val waveformController = WaveformHapticsDevices.hasEligibleController(
+            this, prefConfig.allowExperimentalHaptics, prefConfig.dualSenseDirectBluetooth)
+        val requestAuthoredPcm = prefConfig.hostGamepadSelection.requestsAuthoredPcm(waveformController,
+            prefConfig.gameRumbleMode != com.limelight.binding.input.haptics.GameRumbleMode.DEVICE)
+        LimeLog.info("Authored haptics session: candidate=$waveformController " +
+            "host=${prefConfig.hostGamepadSelection} experimental=${prefConfig.allowExperimentalHaptics} " +
+            "systemBluetooth=${prefConfig.dualSenseDirectBluetooth} requested=$requestAuthoredPcm")
         val hostGamepad = prefConfig.hostGamepadSelection.resolve(prefConfig.screenDs5Touchpad, waveformController)
+        val hapticsSession = prefConfig.ds5SimulationMode.sessionOptions(requestAuthoredPcm,
+            prefConfig.controlOnly, prefConfig.hostGamepadSelection)
         val config = StreamConfiguration.Builder()
             .setResolution(prefConfig.width, prefConfig.height)
             .setLaunchRefreshRate(prefConfig.fps)
@@ -1263,9 +1470,8 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             // — bypasses both PcmPassthroughRenderer and Ac3PassthroughRenderer.
             .setAudioCodec(if (prefConfig.enableAudioPassthrough) prefConfig.audioCodec else MoonBridge.AUDIO_CODEC_OPUS)
             .setAudioBitrate(prefConfig.audioCodecBitrate)
-            .setAuthoredPcmHaptics(prefConfig.hostGamepadSelection.requestsAuthoredPcm(
-                waveformController,
-                prefConfig.gameRumbleMode != com.limelight.binding.input.haptics.GameRumbleMode.DEVICE))
+            .setAuthoredPcmHaptics(hapticsSession.nativePcm)
+            .setAuthoredIrHaptics(hapticsSession.authoredIr)
             .setHostGamepad(hostGamepad)
             .setColorSpace(decoderRenderer?.getPreferredColorSpace() ?: 0)
             .setColorRange(
@@ -1366,7 +1572,34 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             )
         }
         reportedCrash = true
-        connectionCallbackHandler.connectionTerminated(MoonBridge.ML_ERROR_FRAME_CONVERSION)
+        connectionTerminated(MoonBridge.ML_ERROR_FRAME_CONVERSION)
+    }
+
+    internal fun refreshInputPreferencesForReconnect() {
+        val latest = PreferenceConfiguration.readPreferences(this, currentTargetDisplay)
+        refreshDesktopMouseMode(
+            latest.absoluteMouseMode,
+            connectionRetained = false,
+            externalMouseSelected = latest.enableNativeMousePointer
+        )
+        prefConfig.refreshControllerMotionPreferencesFrom(latest)
+    }
+
+    private fun refreshDesktopMouseMode(
+        enabled: Boolean,
+        connectionRetained: Boolean,
+        externalMouseSelected: Boolean = prefConfig.enableNativeMousePointer
+    ) {
+        val previousMode = prefConfig.externalMouseMode
+        prefConfig.enableNativeMousePointer = externalMouseSelected
+        prefConfig.absoluteMouseMode = enabled
+        if (prefConfig.externalMouseMode == previousMode) return
+
+        cursorVisible = prefConfig.usesSystemMousePointer
+        if (connectionRetained) {
+            setInputGrabState(grabbedInput)
+            cursorServiceManager.refreshCursorMode()
+        }
     }
 
     private fun prepareConnection() {
@@ -1388,12 +1621,8 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             decoderRenderer = null
         }
 
-        // The Game activity may survive while the stream is stopped. Refresh the
-        // controller motion settings before rebuilding the handler so a resumed
-        // session doesn't keep the values captured by onCreate().
-        prefConfig.refreshControllerMotionPreferencesFrom(
-            PreferenceConfiguration.readPreferences(this, currentTargetDisplay)
-        )
+        // A background resume may reuse this Activity after input settings changed.
+        refreshInputPreferencesForReconnect()
 
         createConnectionAndHandler()
         performanceOverlayManager?.recordStreamStart()
@@ -1434,11 +1663,20 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             }
         })
 
-        setupExternalDisplay()
+        bindExternalDisplay()
     }
 
     override fun onResume() {
         super.onResume()
+        // Extreme Resume can keep the connection alive and skip prepareConnection().
+        if (connected) {
+            val latest = PreferenceConfiguration.readPreferences(this, currentTargetDisplay)
+            refreshDesktopMouseMode(
+                latest.absoluteMouseMode,
+                connectionRetained = true,
+                externalMouseSelected = latest.enableNativeMousePointer
+            )
+        }
         usbForeground = true
         withUsbForwarding { it.startForeground() }
         if (::floatBallHandler.isInitialized &&
@@ -1457,6 +1695,9 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             updateAudioHapticsRuntimeEnabled(true)
             if (connected) audioVibrationService?.resumeAfterForeground()
         }
+        streamInForeground = true
+        hostUnlockController?.onStreamForegroundChanged(true)
+        Dialog.setVisibilityListener { updateKeyboardInterception() }
         KeyboardAccessibilityService.connectionListener = keyboardAccessibilityConnectionListener
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || !isInPictureInPictureMode) {
             bindKeyboardAccessibility(KeyboardAccessibilityService.instance)
@@ -1465,6 +1706,10 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
         if (microphoneManager != null && micButton != null) {
             microphoneManager?.updateMicrophoneButtonState()
+        }
+
+        if (streamSession.consumePendingKeepAlivePreparation()) {
+            prepareKeepAliveNotification()
         }
     }
 
@@ -1476,7 +1721,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         }
 
     private fun bindKeyboardAccessibility(service: KeyboardAccessibilityService?) {
-        KeyboardAccessibilityService.setIntercepting(true)
+        updateKeyboardInterception()
         if (service != null) {
             service.keyEventCallback = this
         } else {
@@ -1486,12 +1731,19 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
     override fun onKeyEvent(event: KeyEvent) {
         isEventFromAccessibilityService = true
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            onKeyDown(event.keyCode, event)
-        } else if (event.action == KeyEvent.ACTION_UP) {
-            onKeyUp(event.keyCode, event)
+        try {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                onKeyDown(event.keyCode, event)
+            } else if (event.action == KeyEvent.ACTION_UP) {
+                onKeyUp(event.keyCode, event)
+            }
+        } finally {
+            isEventFromAccessibilityService = false
         }
-        isEventFromAccessibilityService = false
+    }
+
+    override fun onKeyboardCaptureLost() {
+        if (::keyboardInputHandler.isInitialized) keyboardInputHandler.releaseAccessibilityKeys()
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
@@ -1500,7 +1752,11 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
         if (requestCode == KEEP_ALIVE_NOTIFICATION_ID) {
             if (grantResults.isNotEmpty() && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                StreamNotificationService.start(this, pcName, appName)
+                if (streamInForeground) {
+                    prepareKeepAliveNotification()
+                } else {
+                    streamSession.deferKeepAlivePreparation()
+                }
             } else {
                 Toast.makeText(this, getString(R.string.toast_no_notification_permission), Toast.LENGTH_LONG).show()
             }
@@ -1586,7 +1842,6 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         jitterMonitorManager?.applyVisibility()
         notificationOverlayManager.setHiding(false)
         notificationOverlayManager.applyVisibility()
-        microphoneManager?.setEnableMic(prefConfig.enableMic)
         micButton?.visibility = if (
             snapshot.microphoneButtonVisible && prefConfig.enableMic
         ) View.VISIBLE else View.GONE
@@ -1645,7 +1900,6 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         performanceOverlayManager?.hideOverlayImmediate()
         jitterMonitorManager?.hideImmediate()
         notificationOverlayManager.setHiding(true)
-        microphoneManager?.setEnableMic(false)
         controllerHandler.disableSensors()
     }
 
@@ -1692,6 +1946,12 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     }
 
     fun setMetaKeyCaptureState(enabled: Boolean) {
+        externalDisplayManager?.setKeyboardCaptureEnabled(enabled)
+        if (com.limelight.binding.input.capture.NativeKeyboardCapture.apply(window, enabled)) {
+            return
+        }
+
+        // Older Samsung devices expose a proprietary API for Meta key capture.
         try {
             val semWindowManager = Class.forName("com.samsung.android.view.SemWindowManager")
             val getInstanceMethod = semWindowManager.getMethod("getInstance")
@@ -1708,19 +1968,15 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         } catch (_: NoSuchMethodException) {
         } catch (_: InvocationTargetException) {
         } catch (_: IllegalAccessException) {
+        } catch (_: SecurityException) {
+        } catch (_: IllegalArgumentException) {
+        } catch (_: ExceptionInInitializerError) {
+        } catch (_: NoClassDefFoundError) {
         }
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-
-        if (isResumeStreamEnabled) {
-            if (!autoEnterPip && Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
-                shouldResumeSession = true
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                shouldResumeSession = true
-            }
-        }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             if (autoEnterPip) {
@@ -1743,7 +1999,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        keyboardInputHandler.clearModifierState()
+        resetVirtualKeyboardInput()
         inputCaptureProvider.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
             // Android only delivers OnPrimaryClipChangedListener events while
@@ -1751,6 +2007,14 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             // Game was paused are silently dropped. Re-poll on focus regain.
             clipboardSyncManager?.onFocusGained()
         }
+    }
+
+    private fun resetVirtualKeyboardInput() {
+        if (!::keyboardInputHandler.isInitialized) return
+        // Cancel pending local shortcuts before releasing any virtual modifiers.
+        keyboardInputHandler.clearModifierState()
+        standaloneKeyboardUI?.resetInputState()
+        controllerManager?.resetKeyboardInputState()
     }
 
     private fun selectDisplayModeForRendering(
@@ -1780,6 +2044,9 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
         if (!targetDisplayResolver.isExternalDisplaySelected()) {
             DisplayModeWindowApplier.apply(window, selection)
+            if (::floatBallHandler.isInitialized) {
+                floatBallHandler.manager?.syncHostDisplayMode()
+            }
         } else {
             externalDisplayManager?.updateDisplayMode(selection)
         }
@@ -1828,7 +2095,17 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
     override fun onDestroy() {
         destroying = true
-        MoonBridge.detachConnectionListener(this)
+        crownProfileNameDialog?.dismiss()
+        endStartWheelDisconnect(disconnect = false)
+        resolutionSwitchController.cancel()
+        if (conn != null) stopConnection(StreamStopReason.ACTIVITY_DESTROYED)
+        // 会话真正结束(finish)时丢弃未消费的暂存画面;recreate() 重建不在此列
+        if (isFinishing) {
+            StreamReconnectBackdrop.clear()
+        }
+        if (::streamConnectionListener.isInitialized) {
+            MoonBridge.detachConnectionListener(streamConnectionListener)
+        }
         if (::streamView.isInitialized) {
             streamView.setInputCallbacks(null)
         }
@@ -1839,6 +2116,8 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             cancelKeepAliveNotification()
         }
         micButtonPositionController?.dispose()
+        hostUnlockController?.release()
+        hostUnlockController = null
         virtualController?.cleanup()
         if (::remoteImeController.isInitialized) {
             remoteImeController.dispose()
@@ -1867,10 +2146,6 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
         super.onDestroy()
 
-        if (conn != null && connected) {
-            connectionCallbackHandler.stopConnection()
-        }
-
         usbDriverServiceManager?.stopAndUnbind()
 
         if (::controllerHandler.isInitialized) {
@@ -1898,6 +2173,12 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     }
 
     override fun onPause() {
+        performanceOverlayManager?.cancelOverlayInteraction()
+        if (::prefConfig.isInitialized && prefConfig.screenDs5Touchpad &&
+            ::touchInputHandler.isInitialized && ::controllerHandler.isInitialized
+        ) {
+            screenDs5Touchpad.cancelGesture()
+        }
         crownConfigPicker?.dismiss()
         controllerManager?.elementController?.cancelDirectConfigSwitch()
         updateAudioHapticsRuntimeEnabled(false)
@@ -1905,7 +2186,10 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         if (::floatBallHandler.isInitialized) {
             floatBallHandler.suppress()
         }
-        KeyboardAccessibilityService.setIntercepting(false)
+        streamInForeground = false
+        hostUnlockController?.onStreamForegroundChanged(false)
+        Dialog.setVisibilityListener(null)
+        updateKeyboardInterception()
         KeyboardAccessibilityService.instance?.keyEventCallback = null
         KeyboardAccessibilityService.connectionListener = null
         KeyboardAccessibilityEnabler.resetForegroundAttempt()
@@ -1919,6 +2203,18 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             }
         }
         super.onPause()
+    }
+
+    private fun updateKeyboardInterception() {
+        val overlayVisible = activeGameMenu?.isShowing() == true || Dialog.hasVisibleDialog() ||
+            crownConfigHasFocus || crownProfileNameDialog?.isShowing == true ||
+            hostUnlockController?.isOverlayVisible == true
+        val intercepting = streamInForeground && !overlayVisible
+        if (!intercepting && ::keyboardInputHandler.isInitialized) {
+            resetVirtualKeyboardInput()
+            keyboardInputHandler.releaseForwardedKeys()
+        }
+        KeyboardAccessibilityService.setIntercepting(intercepting)
     }
 
     private fun updateAudioHapticsRuntimeEnabled(foreground: Boolean) {
@@ -1993,22 +2289,115 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         return true
     }
 
-    fun changeResolution() {
-        isChangingResolution = true
-        this.recreate()
+    /** The draft is already saved, so either path can recover the exact requested settings. */
+    internal fun applyDisplaySettings(previous: DisplayReconnectSettings) {
+        if (isApplyingDisplaySettings || destroying || isFinishing) return
+        val connection = conn
+        val renderer = decoderRenderer
+        val requested = DisplayReconnectSettings.capture(prefConfig)
+        val canSwitch = requested.canSwitchResolutionFrom(previous, prefConfig.enableAdaptiveBitrate) && connected &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.M &&
+            prefConfig.resolutionScale == 100 && framegenCapture == null && !shouldUseFramegen() &&
+            externalDisplayManager?.isUsingExternalDisplay() != true
+        if (!canSwitch || connection == null || renderer == null) {
+            Toast.makeText(this, R.string.display_settings_reconnecting, Toast.LENGTH_SHORT).show()
+            changeResolution(restartHostApp = previous.screenCombinationMode != requested.screenCombinationMode)
+            return
+        }
+        displaySettingsCommitted = true
+        activeGameMenu?.dismiss()
+        activeGameMenu = null
+        resolutionSwitchController.start(connection, renderer, requested, previous.bitrate, activeStreamView) {
+            !destroying && conn === connection && decoderRenderer === renderer
+        }
+    }
+
+    fun changeResolution(restartHostApp: Boolean = false) {
+        runOnUiThread {
+            if (isChangingResolution) return@runOnUiThread
+            isChangingResolution = true
+            displaySettingsCommitted = true
+            activeGameMenu?.dismiss()
+            activeGameMenu = null
+            val finishTransition = if (restartHostApp) ::restartHostAppForScreenMode else ::recreateAfterResolutionChange
+            val backdrop = resolutionSwitchController.takeBackdrop()
+            if (backdrop != null) {
+                StreamReconnectBackdrop.stage(backdrop)
+                finishTransition()
+            } else if (activeStreamView == null) {
+                finishTransition()
+            } else {
+                stageReconnectBackdrop(finishTransition)
+            }
+        }
+    }
+
+    /** Saves the current stream frame before the surface is destroyed. Failure still rebuilds. */
+    private fun stageReconnectBackdrop(onComplete: () -> Unit) {
+        ResolutionTransitionOverlay.captureFrame(this, activeStreamView) { frame ->
+            frame?.let { StreamReconnectBackdrop.stage(it) }
+            onComplete()
+        }
+    }
+
+    private fun recreateAfterResolutionChange() {
+        runOnUiThread {
+            if (!isFinishing &&
+                (Build.VERSION.SDK_INT < Build.VERSION_CODES.JELLY_BEAN_MR1 || !isDestroyed)
+            ) {
+                recreate()
+            } else {
+                // 重建被跳过时丢弃暂存画面,避免残留到下一次无关会话的开屏海报
+                StreamReconnectBackdrop.clear()
+            }
+        }
+    }
+
+    /** Ends the host app first so a screen-mode change reconnects with /launch. */
+    private fun restartHostAppForScreenMode() {
+        val connection = conn
+        if (connection == null) {
+            recreateAfterResolutionChange()
+            return
+        }
+
+        stopConnection(StreamStopReason.USER_REQUEST)
+        Thread {
+            val hostIdle = connection.stopAndQuitHost(HOST_APP_EXIT_TIMEOUT_MS)
+            runOnUiThread {
+                if (!isFinishing && !destroying && isChangingResolution) {
+                    intent.putExtra(EXTRA_FORCE_LAUNCH_CURRENT_APP, true)
+                    intent.putExtra(EXTRA_HOST_RESTART_FAILED, !hostIdle)
+                    recreateAfterResolutionChange()
+                } else {
+                    StreamReconnectBackdrop.clear()
+                }
+            }
+        }.start()
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
         outState.putStringArrayList("usb_auto_suppressed", ArrayList(usbAutoShareSession.suppressedGroups))
+        outState.putBoolean(STATE_DISPLAY_SETTINGS_COMMITTED, displaySettingsCommitted)
         super.onSaveInstanceState(outState)
     }
 
     override fun onStop() {
         super.onStop()
+        // Leaving the foreground cancels a disconnect that has not run yet, so it can never end the
+        // session from the background.
+        endStartWheelDisconnect(disconnect = false)
+        resolutionSwitchController.onStop(isChangingResolution)
         usbForeground = false
         usbForwarding?.stopForeground()
 
-        if ((isExtremeResumeEnabled || isChangingResolution) && !isFinishing) {
+        if (!isFinishing &&
+            (isChangingResolution || streamSession.shouldKeepConnectionInBackground(
+                extremeResumeEnabled = isExtremeResumeEnabled,
+                isFinishing = isFinishing,
+                resumeEnabled = isResumeStreamEnabled,
+            ))
+        ) {
             LimeLog.info("Extreme Resume: onStop intercepted.")
             if (!isChangingResolution && isResumeStreamEnabled) {
                 showKeepAliveNotification()
@@ -2020,13 +2409,6 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             accumulatedStreamTime += System.currentTimeMillis() - lastActiveTime
             isStreamingActive = false
             LimeLog.info("串流时长计时暂停，已累计: ${accumulatedStreamTime / 1000} 秒")
-        }
-
-        if (!shouldResumeSession && !isFinishing) {
-            if (isResumeStreamEnabled) {
-                shouldResumeSession = true
-                LimeLog.info("检测到应用进入后台（非主动退出），已标记为待恢复会话")
-            }
         }
 
         if (progressOverlay != null) {
@@ -2047,9 +2429,20 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
         val decoderMessage = getDecoderFormatLabel()
 
+        val keepAliveForBackgroundResume = streamSession.shouldKeepAliveForBackgroundStop(
+            isFinishing = isFinishing,
+            resumeEnabled = isResumeStreamEnabled,
+        )
+
         if (conn != null) {
             displayedFailureDialog = true
-            connectionCallbackHandler.stopConnection()
+            stopConnection(
+                if (keepAliveForBackgroundResume) {
+                    StreamStopReason.BACKGROUND_RESUME
+                } else {
+                    StreamStopReason.USER_REQUEST
+                }
+            )
             showLatencyToast(decoderMessage)
 
             if (!reportedCrash && tombstonePrefs.getInt("CrashCount", 0) != 0) {
@@ -2062,12 +2455,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
         reportStreamAnalytics(decoderMessage)
 
-        if (StreamKeepAlivePolicy.shouldStartForResume(
-                isFinishing = isFinishing,
-                shouldResumeSession = shouldResumeSession,
-                isResumeStreamEnabled = isResumeStreamEnabled,
-            )
-        ) {
+        if (keepAliveForBackgroundResume) {
             showKeepAliveNotification()
             LimeLog.info("应用进入后台，保持 Activity 存活以备快速恢复。连接已断开。")
         } else {
@@ -2161,7 +2549,14 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     }
 
     fun setInputGrabState(grab: Boolean) {
-        if (grab) {
+        if (!grab && ::touchInputHandler.isInitialized) {
+            touchInputHandler.releaseMouseNavigationButtons()
+        }
+        if (!grab && grabbedInput && ::keyboardInputHandler.isInitialized) {
+            resetVirtualKeyboardInput()
+            keyboardInputHandler.releaseForwardedKeys()
+        }
+        if (grab && !prefConfig.usesSystemMousePointer) {
             inputCaptureProvider.enableCapture()
             if (cursorVisible) {
                 inputCaptureProvider.showCursor()
@@ -2172,12 +2567,13 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             }
             inputCaptureProvider.disableCapture()
         }
-        setMetaKeyCaptureState(grab)
+        setMetaKeyCaptureState(grab && connected)
         grabbedInput = grab
     }
 
     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
         if (usbForwarding?.consumes(event.device) == true) return true
+        if (::prefConfig.isInitialized) screenDs5Touchpad.onScreenTouchEvent(event)
         if (event.actionMasked == MotionEvent.ACTION_DOWN) {
             controllerManager?.elementController?.cancelDirectConfigSwitch()
         }
@@ -2191,13 +2587,20 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         }
     }
 
+    private fun isCrownNavigationKey(keyCode: Int): Boolean = when (keyCode) {
+        in KeyEvent.KEYCODE_DPAD_UP..KeyEvent.KEYCODE_DPAD_RIGHT, KeyEvent.KEYCODE_TAB -> crownConfigHasFocus
+        else -> false
+    }
+
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
         if (usbForwarding?.consumes(event.device) == true) return true
+        if (isCrownNavigationKey(keyCode)) return super.onKeyDown(keyCode, event)
         return keyboardInputHandler.handleKeyDown(event) || super.onKeyDown(keyCode, event)
     }
 
     override fun onKeyUp(keyCode: Int, event: KeyEvent): Boolean {
         if (usbForwarding?.consumes(event.device) == true) return true
+        if (isCrownNavigationKey(keyCode)) return super.onKeyUp(keyCode, event)
         return keyboardInputHandler.handleKeyUp(event) || super.onKeyUp(keyCode, event)
     }
 
@@ -2236,6 +2639,21 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     val relativeTouchContextMap: Array<TouchContext?>
         get() = touchInputHandler.relativeTouchContextMap
 
+    internal val touchpadInputSettings by lazy {
+        com.limelight.binding.input.touch.TouchpadInputSettings(this)
+    }
+
+    fun updateTouchpadSensitivity(percent: Int) {
+        touchpadInputSettings.setSensitivity(percent)
+    }
+
+    fun updateCrownWheelSpeed(speed: Int) {
+        touchpadInputSettings.setWheelSpeed(speed)
+    }
+
+    fun shouldApplyCrownInputProfile(profileId: Long): Boolean =
+        touchpadInputSettings.enterCrownProfile(profileId)
+
     fun setTouchMode(enableRelativeTouch: Boolean) {
         touchInputHandler.setTouchMode(enableRelativeTouch)
     }
@@ -2246,22 +2664,28 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
     override fun toggleKeyboard() {
         LimeLog.info("Toggling keyboard overlay")
-        val inputManager = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
         val imeVisible = ViewCompat.getRootWindowInsets(streamView)
             ?.isVisible(WindowInsetsCompat.Type.ime()) == true
         if (imeVisible) {
-            inputManager.hideSoftInputFromWindow(streamView.windowToken, 0)
+            hideLocalSoftKeyboard()
             return
         }
 
+        // The virtual on-screen keyboard and the local soft keyboard are mutually exclusive.
+        standaloneKeyboardUI?.takeIf { it.isVisible }?.hide()
         streamView.setTextInputEnabled(true)
         streamView.isFocusableInTouchMode = true
         streamView.requestFocus()
-        streamView.post {
+        pendingImeShow?.let { streamView.removeCallbacks(it) }
+        val showIme = Runnable {
+            pendingImeShow = null
             if (!isFinishing && !isDestroyed) {
+                val inputManager = getSystemService(INPUT_METHOD_SERVICE) as InputMethodManager
                 inputManager.showSoftInput(streamView, InputMethodManager.SHOW_IMPLICIT)
             }
         }
+        pendingImeShow = showIme
+        streamView.post(showIme)
     }
 
     override fun onRemoteTextContext(context: RemoteTextContext) {
@@ -2274,22 +2698,43 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         LimeLog.info("Setting native mouse pointer: $enable")
         prefConfig.enableNativeMousePointer = enable
 
-        if (enable) {
-            if (::touchInputHandler.isInitialized) {
-                touchInputHandler.cancelNonRootTouchpad()
-            }
-            inputCaptureProvider.disableCapture()
-            cursorVisible = true
-            inputCaptureProvider.showCursor()
-            setMetaKeyCaptureState(true)
+        cursorVisible = prefConfig.usesSystemMousePointer
+        setInputGrabState(if (enable) grabbedInput else true)
+        if (cursorVisible) {
             val cursorOverlay = findViewById<CursorView>(R.id.cursorOverlay)
             cursorOverlay?.hide()
-        } else {
-            cursorVisible = false
-            inputCaptureProvider.hideCursor()
-            setInputGrabState(true)
         }
         cursorServiceManager.refreshCursorMode()
+    }
+
+    fun setExternalMouseDesktopMode(enabled: Boolean) {
+        val preferences = defaultPreferences()
+        LegacySettingsModeStore(preferences).ensureTouchDefaults(
+            packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
+        )
+        prefConfig.absoluteMouseMode = enabled
+        preferences.edit()
+            .putBoolean(PreferenceConfiguration.ABSOLUTE_MOUSE_MODE_PREF_STRING, enabled)
+            .putBoolean(PreferenceConfiguration.ENABLE_NATIVE_MOUSE_POINTER_PREF_STRING, true)
+            .apply()
+        enableNativeMousePointer(true)
+    }
+
+    fun toggleExternalMouseDesktopMode() {
+        // The shortcut can arrive on the evdev reader thread, which has no Looper.
+        runOnUiThread {
+            if (!prefConfig.supportsDesktopMouseMode) return@runOnUiThread
+            val enabled = !prefConfig.absoluteMouseMode
+            setExternalMouseDesktopMode(enabled)
+            Toast.makeText(
+                this,
+                getString(
+                    if (enabled) R.string.toast_absolute_mouse_mode_enabled
+                    else R.string.toast_relative_mouse_mode_enabled
+                ),
+                Toast.LENGTH_SHORT
+            ).show()
+        }
     }
 
     override fun onGenericMotionEvent(event: MotionEvent): Boolean {
@@ -2313,6 +2758,10 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         return touchInputHandler.handleMotionEvent(view, event)
     }
 
+    /** Returns whether callbacks from [connection] still belong to this session. */
+    private fun isCurrentStream(connection: NvConnection): Boolean =
+        conn === connection && !destroying && !isFinishing && streamSession.hasAttemptedConnection
+
     override fun stageStarting(stage: String) {
         connectionCallbackHandler.stageStarting(stage)
     }
@@ -2322,30 +2771,109 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     }
 
     override fun stageFailed(stage: String, portFlags: Int, errorCode: Int) {
-        connectionCallbackHandler.stageFailed(stage, portFlags, errorCode)
+        runOnUiThread {
+            if (!streamSession.hasAttemptedConnection || destroying || isFinishing) return@runOnUiThread
+            val connection = conn ?: return@runOnUiThread
+            stopConnection(StreamStopReason.CONNECTION_TERMINATED)
+            Thread { connectionCallbackHandler.stageFailed(stage, portFlags, errorCode, connection) }.start()
+        }
     }
 
     override fun connectionTerminated(errorCode: Int) {
-        if (::remoteImeController.isInitialized) {
-            remoteImeController.resetSession()
+        // Decide on the same thread as frame completion; an earlier WAITING snapshot can go stale.
+        runOnUiThread {
+            if (destroying || isFinishing || !streamSession.hasAttemptedConnection || isChangingResolution ||
+                resolutionSwitchController.connectionTerminated(errorCode)) return@runOnUiThread
+            val connection = conn ?: return@runOnUiThread
+            stopConnection(StreamStopReason.CONNECTION_TERMINATED)
+            if (::remoteImeController.isInitialized) {
+                remoteImeController.resetSession()
+            }
+            usbForwarding?.stopForeground()
+            // The existing termination handler probes network connectivity before displaying UI.
+            Thread { connectionCallbackHandler.connectionTerminated(errorCode, connection) }.start()
         }
-        val forwarding = usbForwarding
-        runOnUiThread { forwarding?.stopForeground() }
-        connectionCallbackHandler.connectionTerminated(errorCode)
     }
 
     override fun connectionStatusUpdate(connectionStatus: Int) {
         connectionCallbackHandler.connectionStatusUpdate(connectionStatus)
     }
 
+    /** Accepted on the UI thread, together with connection resources and PiP state. */
+    private fun onConnectionEstablished(): Boolean {
+        if (!streamSession.markConnectionEstablished()) return false
+        setMetaKeyCaptureState(grabbedInput)
+        orientationManager.connected = true
+        updatePipAutoEnter()
+        return true
+    }
+
+    /**
+     * 停止连接并清理相关资源。
+     * 后台恢复保留保活服务，Surface 销毁和 onStop 的先后顺序不影响该决定。
+     */
+    private fun stopConnection(reason: StreamStopReason) {
+        if (::touchInputHandler.isInitialized) {
+            touchInputHandler.releaseMouseNavigationButtons()
+        }
+        if (::keyboardInputHandler.isInitialized) {
+            resetVirtualKeyboardInput()
+            keyboardInputHandler.releaseForwardedKeys()
+        }
+        setMetaKeyCaptureState(false)
+        val connection = conn
+        connection?.requestStop()
+
+        val wasConnected = connected
+        val decision = streamSession.beginStop(
+            reason = reason,
+            isFinishing = isFinishing,
+            resumeEnabled = isResumeStreamEnabled,
+        )
+
+        if (!decision.keepAliveService) cancelKeepAliveNotification()
+        stopAudioHapticsForStream()
+
+        if (wasConnected) {
+            orientationManager.connected = false
+            updatePipAutoEnter()
+
+            // 停止智能码率
+            stopAdaptiveBitrate()
+
+            controllerHandler?.stop()
+
+            // 停止并释放 USB 控制器接管
+            usbDriverServiceManager?.stopAndUnbind()
+
+            // 停止麦克风流
+            microphoneManager?.stopMicrophoneStream()
+
+            // Update GameManager state to indicate we're no longer in game
+            UiHelper.notifyStreamEnded(this)
+
+            // Save current settings for this app before stopping connection
+            val uuid = computerUuid
+            if (uuid != null) {
+                appSettingsManager?.saveAppLastSettings(uuid, app, prefConfig)
+            }
+
+            // Restore host-composited cursor mode before native control-stream teardown.
+            cursorServiceManager.stopService()
+        }
+
+        // A pending startup also needs teardown, even before connectionStarted().
+        // Native shutdown remains off the UI thread.
+        if (connection != null) Thread { connection.stop() }.start()
+    }
+
     override fun connectionStarted() {
-        remoteImeController.resetSession()
-        val startedConnection = conn
-        connectionCallbackHandler.connectionStarted()
         runOnUiThread {
-            if (conn === startedConnection) withUsbForwarding { it.startForeground() }
-            if (conn === startedConnection && connected && !displayedFailureDialog &&
-                !isFinishing && !isDestroyed && !pyrowaveFallbackDialogShown &&
+            if (destroying || isFinishing || !onConnectionEstablished()) return@runOnUiThread
+            remoteImeController.resetSession()
+            connectionCallbackHandler.connectionStarted()
+            withUsbForwarding { it.startForeground() }
+            if (!displayedFailureDialog && !pyrowaveFallbackDialogShown &&
                 prefConfig.videoFormat == PreferenceConfiguration.FormatOption.FORCE_PYROWAVE &&
                 !isPyrowaveSessionActive()
             ) {
@@ -2358,54 +2886,12 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
                     )
                 }
             }
+            screenDs5TouchpadHostSupport = ScreenDs5HostSupport.UNKNOWN
+            // Retries run first so pending arrivals populate the metadata cache;
+            // the DS5 declaration then re-declares slot 0 with DualSense capabilities.
+            controllerHandler.retryPendingControllerArrivals { screenDs5Touchpad.redeclareOnHost() }
+            startClipboardSyncIfEnabled()
         }
-        screenDs5TouchpadHostSupport = ScreenDs5HostSupport.UNKNOWN
-        controllerHandler.retryPendingControllerArrivals {
-            if (prefConfig.screenDs5Touchpad) {
-                // Retries run first so pending arrivals populate the metadata cache;
-                // the DS5 declaration then re-declares slot 0 with DualSense capabilities.
-                controllerHandler.setScreenDs5TouchpadEnabled(true)
-            }
-        }
-        startClipboardSyncIfEnabled()
-    }
-
-    private fun addDs5TouchpadFeedbackView() {
-        if (ds5TouchpadFeedbackView != null) return
-        ds5TouchpadFeedbackView = Ds5TouchpadFeedbackView(this) {
-            activeStreamView ?: streamView
-        }.also { feedbackView ->
-            (streamView.parent as FrameLayout).addView(
-                feedbackView,
-                FrameLayout.LayoutParams(
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                    FrameLayout.LayoutParams.MATCH_PARENT,
-                ),
-            )
-        }
-    }
-
-    private fun removeDs5TouchpadFeedbackView() {
-        val view = ds5TouchpadFeedbackView ?: return
-        (view.parent as? FrameLayout)?.removeView(view)
-        ds5TouchpadFeedbackView = null
-    }
-
-    /**
-     * Toggle the screen DS5 touchpad at runtime: persist the preference, attach/detach
-     * the contact feedback overlay, and (un)declare controller 0 on the host. No-op when
-     * the requested state is already active. The game-menu touch-mode segments call this.
-     */
-    fun setScreenDs5TouchpadEnabled(enabled: Boolean) {
-        if (prefConfig.screenDs5Touchpad == enabled) return
-        prefConfig.screenDs5Touchpad = enabled
-        prefConfig.writePreferences(this)
-        if (enabled) {
-            addDs5TouchpadFeedbackView()
-        } else {
-            removeDs5TouchpadFeedbackView()
-        }
-        controllerHandler.setScreenDs5TouchpadEnabled(enabled)
     }
 
     private fun startClipboardSyncIfEnabled() {
@@ -2465,6 +2951,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
     override fun onStart() {
         super.onStart()
+        if (resolutionSwitchController.onStart()) return
 
         val stoppedVirtualControllerVisibility = restoreVirtualControllerAfterStop()
 
@@ -2476,7 +2963,6 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
         if (isExtremeResumeEnabled && connected) {
             LimeLog.info("Extreme Resume: Returning to foreground with active connection.")
-            shouldResumeSession = false
             if (progressOverlay != null) {
                 progressOverlay?.dismiss()
                 progressOverlay = null
@@ -2486,10 +2972,9 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             return
         }
 
-        if (shouldResumeSession) {
+        if (streamSession.shouldResumeSession) {
             LimeLog.info("从后台恢复，正在快速重连...")
             Dialog.closeDialogs()
-            shouldResumeSession = false
             displayedFailureDialog = false
 
             showProgressOverlay()
@@ -2503,13 +2988,12 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
                 return
             }
 
-            attemptedConnection = false
-            connecting = false
-            connected = false
-            orientationManager.connected = false
-
-            streamView.requestLayout()
-            streamView.invalidate()
+            // Keep Surface callbacks blocked until the new connection and renderer exist.
+            if (streamSession.prepareForReconnect()) {
+                orientationManager.connected = false
+                streamView.requestLayout()
+                streamView.invalidate()
+            }
         }
         finalizeVirtualControllerAfterStop(stoppedVirtualControllerVisibility)
     }
@@ -2593,6 +3077,9 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         }
         FramegenInterceptor.configureHdrMode(framegenHdrMode, shouldUseFullRangeHdr(framegenHdrMode))
 
+        // Do not darken the overlay for frame-generation sessions that still present SDR.
+        performanceOverlayManager?.setHdrPresentationOutputEnabled(enabled && !willFramegenOutputSdr())
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             notifySystemHdrStatus(enabled)
         }
@@ -2663,9 +3150,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             baseHeight = alignedHeight
         }
 
-        cursorServiceManager.onStreamResolutionChanged(baseWidth, baseHeight)
-
-        orientationManager.syncOrientationOnFirstFrame(baseWidth, baseHeight)
+        if (isChangingResolution || !resolutionSwitchController.acceptsNotification(baseWidth, baseHeight)) return
 
         // Decoder sizing must use the encoded stream dimensions. baseWidth/baseHeight describe
         // the unscaled host resolution and are only used by the UI and saved stream settings.
@@ -2673,19 +3158,18 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             decoderRenderer?.onResolutionChanged(alignedWidth, alignedHeight)
         }
 
-        if (prefConfig.width == baseWidth && prefConfig.height == baseHeight) {
-            return
-        }
-
-        LimeLog.info("Resolution changed: ${prefConfig.width}x${prefConfig.height} -> ${baseWidth}x${baseHeight}")
-
-        prefConfig.width = baseWidth
-        prefConfig.height = baseHeight
-
-        val isLandscape = baseWidth > baseHeight
         runOnUiThread {
+            // Only a confirmed frame may update display metadata during a switch. A pending
+            // reconnect must retain the saved target even after its decoder wait was cancelled.
+            if (destroying || isFinishing || isApplyingDisplaySettings) return@runOnUiThread
+            cursorServiceManager.onStreamResolutionChanged(baseWidth, baseHeight)
+            orientationManager.syncOrientationOnFirstFrame(baseWidth, baseHeight)
+            if (prefConfig.width == baseWidth && prefConfig.height == baseHeight) return@runOnUiThread
+            LimeLog.info("Resolution changed: ${prefConfig.width}x${prefConfig.height} -> ${baseWidth}x${baseHeight}")
+            prefConfig.width = baseWidth
+            prefConfig.height = baseHeight
             Toast.makeText(this, getString(R.string.host_resolution_changed, baseWidth, baseHeight), Toast.LENGTH_SHORT).show()
-            orientationManager.onServerResolutionChanged(isLandscape)
+            orientationManager.onServerResolutionChanged(baseWidth > baseHeight)
             updateStreamViewSize(baseWidth, baseHeight)
         }
     }
@@ -2739,8 +3223,20 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         controllerHandler.handleSetControllerLED(controllerNumber, r, g, b)
     }
 
+    override fun ds5HapticsIr(frame: com.limelight.nvstream.Ds5HapticsIrFrame) {
+        controllerHandler.handleDs5HapticsIr(frame)
+    }
+
+    override fun ds5HapticsIrExtended(frame: com.limelight.nvstream.Ds5HapticsIrExtendedFrame) {
+        controllerHandler.handleDs5HapticsIrExtended(frame)
+    }
+
     override fun ds5HapticsPcm(frame: Ds5HapticsPcmFrame) {
         controllerHandler.handleDs5HapticsPcm(frame)
+    }
+
+    override fun ds5HapticsState(controllerNumber: Short, state: Ds5HapticsState) {
+        controllerHandler.handleDs5HapticsState(controllerNumber, state)
     }
 
     private fun prepareFramegenSurface(outputSurface: Surface, showEnabledToast: Boolean) {
@@ -2856,20 +3352,20 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         if (!surfaceCreated) {
             throw IllegalStateException("Surface changed before creation!")
         }
+        if (destroying || isFinishing || streamSession.isTerminal || streamSession.shouldResumeSession) return
 
         val shouldPrepareFramegen =
-            !attemptedConnection || (connected && framegenCapture == null && shouldUseFramegen())
+            streamSession.canStartConnection || (connected && framegenCapture == null && shouldUseFramegen())
 
         decoderRenderer?.setRenderTarget(holder)
 
         if (shouldPrepareFramegen) {
-            prepareFramegenSurface(holder.surface, !attemptedConnection)
+            prepareFramegenSurface(holder.surface, streamSession.canStartConnection)
         } else if (framegenCapture != null) {
             configureFramegenOutputSurface(holder.surface)
         }
 
-        if (!attemptedConnection) {
-            attemptedConnection = true
+        if (streamSession.markConnectionAttempted()) {
             UiHelper.notifyStreamConnecting(this)
 
             val enableSystemAudioHaptics =
@@ -2892,7 +3388,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
                     )
                 }
             )
-            conn?.start(this.audioRenderer!!, decoderRenderer!!, this)
+            conn?.start(this.audioRenderer!!, decoderRenderer!!, streamConnectionListener)
 
             streamView.post { cursorServiceManager.syncCursorWithStream() }
         } else if (connected && isExtremeResumeEnabled) {
@@ -2939,8 +3435,11 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         decoderRenderer?.setRenderTarget(null)
         cursorServiceManager.destroyLocalCursorRenderers()
 
-        if (attemptedConnection) {
-            if (isExtremeResumeEnabled && !isFinishing) {
+        if (streamSession.hasAttemptedConnection) {
+            if (streamSession.shouldKeepConnectionInBackground(
+                    isExtremeResumeEnabled, isFinishing, isResumeStreamEnabled
+                )
+            ) {
                 val globalPrefs = PreferenceManager.getDefaultSharedPreferences(this)
                 if (!globalPrefs.getBoolean("checkbox_background_audio", false)) {
                     audioRenderer?.pauseProcessing()
@@ -2952,9 +3451,14 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             } else {
                 decoderRenderer?.prepareForStop()
                 releaseFramegenCapture()
-                if (connected) {
-                    connectionCallbackHandler.stopConnection()
-                }
+                // Surface destruction may precede onStop(). Preserve the same
+                // resume decision in either lifecycle order, including pending startup.
+                val resumeAfterSurfaceLoss = !streamInForeground &&
+                    streamSession.shouldKeepAliveForBackgroundStop(isFinishing, isResumeStreamEnabled)
+                stopConnection(
+                    if (resumeAfterSurfaceLoss) StreamStopReason.BACKGROUND_RESUME
+                    else StreamStopReason.SURFACE_DESTROYED
+                )
             }
         } else {
             releaseFramegenCapture()
@@ -2962,7 +3466,18 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     }
 
     @SuppressLint("BatteryLife")
-    fun showKeepAliveNotification() {
+    fun prepareKeepAliveNotification() {
+        if (isFinishing || destroying || streamSession.isTerminal || !isResumeStreamEnabled) {
+            return
+        }
+
+        if (!streamInForeground) {
+            streamSession.deferKeepAlivePreparation()
+            return
+        }
+
+        if (!connected) return
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             if (ContextCompat.checkSelfPermission(this, android.Manifest.permission.POST_NOTIFICATIONS)
                 != PackageManager.PERMISSION_GRANTED
@@ -3007,7 +3522,10 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             }
         } catch (_: Exception) {
         }
+    }
 
+    fun showKeepAliveNotification() {
+        // POST_NOTIFICATIONS controls notification visibility, not FGS startup.
         StreamNotificationService.start(this, pcName, appName)
     }
 
@@ -3043,8 +3561,8 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         conn?.sendMouseHScroll(amount)
     }
 
-    override fun keyboardEvent(buttonDown: Boolean, keyCode: Short) {
-        keyboardInputHandler.keyboardEvent(buttonDown, keyCode)
+    override fun keyboardEvent(buttonDown: Boolean, keyCode: Short, isRepeat: Boolean) {
+        keyboardInputHandler.keyboardEvent(buttonDown, keyCode, isRepeat)
     }
 
     override fun touchpadEvent(
@@ -3186,14 +3704,65 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         updatePipAutoEnter()
     }
 
+    internal fun getBitrateCardController(connection: NvConnection): BitrateCardController {
+        bitrateCardControllerCache?.let { (cachedConnection, controller) ->
+            if (cachedConnection === connection) return controller
+            controller.stop()
+        }
+        return BitrateCardController(
+            this,
+            connection,
+            supportsExtendedBitrate = isPyrowaveSessionActive()
+        ).also { bitrateCardControllerCache = connection to it }
+    }
+
+    private fun obtainHostUnlockController(): HostUnlockController? {
+        if (destroying) return null
+        return hostUnlockController ?: HostUnlockController(this) {
+            updateKeyboardInterception()
+        }.also {
+            hostUnlockController = it
+            it.onStreamForegroundChanged(streamInForeground)
+        }
+    }
+
+    fun startHostUnlock() {
+        obtainHostUnlockController()?.startManual()
+    }
+
+    override fun onHostSessionStateChanged(locked: Boolean) {
+        runOnUiThread {
+            obtainHostUnlockController()?.onHostSessionStateChanged(locked)
+        }
+    }
+
     override fun showGameMenu(device: GameInputDevice?): Boolean {
         return showGameMenuInternal(device, openedFromUsbShortcut = false)
     }
 
+    fun showPerformanceOverlayMenu(): Boolean {
+        return showGameMenuInternal(null, openedFromUsbShortcut = false) { menu ->
+            menu.showPerformancePage()
+        }
+    }
+
+    internal fun reopenCrownGameMenu(device: GameInputDevice?): Boolean {
+        if (destroying || isFinishing || isDestroyed || conn == null) return false
+        // This is a new menu opening, not an active USB shortcut request: restore
+        // controller capture for all devices, including the original opener.
+        return showGameMenuInternal(device, openedFromUsbShortcut = false) { menu ->
+            menu.showCrownFunctionMenu()
+        }
+    }
+
     private fun showGameMenuInternal(
         device: GameInputDevice?,
-        openedFromUsbShortcut: Boolean
+        openedFromUsbShortcut: Boolean,
+        directPage: ((GameMenu) -> Unit)? = null
     ): Boolean {
+        if (isApplyingDisplaySettings) return true
+        if (directPage != null) return showGameMenuDialog(device, afterShow = directPage)
+
         return when (crownSessionController.backKeyMenuMode) {
             BackKeyMenuMode.CROWN_MODE -> {
                 if (controllerManager != null && prefConfig.enableCrownFeatures) {
@@ -3208,41 +3777,73 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
                 false
             }
             BackKeyMenuMode.NO_MENU_LOCKED -> false
-            BackKeyMenuMode.GAME_MENU -> {
-                val existingMenu = activeGameMenu
-                if (existingMenu?.isShowing() == true) {
-                    true
-                } else {
-                    existingMenu?.dismiss()
-                    activeGameMenu = null
+            BackKeyMenuMode.GAME_MENU -> showGameMenuDialog(device, openedFromUsbShortcut = openedFromUsbShortcut)
+        }
+    }
 
-                    val menu = GameMenu(this, app, conn!!, device) { dismissedMenu ->
-                        if (activeGameMenu === dismissedMenu) {
-                            activeGameMenu = null
-                        }
-                        if (::controllerHandler.isInitialized) {
-                            controllerHandler.onExternalGameMenuDismissed()
-                        }
-                        // Preserve the opener-specific dismissal callback. USB contexts are also
-                        // covered by the handler-wide reset above; their callback is idempotent.
-                        device?.onGameMenuDismissed()
-                    }
-                    activeGameMenu = menu
-                    val opened = activeGameMenu?.isShowing() == true
-                    if (opened && !openedFromUsbShortcut && ::controllerHandler.isInitialized) {
-                        controllerHandler.onExternalGameMenuOpened()
-                    }
-                    opened
-                }
+    private fun showGameMenuDialog(
+        device: GameInputDevice?,
+        openedFromUsbShortcut: Boolean = false,
+        afterShow: ((GameMenu) -> Unit)? = null
+    ): Boolean {
+        val existingMenu = activeGameMenu
+        if (existingMenu?.isShowing() == true) {
+            afterShow?.invoke(existingMenu)
+            return true
+        }
+
+        existingMenu?.dismiss()
+        activeGameMenu = null
+        performanceOverlayManager?.cancelOverlayInteraction()
+
+        val menu = GameMenu(this, app, conn!!, device) { dismissedMenu ->
+            if (activeGameMenu === dismissedMenu) {
+                activeGameMenu = null
+                updateKeyboardInterception()
+            }
+            if (::controllerHandler.isInitialized) {
+                controllerHandler.onExternalGameMenuDismissed()
+            }
+            // Preserve the opener-specific dismissal callback. USB contexts are also
+            // covered by the handler-wide reset above; their callback is idempotent.
+            device?.onGameMenuDismissed()
+        }
+        activeGameMenu = menu
+        updateKeyboardInterception()
+        val opened = activeGameMenu?.isShowing() == true
+        if (opened) {
+            afterShow?.invoke(menu)
+            if (!openedFromUsbShortcut && ::controllerHandler.isInitialized) {
+                controllerHandler.onExternalGameMenuOpened()
             }
         }
+        return opened
     }
 
     override fun showGameMenuFromUsb(device: GameInputDevice): Boolean {
         return showGameMenuInternal(device, openedFromUsbShortcut = true)
     }
 
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        // 特殊按键导入：二维码扫描与相册选图结果转发给当前游戏菜单。
+        if (activeGameMenu?.handleExternalActivityResult(requestCode, resultCode, data) == true) {
+            return
+        }
+    }
+
     override fun dispatchUsbControllerMenuKey(event: KeyEvent): Boolean {
+        if (startWheelDisconnectPending) {
+            // The prompt holds the input: B calls the disconnect off, everything else is swallowed.
+            if (event.action == KeyEvent.ACTION_DOWN && event.keyCode == KeyEvent.KEYCODE_BACK) {
+                endStartWheelDisconnect(disconnect = false)
+            }
+            return true
+        }
+        crownProfileNameDialog?.takeIf { it.isShowing }?.let {
+            it.dispatchKeyEvent(event)
+            return true
+        }
         if (virtualController?.dispatchMenuKey(event) == true) return true
         crownConfigPicker?.takeIf { it.isShowing }?.let {
             it.dispatchKeyEvent(event)
@@ -3260,6 +3861,8 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         rightStickX: Float,
         rightStickY: Float
     ): Boolean {
+        // The naming dialog accepts digital keys. Keep stick motion local while editing.
+        if (startWheelDisconnectPending || crownProfileNameDialog?.isShowing == true) return true
         if (virtualController?.dispatchMenuAxes(ControllerHandler.usbGameMenuAxisSourceId(controllerId),
                 leftStickX, leftStickY, rightStickY) == true) return true
         crownConfigPicker?.takeIf { it.isShowing }?.let {
@@ -3272,10 +3875,11 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         val menu = activeGameMenu ?: return false
         if (!menu.dispatchControllerAxes(
                 sourceId = ControllerHandler.usbGameMenuAxisSourceId(controllerId),
-                axisPairs = listOf(
+                axisPairs = if (menu.usesMicrophoneInput()) listOf(leftStickX to leftStickY) else listOf(
                     leftStickX to leftStickY,
                     rightStickX to rightStickY
-                )
+                ),
+                rightStickY = if (menu.usesMicrophoneInput()) rightStickY else 0f
             )
         ) {
             return false
@@ -3289,10 +3893,32 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         activeGameMenu?.releaseControllerAxisSource(sourceId)
     }
 
-    fun showCrownConfigPicker(names: List<String>, onSelected: (Int) -> Unit, onDismiss: () -> Unit) {
-        if (isFinishing || isDestroyed || names.isEmpty() || crownConfigPicker != null) return
+    fun showCrownProfileNameDialog(dialog: android.app.AlertDialog) {
+        if (isFinishing || isDestroyed || crownProfileNameDialog != null) return
+        dialog.setOnDismissListener {
+            if (crownProfileNameDialog !== dialog) return@setOnDismissListener
+            crownProfileNameDialog = null
+            controllerHandler.onExternalGameMenuDismissed()
+            updateKeyboardInterception()
+        }
+        try {
+            dialog.show()
+        } catch (_: android.view.WindowManager.BadTokenException) {
+            return
+        }
+        crownProfileNameDialog = dialog
+        controllerHandler.onExternalGameMenuOpened()
+        updateKeyboardInterception()
+    }
+
+    fun showCrownConfigPicker(
+        choices: List<CrownConfigChoice>,
+        onSelected: (CrownConfigChoice) -> Unit,
+        onDismiss: () -> Unit
+    ) {
+        if (isFinishing || isDestroyed || choices.isEmpty() || crownConfigPicker != null) return
         val picker = CrownConfigPickerDialog(
-            this, names,
+            this, choices,
             readAxes = { event ->
                 (controllerHandler.getGameMenuNavigationAxisPairs(event, includeRightStick = false)
                     ?: emptyList()) to controllerHandler.getMenuRightStickY(event)
@@ -3338,8 +3964,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             setOnTouchListener { _, _ -> false }
             setContent {
                 StartHoldWheelOverlay(
-                    visible = startHoldWheelVisible.value,
-                    selectedAction = startHoldWheelSelection.value,
+                    state = startHoldWheelState.value,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -3353,25 +3978,166 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         )
     }
 
-    override fun showStartHoldWheel() {
+    override fun showStartHoldWheel(device: GameInputDevice?) {
         runOnUiThread {
-            startHoldWheelVisible.value = true
-            startHoldWheelView?.visibility = View.VISIBLE
-            startHoldWheelView?.bringToFront()
+            startHoldWheelDevice = device
+            startHoldWheelFeatures = startWheelFeatureState()
+            showStartWheelOverlay(startWheelUiState(StartWheelSnapshot(visible = true)))
         }
     }
 
-    override fun updateStartHoldWheelSelection(action: StartWheelAction) {
+    override fun updateStartHoldWheel(wheel: StartWheelSnapshot) {
         runOnUiThread {
-            startHoldWheelSelection.value = action
+            // A snapshot queued behind a hide must not bring the wheel back.
+            val current = startHoldWheelState.value
+            if (!current.visible || current.wheel == wheel) return@runOnUiThread
+            startHoldWheelState.value = startWheelUiState(wheel)
         }
     }
 
     override fun hideStartHoldWheel() {
         runOnUiThread {
-            startHoldWheelVisible.value = false
-            startHoldWheelSelection.value = StartWheelAction.CONTINUE
-            startHoldWheelView?.visibility = View.GONE
+            startHoldWheelDevice = null
+            fadeStartWheelOverlay()
+        }
+    }
+
+    /** Puts the overlay up in [state], taking over from whatever it showed or was fading out of. */
+    private fun showStartWheelOverlay(state: StartWheelUiState) {
+        val view = startHoldWheelView ?: return
+        view.animate().cancel()
+        view.alpha = 1f
+        view.scaleX = 1f
+        view.scaleY = 1f
+        view.visibility = View.VISIBLE
+        view.bringToFront()
+        startHoldWheelState.value = state
+    }
+
+    /** The overlay keeps its last frame while the view shrinks away; the state is cleared after. */
+    private fun fadeStartWheelOverlay() {
+        val view = startHoldWheelView
+        if (view == null) {
+            startHoldWheelState.value = StartWheelUiState()
+            return
+        }
+        view.animate()
+            .alpha(0f)
+            .scaleX(0.94f)
+            .scaleY(0.94f)
+            .setDuration(WHEEL_CLOSE_ANIMATION_MS)
+            .withEndAction {
+                startHoldWheelState.value = StartWheelUiState()
+                view.visibility = View.GONE
+            }
+            .start()
+    }
+
+    /** Joins the wheel's selection with the feature state read when it opened. */
+    private fun startWheelUiState(wheel: StartWheelSnapshot): StartWheelUiState =
+        StartWheelUiState(wheel = wheel, features = startHoldWheelFeatures)
+
+    private fun startWheelFeatureState(): StartWheelFeatureState {
+        val controllerHandler = if (::controllerHandler.isInitialized) controllerHandler else null
+        return StartWheelFeatureState(
+            perfOverlayVisible = performanceOverlayMode != PerformanceOverlayMode.HIDDEN,
+            gyroEnabled = GyroAssistantMode.from(prefConfig) != GyroAssistantMode.OFF,
+            mouseEmulationActive = startHoldWheelDevice?.mouseEmulationActive == true,
+            keyboardVisible = isLocalKeyboardVisible(),
+            // One rule for which items exist, shared with the reducer.
+            unavailable = controllerHandler?.let { handler ->
+                StartWheelAction.entries.filterNot(handler::isStartWheelItemAvailable).toSet()
+            } ?: emptySet()
+        )
+    }
+
+    private fun isLocalKeyboardVisible(): Boolean =
+        ViewCompat.getRootWindowInsets(streamView)?.isVisible(WindowInsetsCompat.Type.ime()) == true
+
+    /** Runs an item committed from the Start hold wheel. Always called on the main thread. */
+    private fun runStartWheelAction(action: StartWheelAction) {
+        // Which item was used, never what it was used on.
+        analyticsManager?.logCustomEvent(
+            "start_wheel_action",
+            Bundle().apply { putString("action", action.name) }
+        )
+        when (action) {
+            StartWheelAction.KEYBOARD -> toggleKeyboard()
+            StartWheelAction.PERFORMANCE_TOGGLE -> togglePerformanceOverlayVisibility()
+            StartWheelAction.GYRO -> toggleGyroAssistant()
+            StartWheelAction.GAME_BAR -> startWheelStreamActions.execute("open_game_bar")
+            StartWheelAction.WIN -> startWheelStreamActions.execute("send_win")
+            StartWheelAction.DISCONNECT -> beginStartWheelDisconnect()
+            // The menu opens through the reducer's own request protocol; mouse mode belongs to its controller.
+            StartWheelAction.MENU, StartWheelAction.MOUSE -> Unit
+        }
+    }
+
+    private fun toggleGyroAssistant() {
+        if (!::controllerHandler.isInitialized) return
+        val current = controllerHandler.getGyroAssistantMode()
+        val next = if (current == GyroAssistantMode.OFF) {
+            startWheelLastGyroMode ?: GyroAssistantMode.RIGHT_STICK
+        } else {
+            startWheelLastGyroMode = current
+            GyroAssistantMode.OFF
+        }
+        controllerHandler.setGyroAssistantMode(next)
+        prefConfig.writePreferences(this)
+        Toast.makeText(
+            this,
+            getString(
+                if (next == GyroAssistantMode.OFF) {
+                    R.string.start_wheel_toast_gyro_off
+                } else {
+                    R.string.start_wheel_toast_gyro_on
+                }
+            ),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    /**
+     * Disconnects after a short window in which B still calls it off. The prompt owns the input for
+     * that time, so nothing pressed meanwhile reaches the game.
+     */
+    private fun beginStartWheelDisconnect() {
+        runOnUiThread {
+            if (startWheelDisconnectPending || isFinishing) return@runOnUiThread
+            startWheelDisconnectPending = true
+            // The wheel is still fading out; the prompt takes its place instead.
+            showStartWheelOverlay(StartWheelUiState(disconnectCountdown = true))
+            if (::controllerHandler.isInitialized) {
+                controllerHandler.onLocalCancelRequested = { endStartWheelDisconnect(disconnect = false) }
+                controllerHandler.onExternalGameMenuOpened()
+            }
+            startWheelDisconnectHandler.postDelayed(
+                startWheelDisconnectTimeout,
+                START_WHEEL_DISCONNECT_COUNTDOWN_MS
+            )
+        }
+    }
+
+    /**
+     * Ends the window. The stream goes on when B called the disconnect off or the activity left the
+     * foreground; otherwise the time ran out and the session ends.
+     */
+    private fun endStartWheelDisconnect(disconnect: Boolean) {
+        runOnUiThread {
+            if (!startWheelDisconnectPending) return@runOnUiThread
+            startWheelDisconnectPending = false
+            startWheelDisconnectHandler.removeCallbacks(startWheelDisconnectTimeout)
+            if (::controllerHandler.isInitialized) {
+                controllerHandler.onLocalCancelRequested = null
+                controllerHandler.onExternalGameMenuDismissed()
+            }
+            if (disconnect && !isFinishing && !isDestroyed) {
+                startHoldWheelState.value = StartWheelUiState()
+                startHoldWheelView?.visibility = View.GONE
+                disconnect()
+            } else {
+                fadeStartWheelOverlay()
+            }
         }
     }
 
@@ -3405,6 +4171,42 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         setPerformanceOverlayMode(nextMode)
     }
 
+    /**
+     * Shows or hides the overlay without cycling through its display modes, and brings it back the
+     * way it was last shown. The Start wheel's category shortcut: hiding from "pinned" must not
+     * require a trip through "floating" first.
+     */
+    fun togglePerformanceOverlayVisibility() {
+        // While it is shown, how it is shown is the answer; the remembered mode only fills in when hidden.
+        val resume = when (performanceOverlayMode) {
+            PerformanceOverlayMode.LOCKED -> PerformanceOverlayMode.LOCKED
+            PerformanceOverlayMode.FLOATING -> PerformanceOverlayMode.FLOATING
+            PerformanceOverlayMode.HIDDEN -> if (performanceOverlayManager?.lastPerfOverlayModeWasLocked == true) {
+                PerformanceOverlayMode.LOCKED
+            } else {
+                PerformanceOverlayMode.FLOATING
+            }
+        }
+        setPerformanceOverlayModeWithFeedback(
+            if (performanceOverlayMode == PerformanceOverlayMode.HIDDEN) resume else PerformanceOverlayMode.HIDDEN
+        )
+    }
+
+    private fun setPerformanceOverlayModeWithFeedback(mode: PerformanceOverlayMode) {
+        setPerformanceOverlayMode(mode)
+        Toast.makeText(
+            this,
+            getString(
+                when (mode) {
+                    PerformanceOverlayMode.HIDDEN -> R.string.start_wheel_toast_perf_hidden
+                    PerformanceOverlayMode.FLOATING -> R.string.start_wheel_toast_perf_floating
+                    PerformanceOverlayMode.LOCKED -> R.string.start_wheel_toast_perf_locked
+                }
+            ),
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
     fun showPerformanceOverlayDelayed() {
         performanceOverlayManager?.showPerformanceOverlayDelayed()
     }
@@ -3424,10 +4226,53 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
 
     fun setPerformanceOverlayMode(mode: PerformanceOverlayMode) {
         if (performanceOverlayManager == null) return
+        val previous = performanceOverlayMode
         prefConfig.enablePerfOverlay = mode != PerformanceOverlayMode.HIDDEN
         prefConfig.perfOverlayLocked = mode == PerformanceOverlayMode.LOCKED
+        // Hiding keeps no mode of its own; the overlay remembers how it was last shown. The previous
+        // mode can come from anywhere (stream settings, an older version), so it is read here too.
+        performanceOverlayManager?.rememberPerfOverlayMode(
+            if (mode == PerformanceOverlayMode.HIDDEN) {
+                previous == PerformanceOverlayMode.LOCKED
+            } else {
+                mode == PerformanceOverlayMode.LOCKED
+            }
+        )
         performanceOverlayManager?.applyOverlayState()
         prefConfig.writePreferences(this)
+    }
+
+    val perfOverlayStyle: PerfHudDensity
+        get() = prefConfig.perfOverlayStyle
+
+    val isPerfOverlayDocked: Boolean
+        get() = performanceOverlayManager?.isPerfOverlayDocked == true
+
+    val isPerfOverlayMovable: Boolean
+        get() = performanceOverlayMode != PerformanceOverlayMode.HIDDEN &&
+            performanceOverlayManager?.isPerfOverlayMovable == true
+
+    fun setPerfOverlayStyle(style: PerfHudDensity) {
+        performanceOverlayManager?.setPerfOverlayStyle(style)
+    }
+
+    val perfOverlayGestureMode: String
+        get() = performanceOverlayManager?.perfOverlayGestureState?.mode
+            ?: com.limelight.perfhud.PerfOverlayGestures.FULL
+
+    val hasCustomPerfOverlayPosition: Boolean
+        get() = performanceOverlayManager?.hasCustomPerfOverlayPosition == true
+
+    fun setPerfOverlayGestureMode(mode: String) {
+        performanceOverlayManager?.setPerfOverlayGestureMode(mode)
+    }
+
+    fun setPerfOverlayDisplayItems(items: Set<String>) {
+        performanceOverlayManager?.setPerfOverlayDisplayItems(items)
+    }
+
+    fun resetPerfOverlayPosition() {
+        performanceOverlayManager?.resetPerfOverlayPosition()
     }
 
     fun toggleMicrophoneButton() {
@@ -3532,6 +4377,8 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
     }
 
     companion object {
+        private const val STATE_DISPLAY_SETTINGS_COMMITTED = "display_settings_committed"
+        private const val HOST_APP_EXIT_TIMEOUT_MS = 10_000L
         val REFERENCE_HORIZ_RES = 1280
         val REFERENCE_VERT_RES = 720
 
@@ -3551,7 +4398,12 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
         val EXTRA_DISPLAY_NAME = "DisplayName"
         val EXTRA_SCREEN_COMBINATION_MODE = "Screen combination mode"
         val EXTRA_FORCE_RESUME_CURRENT_SESSION = "ForceResumeCurrentSession"
+        val EXTRA_FORCE_LAUNCH_CURRENT_APP = "ForceLaunchCurrentApp"
+        val EXTRA_HOST_RESTART_FAILED = "HostRestartFailed"
 
         private const val KEEP_ALIVE_NOTIFICATION_ID = 1001
+
+
+        private const val WHEEL_CLOSE_ANIMATION_MS = 140L
     }
 }

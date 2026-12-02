@@ -68,7 +68,7 @@ open class GenericControllerContext(
 
     var startDownTime: Long = 0
 
-    @Volatile var mouseEmulationActive: Boolean = false
+    @Volatile override var mouseEmulationActive: Boolean = false
     var mouseEmulationLastInputMap: Int = 0
     var mouseEmulationRemainderX: Double = 0.0
     var mouseEmulationRemainderY: Double = 0.0
@@ -168,9 +168,12 @@ class InputDeviceContext internal constructor(
         handler.joyConSupport.peer(this)?.setMouseEmulation(mouseEmulationActive)
     }
 
-    internal val startGesture = StartGestureReducer()
+    internal val startGesture = StartGestureReducer(isItemAvailable = { handler.isStartWheelItemAvailable(it) })
     internal val startLongPressRunnable = Runnable {
         handler.onSystemStartLongPress(this)
+    }
+    internal val startReturnRunnable = Runnable {
+        handler.onSystemStartReturnElapsed(this)
     }
 
     override fun isLocalInputCaptureActive(): Boolean = startGesture.isLocalInputCaptureActive()
@@ -306,12 +309,8 @@ class InputDeviceContext internal constructor(
 
         handler.backgroundThreadHandler.removeCallbacks(enableSensorRunnable)
 
-        if (gyroListener != null) {
-            sensorManager?.unregisterListener(gyroListener)
-        }
-        if (accelListener != null) {
-            sensorManager?.unregisterListener(accelListener)
-        }
+        handler.unregisterMotionListener(this, MoonBridge.LI_MOTION_TYPE_GYRO)
+        handler.unregisterMotionListener(this, MoonBridge.LI_MOTION_TYPE_ACCEL)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             synchronized(handler.lightsSessionLock) {
@@ -329,6 +328,7 @@ class InputDeviceContext internal constructor(
             }
         }
 
+        handler.releaseDirectBluetoothHaptics(id)
         directDualSenseBluetoothOutput?.close()
         directDualSenseBluetoothOutput = null
 
@@ -536,21 +536,18 @@ class InputDeviceContext internal constructor(
     }
 
     fun disableSensors() {
-        handler.motionSender.reset(controllerNumber)
         // Stop any pending enablement
         handler.backgroundThreadHandler.removeCallbacks(enableSensorRunnable)
 
         // Unregister all sensor listeners
         if (gyroListener != null) {
-            sensorManager?.unregisterListener(gyroListener)
-            gyroListener = null
+            handler.unregisterMotionListener(this, MoonBridge.LI_MOTION_TYPE_GYRO)
 
             // Send a gyro event to ensure the virtual controller is stationary
             handler.motionSender.stopGyro(controllerNumber)
         }
         if (accelListener != null) {
-            sensorManager?.unregisterListener(accelListener)
-            accelListener = null
+            handler.unregisterMotionListener(this, MoonBridge.LI_MOTION_TYPE_ACCEL)
 
             // We leave the acceleration as-is to preserve the attitude of the controller
         }
@@ -578,9 +575,14 @@ class DriverControllerContext(handler: ControllerHandler) : GenericControllerCon
     internal val forwardedTouchPointerIds = ConcurrentHashMap<Int, Boolean>()
     internal var touchCaptureActive: Boolean = false
     internal val menuAxisSnapshotState = MenuAxisSnapshotState()
-    internal val shortcutState = DriverControllerShortcutStateMachine()
+    internal val shortcutState = DriverControllerShortcutStateMachine(
+        isItemAvailable = { handler.isStartWheelItemAvailable(it) }
+    )
     internal val shortcutLongPressRunnable = Runnable {
         handler.onDriverShortcutLongPress(this)
+    }
+    internal val shortcutReturnRunnable = Runnable {
+        handler.onDriverReturnElapsed(this)
     }
 
     override fun isLocalInputCaptureActive(): Boolean = shortcutState.isLocalInputCaptureActive()

@@ -5,6 +5,7 @@ import android.content.Context
 import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.util.Log
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
 import com.google.gson.JsonDeserializationContext
@@ -121,6 +122,8 @@ class SuperConfigDatabaseHelper(context: Context?) :
                 game_vibrator TEXT,
                 button_vibrator TEXT,
                 mouse_wheel_speed INTEGER,
+                ${PageConfigController.COLUMN_APPLY_TOUCHPAD_SENSITIVITY} INTEGER DEFAULT 1,
+                ${PageConfigController.COLUMN_APPLY_MOUSE_WHEEL_SPEED} INTEGER DEFAULT 1,
                 ${PageConfigController.COLUMN_BOOLEAN_ENHANCED_TOUCH} TEXT DEFAULT 'false',
                 ${PageConfigController.COLUMN_STRING_QUICK_ACTION_IDS} TEXT
             )
@@ -199,6 +202,10 @@ class SuperConfigDatabaseHelper(context: Context?) :
             }
         }
         if (version <= 8) settingsJson.addProperty(PageConfigController.COLUMN_STRING_QUICK_ACTION_IDS, "")
+        if (version <= 9) {
+            settingsJson.addProperty(PageConfigController.COLUMN_APPLY_TOUCHPAD_SENSITIVITY, 1)
+            settingsJson.addProperty(PageConfigController.COLUMN_APPLY_MOUSE_WHEEL_SPEED, 1)
+        }
         exportFile.settings = gson.toJson(settingsJson)
         exportFile.elements = gson.toJson(elementsJson)
         exportFile.version = DATABASE_VERSION
@@ -246,8 +253,32 @@ class SuperConfigDatabaseHelper(context: Context?) :
         }
 
     fun insertConfig(values: ContentValues) {
-        writableDataBase.insert("config", null, values)
-        notifyConfigSyncChanged()
+        applyNewConfigDefaults(values)
+        if (writableDataBase.insert("config", null, values) != -1L) notifyConfigSyncChanged()
+    }
+
+    fun createConfig(values: ContentValues): Boolean = writeConfigTransaction {
+        insertNewConfig(values)
+    }
+
+    // Allocate the logical ID under the same write transaction as the insert.
+    private fun insertNewConfig(values: ContentValues): Long {
+        val existingIds = queryAllConfigIds().toSet()
+        var id = System.currentTimeMillis()
+        while (id in existingIds) id = incrementImportId(id)
+        values.put(PageConfigController.COLUMN_LONG_CONFIG_ID, id)
+        applyNewConfigDefaults(values)
+        writableDataBase.insertOrThrow("config", null, values)
+        return id
+    }
+
+    private fun applyNewConfigDefaults(values: ContentValues) {
+        for (column in listOf(
+            PageConfigController.COLUMN_APPLY_TOUCHPAD_SENSITIVITY,
+            PageConfigController.COLUMN_APPLY_MOUSE_WHEEL_SPEED
+        )) {
+            if (!values.containsKey(column)) values.put(column, 0)
+        }
     }
 
     fun deleteConfig(configId: Long) {
@@ -257,9 +288,11 @@ class SuperConfigDatabaseHelper(context: Context?) :
         notifyConfigSyncChanged()
     }
 
-    fun updateConfig(configId: Long, values: ContentValues) {
-        writableDataBase.update("config", values, "config_id = ?", arrayOf(configId.toString()))
+    fun updateConfig(configId: Long, values: ContentValues): Boolean {
+        val changed = writableDataBase.update("config", values, "config_id = ?", arrayOf(configId.toString()))
+        if (changed == 0) return false
         notifyConfigSyncChanged()
+        return true
     }
 
     private fun notifyConfigSyncChanged() {
@@ -337,26 +370,21 @@ class SuperConfigDatabaseHelper(context: Context?) :
             return -1
         }
         if (!hasValidChecksum(exportFile)) return -2
-        if (!upgradeExportedConfig(exportFile, gson)) return -3
-
-        val settings = gson.fromJson(exportFile.settings, ContentValues::class.java)
-        val elements = gson.fromJson(exportFile.elements, Array<ContentValues>::class.java)
-        sanitizeDirectConfigActions(elements, fromBackup)
-        val oldIdToObject = elements.filter { it.containsKey(Element.COLUMN_LONG_ELEMENT_ID) }
-            .associateBy { it.getAsLong(Element.COLUMN_LONG_ELEMENT_ID) }
-
-        val newConfigId = System.currentTimeMillis()
-        settings.put(PageConfigController.COLUMN_LONG_CONFIG_ID, newConfigId)
-        insertConfig(settings)
-        var nextElementId = System.currentTimeMillis()
-        for (element in elements) {
-            element.put(Element.COLUMN_LONG_ELEMENT_ID, nextElementId++)
-            element.put(Element.COLUMN_LONG_CONFIG_ID, newConfigId)
-            insertElement(element)
+        val settings: ContentValues
+        val elements: Array<ContentValues>
+        try {
+            if (!upgradeExportedConfig(exportFile, gson)) return -3
+            settings = gson.fromJson(exportFile.settings, ContentValues::class.java) ?: return -1
+            elements = gson.fromJson(exportFile.elements, Array<ContentValues>::class.java) ?: return -1
+            sanitizeDirectConfigActions(elements, fromBackup)
+        } catch (_: Exception) {
+            return -1
         }
-
-        remapElementReferences(newConfigId, elements, oldIdToObject)
-        return 0
+        val committed = writeConfigTransaction {
+            val newConfigId = insertNewConfig(settings)
+            insertImportedElements(newConfigId, elements)
+        }
+        return if (committed) 0 else -1
     }
 
     fun mergeConfig(configString: String, existConfigId: Long): Int {
@@ -367,20 +395,58 @@ class SuperConfigDatabaseHelper(context: Context?) :
             return -1
         }
         if (!hasValidChecksum(exportFile)) return -2
-        if (!upgradeExportedConfig(exportFile, gson)) return -3
+        val elements: Array<ContentValues>
+        try {
+            if (!upgradeExportedConfig(exportFile, gson)) return -3
+            elements = gson.fromJson(exportFile.elements, Array<ContentValues>::class.java) ?: return -1
+            sanitizeDirectConfigActions(elements, false)
+        } catch (_: Exception) {
+            return -1
+        }
+        val committed = writeConfigTransaction {
+            check(existConfigId in queryAllConfigIds()) { "Crown merge target no longer exists" }
+            insertImportedElements(existConfigId, elements)
+        }
+        return if (committed) 0 else -1
+    }
 
-        val elements = gson.fromJson(exportFile.elements, Array<ContentValues>::class.java)
-        sanitizeDirectConfigActions(elements, false)
+    /** Notify sync only after the complete profile write commits. */
+    private inline fun writeConfigTransaction(write: () -> Unit): Boolean {
+        try {
+            writableDataBase.beginTransaction()
+            try {
+                write()
+                writableDataBase.setTransactionSuccessful()
+            } finally {
+                writableDataBase.endTransaction()
+            }
+        } catch (error: Exception) {
+            Log.e("CrownConfig", "Failed to write Crown configuration", error)
+            return false
+        }
+        notifyConfigSyncChanged()
+        return true
+    }
+
+    private fun insertImportedElements(configId: Long, elements: Array<ContentValues>) {
         val oldIdToObject = elements.filter { it.containsKey(Element.COLUMN_LONG_ELEMENT_ID) }
             .associateBy { it.getAsLong(Element.COLUMN_LONG_ELEMENT_ID) }
+        val existingElementIds = queryAllElementIds(configId).toHashSet()
         var nextElementId = System.currentTimeMillis()
         for (element in elements) {
-            element.put(Element.COLUMN_LONG_ELEMENT_ID, nextElementId++)
-            element.put(Element.COLUMN_LONG_CONFIG_ID, existConfigId)
-            insertElement(element)
+            while (nextElementId in existingElementIds) nextElementId = incrementImportId(nextElementId)
+            element.put(Element.COLUMN_LONG_ELEMENT_ID, nextElementId)
+            existingElementIds.add(nextElementId)
+            nextElementId = incrementImportId(nextElementId)
+            element.put(Element.COLUMN_LONG_CONFIG_ID, configId)
+            writableDataBase.insertOrThrow("element", null, element)
         }
-        remapElementReferences(existConfigId, elements, oldIdToObject)
-        return 0
+        remapElementReferences(configId, elements, oldIdToObject)
+    }
+
+    private fun incrementImportId(value: Long): Long {
+        check(value < Long.MAX_VALUE) { "No Crown ID available" }
+        return value + 1
     }
 
     /** Both entry points resolve source IDs against the newly assigned profile-local IDs. */
@@ -399,7 +465,11 @@ class SuperConfigDatabaseHelper(context: Context?) :
                 else -> continue
             }
             element.put(Element.COLUMN_STRING_ELEMENT_VALUE, newValue)
-            updateElement(configId, element.getAsLong(Element.COLUMN_LONG_ELEMENT_ID), element)
+            val updated = writableDataBase.update(
+                "element", element, "config_id = ? AND element_id = ?",
+                arrayOf(configId.toString(), element.getAsLong(Element.COLUMN_LONG_ELEMENT_ID).toString())
+            )
+            check(updated == 1) { "Unable to repair Crown element references" }
         }
     }
 
@@ -436,12 +506,14 @@ class SuperConfigDatabaseHelper(context: Context?) :
 
     private companion object {
         const val DATABASE_NAME = "super_config.db"
-        // Keep the existing export format: this repair does not introduce new columns.
-        const val DATABASE_VERSION = 9
+        // Version 10 adds independent input-parameter application flags.
+        const val DATABASE_VERSION = 10
         val CONFIG_MIGRATION_COLUMNS = listOf(
             PageConfigController.COLUMN_BOOLEAN_GAME_VIBRATOR to "TEXT DEFAULT 'false'",
             PageConfigController.COLUMN_BOOLEAN_BUTTON_VIBRATOR to "TEXT DEFAULT 'false'",
             "mouse_wheel_speed" to "INTEGER DEFAULT 20",
+            PageConfigController.COLUMN_APPLY_TOUCHPAD_SENSITIVITY to "INTEGER DEFAULT 1",
+            PageConfigController.COLUMN_APPLY_MOUSE_WHEEL_SPEED to "INTEGER DEFAULT 1",
             PageConfigController.COLUMN_BOOLEAN_ENHANCED_TOUCH to "TEXT DEFAULT 'false'",
             PageConfigController.COLUMN_STRING_QUICK_ACTION_IDS to "TEXT"
         )

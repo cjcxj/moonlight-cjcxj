@@ -76,8 +76,6 @@
 \n
 \nPor fim, o seu aparelho ou PC host pode não suportar transmissões na resolução nativa. Se não funcionar no seu aparelho, está sem sorte, infelizmente.</string>
     <string name="suffix_seekbar_bitrate_mbps">Mbps</string>
-    <string name="resolution_prefix_native_landscape">(Paisagem)</string>
-    <string name="resolution_prefix_native_portrait">(Retrato)</string>
     <string name="title_audio_config_list">Configurações de som Surround</string>
     <string name="title_checkbox_enable_audiofx">Ativar sistema de suporte à equalização</string>
     <string name="title_checkbox_multi_controller">Detecção automática de gamepad</string>
@@ -97,7 +95,6 @@
     <string name="summary_only_l3r3">Esconde todos os botões virtuais exceto o L3 e R3</string>
     <string name="dialog_title_reset_osc">Resetar Layout</string>
     <string name="toast_reset_osc_success">Controles de ecrã redefinidos para o padrão</string>
-    <string name="title_osc_opacity">Mudar a opacidade dos controles de ecrã</string>
     <string name="dialog_title_osc_opacity">Mudar opacidade</string>
     <string name="suffix_osc_opacity">%</string>
     <string name="category_ui_settings">Configurações de Interface</string>
@@ -106,8 +103,6 @@
     <string name="summary_checkbox_small_icon_mode">Diminui o tamanho dos ícones permitindo que mais apps sejam visíveis no ecrã</string>
     <string name="summary_checkbox_host_audio">Reproduz o áudio do computador e deste aparelho</string>
     <string name="category_advanced_settings">Configurações Avançadas</string>
-    <string name="title_unlock_fps">Liberar todas as taxas de quadros possíveis</string>
-    <string name="summary_unlock_fps">Transmitir a 90 ou 120 FPS pode reduzir a latência em aparelhos de última geração, mas pode causar atraso ou instabilidade em aparelhos que não suportam</string>
     <string name="title_checkbox_reduce_refresh_rate">Permitir redução de taxa de atualização</string>
     <string name="summary_checkbox_reduce_refresh_rate">Taxas menores de atualização do display podem gravar energia ao custo de latência de video adicional</string>
     <string name="summary_checkbox_disable_warnings">Desativa as mensagens de aviso de conexão no ecrã durante a transmissão</string>
@@ -121,9 +116,6 @@
     <string name="summary_troubleshooting">Veja dicas para diagnosticar e corrigir problemas comuns de streaming</string>
     <string name="resolution_360p">360p</string>
     <string name="resolution_1080p">1080p</string>
-    <string name="fps_60">60 FPS</string>
-    <string name="fps_90">90 FPS</string>
-    <string name="fps_120">120 FPS</string>
     <string name="audioconf_stereo">Stereo</string>
     <string name="audioconf_51surround">5.1 Surround</string>
     <string name="videoformat_auto">Automático (recomendado)</string>
@@ -184,7 +176,6 @@
     <string name="summary_seekbar_bitrate">Uma taxa de bits mais alta melhora a qualidade da imagem, mas usa mais largura de banda; uma taxa mais baixa é melhor para redes lentas ou instáveis. Se a transmissão travar, reduza-a primeiro e aumente-a quando a rede estiver estável, mas a imagem continuar pouco nítida; para 1080p60, comece com cerca de 10–20 Mbps.</string>
     <string name="title_checkbox_stretch_video">Esticar vídeo ao ecrã cheio</string>
     <string name="resolution_prefix_native">Nativa</string>
-    <string name="resolution_prefix_native_fullscreen">Ecrã Cheio Nativo</string>
     <string name="category_audio_settings">Configurações de Áudio</string>
     <string name="summary_audio_config_list">Ativa o som Surround 5.1 ou 7.1 para sistemas de home theater</string>
     <string name="category_input_settings">Configurações de Controles</string>
@@ -235,7 +226,6 @@
     <string name="summary_setup_guide">Veja instruções sobre como configurar o seu PC para streaming</string>
     <string name="resolution_1440p">1440p</string>
     <string name="resolution_4k">4K</string>
-    <string name="fps_30">30 FPS</string>
     <string name="pacing_latency">Baixa latência (resposta mais rápida)</string>
     <string name="title_checkbox_mouse_nav_buttons">Ativar os botões de voltar e avançar do rato</string>
     <string name="summary_checkbox_mouse_nav_buttons">Ativar esta opção pode bugar o clique com o botão direito em alguns aparelhos com bugs</string>
@@ -288,26 +278,20 @@
     <string name="game_menu_send_keys_alt_home">Enviar ALT + HOME (Alternar RTSS)</string>
     <string name="game_menu_adjust_bitrate">Ajustar taxa de bits</string>
     <string name="game_menu_bitrate_custom">Taxa de bits personalizada</string>
-    <string name="game_menu_bitrate_current">Atual: %d Mbps</string>
     <string name="game_menu_bitrate_adjustment_success">Taxa de bits ajustada com sucesso para %d Mbps</string>
     <string name="game_menu_bitrate_adjustment_failed">Falha ao ajustar taxa de bits</string>
     <string name="game_menu_ok">OK</string>
     <string name="game_menu_bitrate_range">Intervalo de taxa de bits:</string>
     <string name="game_menu_bitrate_range_value">0.5 - 200 Mbps</string>
-    <string name="game_menu_bitrate_tip">Arraste o controle deslizante para ajustar a taxa de bits em tempo real. Valores mais altos significam melhor qualidade, mas exigem melhor rede.</string>
     
     <!-- Resolution settings -->
     <string name="title_seekbar_scale">Escala de resolução do host</string>
     <string name="summary_seekbar_scale">A resolução solicitada ao host é equivalente à resolução base do cliente × fator de escala. Isso alterará a precisão do material de renderização do jogo no host (streaming de super resolução).</string>
     <string name="fps_suffix_fps">FPS</string>
-    <string name="title_native_fps_dialog">Aviso de FPS nativo</string>
     <string name="title_custom_resolutions">Resoluções personalizadas</string>
-    <string name="summary_custom_resolutions">Crie suas próprias resoluções personalizadas</string>
     <string name="width_hint">ex: 1920</string>
     <string name="height_hint">ex: 1080</string>
     <string name="resolution_already_exists">Esta resolução já existe</string>
-    <string name="fps_144">144 FPS</string>
-    <string name="fps_165">165 FPS</string>
     
     <!-- Audio settings -->
     <string name="title_checkbox_enable_spatializer">Ativar áudio espacial (Android 13+)</string>
@@ -333,7 +317,7 @@
     <string name="summary_seekbar_vibrate_fallback_strength">Amplificar ou reduzir a intensidade da vibração no seu dispositivo</string>
     <string name="suffix_seekbar_vibrate_fallback_strength">%</string>
     <string name="title_checkbox_enable_start_key_menu">Ações ao pressionar Start longamente</string>
-    <string name="summary_checkbox_enable_start_key_menu">Quando ativado: abre o menu do jogo (gamepad do sistema) ou alterna a emulação de rato (gamepad em modo takeover). Desative para liberar o Start em jogos.</string>
+    <string name="summary_checkbox_enable_start_key_menu">Segure Start para abrir a roda de ações: aponte o analógico ou o direcional para um dos oito itens e solte Start para executá-lo. Para cancelar, afaste o analógico ou o direcional do item e mantenha Start pressionado até o destaque sumir. Desative para desativar este atalho.</string>
     <string name="title_checkbox_gamepad_touchpad_as_mouse">Sempre controlar rato com touchpad</string>
     <string name="summary_checkbox_gamepad_touchpad_as_mouse">Força a entrada do touchpad do gamepad a controlar o rato do host.</string>
     <string name="title_checkbox_gamepad_motion_sensors">Permitir uso de sensores de movimento do gamepad</string>
@@ -387,15 +371,15 @@
     <string name="summary_checkbox_resume_stream">Retomar automaticamente o stream ao retornar ao Moonlight do segundo plano</string>
     
     <!-- Host settings -->
-    <string name="title_screen_combination_mode">Definições de combinação de ecrãs</string>
+    <string name="title_screen_combination_mode">Combinação de ecrãs</string>
     <string name="summary_screen_combination_mode">Controlo de ecrãs do Foundation Sunshine</string>
     <string name="screen_combination_mode_dialog_subtitle">Aplica-se ao controlo de ecrãs do Foundation Sunshine</string>
     <string name="screen_mode_host_default">Seguir anfitrião</string>
-    <string name="screen_mode_no_operation">Modo sem operação</string>
-    <string name="screen_mode_auto_activate">Modo de ativação</string>
-    <string name="screen_mode_primary_streaming">Modo de streaming no ecrã principal</string>
-    <string name="screen_mode_secondary_streaming">Modo de streaming no ecrã secundário</string>
-    <string name="screen_mode_exclusive_streaming">Modo de streaming em ecrã exclusivo</string>
+    <string name="screen_mode_no_operation">Sem ação</string>
+    <string name="screen_mode_auto_activate">Ativar</string>
+    <string name="screen_mode_primary_streaming">Principal</string>
+    <string name="screen_mode_secondary_streaming">Secundário</string>
+    <string name="screen_mode_exclusive_streaming">Exclusivo</string>
     <string name="screen_mode_host_default_desc">Usa a definição do anfitrião Sunshine sem a substituir.</string>
     <string name="screen_mode_no_operation_desc">Mantém a disposição atual dos ecrãs.</string>
     <string name="screen_mode_auto_activate_desc">Ativa o ecrã selecionado para streaming.</string>
@@ -412,8 +396,6 @@
     <string name="summary_perf_overlay_orientation">Escolha a orientação de exibição para estatísticas de desempenho</string>
     <string name="title_perf_overlay_position">Posição do overlay de desempenho</string>
     <string name="summary_perf_overlay_position">Escolha superior/inferior para orientação horizontal, ou quatro posições de canto para vertical</string>
-    <string name="title_reset_perf_overlay_position">Redefinir posição do overlay de desempenho</string>
-    <string name="summary_reset_perf_overlay_position">Redefinir overlay de desempenho para posição predefinida</string>
     <string name="title_perf_overlay_display_items">Itens de exibição do overlay de desempenho</string>
     <string name="summary_perf_overlay_display_items">Selecionar itens de informação para exibir no overlay de desempenho</string>
     <string name="title_checkbox_lock_screen_after_disconnect">Bloquear tela ao desconectar e sair do stream</string>
@@ -462,11 +444,9 @@
     <string name="category_crown_features">Área de recursos Crown</string>
     <string name="title_crown_super_features">Super recursos Crown</string>
     <string name="summary_crown_super_features">Uma solução de botões virtuais na tela. Alterne os botões na tela, as ações rápidas, o modo de toque e as configurações de vibração como perfis nomeados.</string>
-    <string name="title_export_super_config">Exportar configuração</string>
     <string name="summary_export_super_config">Exportar arquivo de configuração de botões personalizados e configurações de streaming</string>
     <string name="title_import_super_config">Importar configuração</string>
     <string name="summary_import_super_config">Importar arquivo de configuração de botões personalizados e configurações de streaming</string>
-    <string name="title_merge_super_config">Mesclar configuração</string>
     <string name="summary_merge_super_config">Mesclar novos botões de configuração na configuração existente</string>
     <string name="crown_toggle_button">Crown</string>
     <string name="crown_mode_normal">Modo normal</string>
@@ -526,7 +506,7 @@
     <string name="tip_hdr_colors">💡 Dica: Ajustar a resolução pode equilibrar qualidade e desempenho, encontre as configurações perfeitas~</string>
     <string name="tip_touch_modes">💡 Dica: Você pode trocar os modos de toque no menu do jogo. Toque multiponto aprimorado é adequado para jogos móveis, modo trackpad é ótimo para trabalho de escritório.</string>
     <string name="tip_custom_keys">💡 Dica: Você pode adicionar combinações de teclas personalizadas, como Ctrl+Shift+Esc para abrir rapidamente o Gerenciador de Tarefas~</string>
-    <string name="tip_performance_overlay">💡 Dica: O overlay de desempenho pode ser arrastado para qualquer posição, toque duplo para alternar entre layouts horizontal e vertical~</string>
+    <string name="tip_performance_overlay">💡 Dica: personalize a sobreposição de desempenho e seus gestos no menu do jogo.</string>
     <string name="tip_audio_config">💡 Dica: Ativar Dolby Atmos ou DTS:X proporciona uma experiência de áudio mais imersiva~</string>
     <string name="tip_external_display">💡 Dica: Ao conectar um display externo, você pode escolher exibir o stream no display externo nas configurações~</string>
     <string name="tip_virtual_display">💡 Dica: A função de display virtual pode criar espaços de exibição independentes, especialmente adequada para cenários de multitarefa~</string>
@@ -637,24 +617,10 @@
     
     <!-- App last settings -->
     <string name="app_last_settings_title">Últimas configurações</string>
-    <string name="app_last_settings_none">Sem últimas configurações</string>
-    <string name="app_last_settings_use_checkbox">Usar últimas configurações</string>
-    <string name="app_last_settings_apply_success">Últimas configurações aplicadas</string>
     <string name="app_last_settings_start_with_last">Iniciado com últimas configurações</string>
     
     <!-- Setting detail strings -->
-    <string name="setting_resolution">Resolução: %1$dx%2$d</string>
-    <string name="setting_fps">Taxa de quadros: %1$dfps</string>
-    <string name="setting_bitrate">Taxa de bits: %1$dkbps</string>
-    <string name="setting_scale">Escala: %1$d%%</string>
-    <string name="setting_format">Codec de vídeo: %1$s</string>
-    <string name="setting_hdr_enabled">HDR: Ativado</string>
-    <string name="setting_mic_enabled">Microfone: %1$dkbps</string>
-    <string name="setting_native_mouse_enabled">Rato nativo: Ativado</string>
     <string name="setting_gyro_sensitivity">Giroscópio: %1$.1fx</string>
-    <string name="setting_bitrate_card_enabled">Cartão de taxa de bits: Ativado</string>
-    <string name="setting_gyro_card_enabled">Cartão de giroscópio: Ativado</string>
-    <string name="setting_QuickKey_card_enabled">Cartão de tecla especial: Ativado</string>
     
     <!-- Time format strings -->
     <string name="time_just_now">Agora mesmo</string>
@@ -670,7 +636,7 @@
     <string name="image_download_failed_with_error">Falha no download da imagem: %1$s</string>
     <string name="image_not_loaded_please_retry">Imagem não carregada, tente novamente mais tarde</string>
     <string name="image_invalid">Imagem inválida</string>
-    <string name="image_saved_successfully">Imagem guardada com sucesso em: Picture/vplus</string>
+    <string name="image_saved_successfully">Imagem guardada com sucesso em: Pictures/vplus</string>
     <string name="image_save_failed_with_error">Falha ao guardar a imagem: %1$s</string>
     <string name="config_save_failed">Falha ao salvar configuração</string>
     <string name="scene_config_applied">Configuração da cena %1$d aplicada: %2$dx%3$d@%4$dFPS %5$.2fMbps %6$s HDR %7$s</string>
@@ -769,4 +735,97 @@
     <string name="mouse_axis_correction_90">Rodar 90 graus</string>
     <string name="mouse_axis_correction_180">Rodar 180 graus</string>
     <string name="mouse_axis_correction_270">Rodar 270 graus</string>
+    <string name="layout_page_device_text_1a70f">Alternar toque</string>
+    <string name="game_menu_perf_metrics">Métricas a apresentar</string>
+    <string name="game_menu_perf_orientation_fixed">Este estilo usa uma disposição fixa. A orientação escolhida aplica-se ao mudar para o estilo Padrão.</string>
+    <string name="game_menu_perf_orientation_docked">A orientação escolhida aplica-se ao sair da disposição acoplada.</string>
+    <string name="game_menu_perf_orientation_portrait">No modo vertical, a disposição é sempre vertical.</string>
+    <string name="perf_sheet_previous_page">Página anterior</string>
+    <string name="perf_sheet_next_page">Página seguinte</string>
+    <string name="perf_sheet_settings">Definições</string>
+    <string name="game_menu_perf_position_reset">Repor posição</string>
+    <string name="game_menu_perf_gestures">Gestos</string>
+    <string name="game_menu_perf_gestures_full">Completo</string>
+    <string name="game_menu_perf_gestures_long_only">Só toque longo</string>
+    <string name="game_menu_perf_gestures_custom">Os gestos atuais são personalizados</string>
+    <string name="game_menu_perf_moon">Fase lunar</string>
+    <string name="crown_config_segment_layout">Esquema</string>
+    <string name="crown_config_segment_touch">Toque</string>
+    <string name="crown_config_segment_feedback">Vibração</string>
+    <string name="toast_absolute_mouse_mode_enabled">Modo de rato absoluto ativado</string>
+    <string name="toast_relative_mouse_mode_enabled">Modo de rato relativo ativado</string>
+    <string name="error_vdd_unsupported">Este host não suporta transmissão para um ecrã virtual.</string>
+    <string name="error_vdd_unavailable">O controlador do ecrã virtual do host não está disponível. Instale ou repare o Foundation Sunshine\'s ZakoVDD no host e tente novamente.</string>
+    <!-- Special key panel: matrix view, reorder, import/share -->
+    <string name="special_key_action_grid">Vista em matriz</string>
+    <string name="special_key_action_list">Vista em lista</string>
+    <string name="special_key_action_add">Adicionar</string>
+    <string name="special_key_action_delete">Eliminar</string>
+    <string name="special_key_action_reorder">Reordenar</string>
+    <string name="special_key_action_done">Concluído</string>
+    <string name="special_key_action_import">Importar</string>
+    <string name="special_key_action_share">Partilhar</string>
+    <string name="special_key_reorder_hint">Toque longo e arraste para reordenar. Comando: A para pegar, direções para mover, A para largar, B para cancelar</string>
+    <string name="special_key_reorder_picked_hint">Pego: prima A para largar, B para cancelar</string>
+    <string name="special_key_empty_hint">Ainda não há teclas especiais. Toque em Adicionar para criar uma.</string>
+    <string name="dialog_title_edit_custom_key">Editar tecla especial</string>
+    <string name="dialog_hint_short_label">Título curto (opcional)</string>
+    <string name="special_key_import_title">Importar teclas especiais</string>
+    <string name="special_key_import_scan">Ler código QR</string>
+    <string name="special_key_import_gallery">Escolher imagem QR</string>
+    <string name="special_key_import_paste">Colar texto</string>
+    <string name="special_key_import_paste_hint">Cola aqui o texto de importação</string>
+    <string name="special_key_import_preview_title">Pré-visualização</string>
+    <string name="special_key_import_preview_count">%1$d teclas</string>
+    <string name="special_key_import_choose_strategy">Escolher modo de importação…</string>
+    <string name="special_key_import_strategy_title">Modo de importação</string>
+    <string name="special_key_import_merge">Unir</string>
+    <string name="special_key_import_merge_description">Mantém as teclas existentes e adiciona apenas as novas</string>
+    <string name="special_key_import_update">Atualizar iguais</string>
+    <string name="special_key_import_update_description">Atualiza entradas com o mesmo nome e códigos</string>
+    <string name="special_key_import_duplicate">Duplicar</string>
+    <string name="special_key_import_duplicate_description">Importa como cópias; nomes iguais permitidos</string>
+    <string name="special_key_import_replace">Substituir tudo</string>
+    <string name="special_key_import_replace_description">Apaga as teclas existentes e importa este pacote (irreversível)</string>
+    <string name="special_key_import_replace_confirm_title">Substituir todas as teclas?</string>
+    <string name="special_key_import_replace_confirm">Substituir todas as teclas especiais existentes</string>
+    <string name="special_key_import_success">Importadas %1$d teclas</string>
+    <string name="special_key_import_invalid">Conteúdo de importação inválido</string>
+    <string name="special_key_import_invalid_empty">O conteúdo de importação está vazio</string>
+    <string name="special_key_import_invalid_json">Conteúdo de importação malformado</string>
+    <string name="special_key_import_invalid_type">Tipo de importação não suportado</string>
+    <string name="special_key_import_invalid_version">Versão do pacote não suportada</string>
+    <string name="special_key_import_invalid_count">Número de teclas do pacote fora do intervalo</string>
+    <string name="special_key_import_invalid_name">Nome vazio ou demasiado longo</string>
+    <string name="special_key_import_invalid_short_label">Título curto demasiado longo</string>
+    <string name="special_key_import_invalid_keys">Cada tecla precisa de 1 a 8 códigos</string>
+    <string name="special_key_import_invalid_keycode">Código de tecla inválido</string>
+    <string name="special_key_import_invalid_qr">Código QR inválido ou danificado</string>
+    <string name="special_key_share_title">Partilhar teclas especiais</string>
+    <string name="special_key_share_all">Partilhar tudo</string>
+    <string name="special_key_share_selected">Partilhar seleção</string>
+    <string name="special_key_share_qr_title">Código QR das teclas especiais</string>
+    <string name="special_key_share_qr_too_large">Conteúdo demasiado grande para um QR; texto de importação copiado</string>
+    <string name="special_key_share_image">Partilhar imagem</string>
+    <string name="special_key_save_image">Guardar na galeria</string>
+    <string name="special_key_copy_text">Copiar texto</string>
+    <string name="special_key_text_copied">Texto copiado</string>
+    <string name="special_key_qr_saved">QR guardado na galeria</string>
+    <string name="special_key_qr_save_failed">Falha ao guardar o QR</string>
+    <string name="special_key_qr_permission_retry">Concede a permissão de armazenamento e tenta novamente</string>
+    <string name="special_key_pack_default_name">Teclas especiais</string>
+    <!-- Special key panel: selection mode & edit hint -->
+    <string name="special_key_selected_count">%1$d selecionadas</string>
+    <string name="special_key_select_all">Selecionar tudo</string>
+    <string name="special_key_delete_success">%1$d teclas eliminadas</string>
+    <string name="special_key_edit_hint">A combinação mantém-se se não a editar</string>
+    <!-- Special key panel: edit mode -->
+    <string name="special_key_action_edit">Editar</string>
+    <string name="special_key_edit_mode_hint">Arraste para ordenar · Toque para editar · − Remover</string>
+    <string name="special_key_key_removed">%1$s removida</string>
+    <!-- Special key panel: remove badge a11y -->
+    <string name="special_key_remove_badge">Remover</string>
+    <!-- Special key panel: import result stats -->
+    <string name="special_key_import_result">%1$d adicionadas, %2$d atualizadas</string>
+    <!-- Special key panel: list edit hint -->
 </resources>

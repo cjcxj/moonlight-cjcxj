@@ -32,16 +32,51 @@ internal data class GameMenuComposeUiState(
     val gyro: GyroCardState,
     val touchPointerSensitivity: TouchPointerSensitivityState,
     val customKeys: List<CustomKeyData>,
+    val microphone: MicrophoneMenuState = MicrophoneMenuState(),
+    val restoreMicrophoneEntry: Boolean = false,
+    val touchpadSensitivity: TouchpadSensitivityState = TouchpadSensitivityState(),
     val quickEditMode: Boolean = false,
+    val specialKeyReorderMode: Boolean = false,
+    val specialKeyPickedIndex: Int = -1,
+    val specialKeySelectMode: Boolean = false,
+    val specialKeyCheckedIndexes: Set<Int> = emptySet(),
     val usbForwardingEnabled: Boolean = false,
     val isSubmenu: Boolean = false,
-    val pageLayout: GameMenuPageLayout = GameMenuPageLayout.STANDARD
+    val pageLayout: GameMenuPageLayout = GameMenuPageLayout.STANDARD,
+    val pageGeneration: Int = 0,
+    val pageFocusRequest: Int = 0,
+    val initialFocusOptionKey: String? = null,
+    val controllerNavigationActive: Boolean = false
 )
 
 internal enum class GameMenuPageLayout {
     STANDARD,
-    TOUCH_MODE
+    SPECIAL_KEYS,
+    TOUCH_MODE,
+    MICROPHONE,
+    PERF_OVERLAY,
+    PERF_METRICS
 }
+
+/** 特殊按键矩阵面板与 GameMenu 之间的事件契约。 */
+internal data class SpecialKeyPanelCallbacks(
+    val onSend: (Int) -> Unit = {},
+    val onAdd: () -> Unit = {},
+    val onDelete: () -> Unit = {},
+    val onEdit: (Int) -> Unit = {},
+    val onReorderToggle: () -> Unit = {},
+    val onPick: (Int) -> Unit = {},
+    val onMove: (Int, Int) -> Unit = { _, _ -> },
+    val onTileTap: (Int) -> Unit = {},
+    val onSelectToggle: () -> Unit = {},
+    val onCheck: (Int) -> Unit = {},
+    val onSelectAll: () -> Unit = {},
+    val onDeleteChecked: () -> Unit = {},
+    val onRemoveKey: (Int) -> Unit = {},
+    val onDragCommit: () -> Unit = {},
+    val onImport: () -> Unit = {},
+    val onShare: () -> Unit = {}
+)
 
 enum class GameMenuOptionPresentation {
     DEFAULT,
@@ -51,14 +86,16 @@ enum class GameMenuOptionPresentation {
 
 internal fun gameMenuChildDialogOption(
     label: String,
-    action: Runnable
+    action: Runnable,
+    focusKey: String? = null
 ) = GameMenu.MenuOption(
     label = label,
     isWithGameFocus = false,
     runnable = action,
     iconKey = null,
     isShowIcon = false,
-    isKeepDialog = true
+    isKeepDialog = true,
+    focusKey = focusKey
 )
 
 internal class GameMenuGuideDismissController {
@@ -82,9 +119,11 @@ internal class GameMenuGuideDismissController {
 
 internal data class GameMenuVisibleCards(
     val bitrate: Boolean,
+    val display: Boolean,
     val audioHaptics: Boolean,
     val gyro: Boolean,
-    val shortcuts: Boolean
+    val shortcuts: Boolean,
+    val waveformHaptics: Boolean
 )
 
 internal data class GameMenuCallbacks(
@@ -96,6 +135,7 @@ internal data class GameMenuCallbacks(
     val onCrownToggle: () -> Unit,
     val onEditOpacity: (GameMenuOpacityAnchor) -> Unit,
     val onOptionClick: (GameMenu.MenuOption) -> Unit,
+    val onTouchInteraction: () -> Unit = {},
     val onInlineToggle: (GameMenu.InlineControl.Toggle) -> Unit,
     val onSegmentClick: (GameMenu.SegmentOption) -> Unit,
     val onEmptySuperCommandClick: () -> Unit,
@@ -107,7 +147,16 @@ internal data class GameMenuCallbacks(
     val onEditCards: () -> Unit,
     val onBitrateProgress: (Float) -> Boolean,
     val onBitrateApply: () -> Unit,
+    val onBitrateAdaptive: (Boolean) -> Unit,
+    val onAbrMode: (String) -> Unit,
     val onBitrateHapticMode: () -> Unit,
+    val onDisplaySettingsInfo: () -> Unit = {},
+    val onAdaptiveBitrateInfo: () -> Unit = {},
+    val onOpenResolutionSheet: () -> Unit = {},
+    val onOpenFrameRateSheet: () -> Unit = {},
+    val onOpenScreenModeSheet: () -> Unit = {},
+    val onSetDisplayScale: (Int) -> Unit = {},
+    val onRefreshDisplayScale: () -> Unit = {},
     val onAudioHapticsEnabled: (Boolean) -> Unit,
     val onAudioHapticsStrength: (Float) -> Boolean,
     val onAudioHapticsStrengthFinished: () -> Unit,
@@ -127,5 +176,12 @@ internal data class GameMenuCallbacks(
     val onApplyTouchPointerSensitivityPreset: (String) -> Unit,
     val onManageTouchPointerSensitivityPresets: () -> Unit,
     val onCustomKey: (CustomKeyData) -> Unit,
-    val onWaveformTest: (Int, Boolean) -> Unit = { _, _ -> }
+    val onWaveformTest: (Int, Boolean) -> Unit = { _, _ -> },
+    val onMicrophoneInput: (String) -> Unit = {},
+    val onMicrophoneScrollReady: (((Float) -> Unit)?) -> Unit = {},
+    val onTouchpadSensitivity: (TouchpadPresetField, Float) -> Boolean = { _, _ -> false },
+    val onTouchpadSensitivityFinished: () -> Unit = {},
+    val onSaveTouchpadPreset: () -> Unit = {},
+    val onApplyTouchpadPreset: (String) -> Unit = {},
+    val onManageTouchpadPresets: () -> Unit = {}
 )
