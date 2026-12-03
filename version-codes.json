@@ -1,0 +1,9 @@
+{
+  "assignments": {
+    "v12.17-rc.1": {
+      "commit": "f9d64cd1628bba3bb98d13f01ce673a8440b4d97",
+      "versionCode": 121531009
+    }
+  },
+  "schema": 1
+}
