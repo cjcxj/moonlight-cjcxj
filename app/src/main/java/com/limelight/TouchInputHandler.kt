@@ -348,7 +348,9 @@ class TouchInputHandler(private val game: Game) {
 
                 navigationButtons.update(buttonState)
                 lastButtonState = buttonState
-                game.cursorServiceManager.hideTouchCursor()
+                if (!game.cursorServiceManager.isDesktopCursorOverlayActive()) {
+                    game.cursorServiceManager.hideTouchCursor()
+                }
                 return true
             }
         }
@@ -928,8 +930,16 @@ class TouchInputHandler(private val game: Game) {
             eventX = event.getX(0)
             eventY = event.getY(0)
         } else {
-            eventX = event.getX(0) - activeStreamView.x
-            eventY = event.getY(0) - activeStreamView.y
+            // 鼠标 hover 会派发给指针下的任意可交互子视图（麦克风按钮、菜单层等），
+            // event.getX() 是那个视图的局部坐标，减去 streamView.x 会得到错误位置，
+            // 表现为光标突然跳到某个固定点。改用屏幕坐标换算，坐标轴按 streamView
+            // 的缩放还原（与 touchedView == streamView 时的局部坐标口径一致）。
+            val loc = IntArray(2)
+            activeStreamView.getLocationOnScreen(loc)
+            val scaleX = activeStreamView.scaleX.takeIf { it > 0f } ?: 1f
+            val scaleY = activeStreamView.scaleY.takeIf { it > 0f } ?: 1f
+            eventX = (event.rawX - loc[0]) / scaleX
+            eventY = (event.rawY - loc[1]) / scaleY
         }
 
         val isStylus = pointerZeroIsStylus(event.pointerCount) { event.getToolType(it) }
@@ -972,6 +982,8 @@ class TouchInputHandler(private val game: Game) {
         }
 
         game.conn?.sendMousePosition(eventX.toInt().toShort(), eventY.toInt().toShort(), activeStreamView.width.toShort(), activeStreamView.height.toShort())
+        // 外接鼠标桌面模式由覆盖层绘制光标（系统指针已隐藏），鼠标事件直接驱动它
+        game.cursorServiceManager.showTouchCursorAt(eventX, eventY)
     }
 
     // ---- Touch/Pen 事件发送 ----

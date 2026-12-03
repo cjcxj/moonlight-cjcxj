@@ -74,8 +74,9 @@ class CursorView : View {
     }
 
     fun updateCursorPosition(x: Float, y: Float) {
-        this.cursorX = x
-        this.cursorY = y
+        // 视图已布局时把光标钳在画面内：外接鼠标/触摸事件可能把坐标带到画面外
+        this.cursorX = if (width > 0) x.coerceIn(0f, (width - 1).toFloat()) else x
+        this.cursorY = if (height > 0) y.coerceIn(0f, (height - 1).toFloat()) else y
         invalidate()
     }
 

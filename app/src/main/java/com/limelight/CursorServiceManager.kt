@@ -109,6 +109,10 @@ class CursorServiceManager(
     /** 所有相对触控上下文共享的本地光标渲染器（主机只有一个光标，位置必须唯一）。 */
     private var localCursorRenderer: LocalCursorRenderer? = null
 
+    /** 最近一次覆盖层光标位置（进入桌面模式时立即按它显示，避免等第一帧鼠标事件） */
+    private var lastTouchCursorX = Float.NaN
+    private var lastTouchCursorY = Float.NaN
+
     /** 最近一次收到的光标图案，触摸光标 overlay 直接复用 */
     private var lastCursorBitmap: Bitmap? = null
     private var lastCursorHotX = 0
@@ -441,6 +445,8 @@ class CursorServiceManager(
     fun showTouchCursorAt(x: Float, y: Float) {
         if (!prefConfig.usesSystemMousePointer || externalDisplayActive || cursorOverlay == null) return
 
+        lastTouchCursorX = x
+        lastTouchCursorY = y
         touchCursorVisible = true
         val bmp = lastCursorBitmap
         if (bmp != null) {
@@ -459,6 +465,65 @@ class CursorServiceManager(
         cursorOverlay?.hide()
         if (!(Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && prefConfig.usesSystemMousePointer)) {
             cursorOverlay?.resetToDefault()
+        }
+    }
+
+    /**
+     * 外接鼠标 + 远程桌面模式：隐藏系统指针，改由覆盖层绘制宿主光标。
+     * 系统指针可以移出视频画面，捕获切换后还会退回安卓默认箭头；
+     * 覆盖层始终留在画面内，样式直接取缓存的主机光标。
+     */
+    private fun usesDesktopCursorOverlay(): Boolean =
+        prefConfig.usesSystemMousePointer && !externalDisplayActive && cursorOverlay != null
+
+    /** 桌面模式是否由覆盖层绘制光标（此时鼠标移动应保留覆盖层，不能再隐藏）。 */
+    fun isDesktopCursorOverlayActive(): Boolean = usesDesktopCursorOverlay()
+
+    /** 进入/刷新桌面光标呈现：覆盖层模式隐藏系统箭头，退出时恢复。 */
+    private fun applyDesktopCursorPresentation() {
+        if (usesDesktopCursorOverlay()) {
+            uiCallback.runOnUi {
+                if (!uiCallback.isActivityAlive()) return@runOnUi
+                try {
+                    val nullIcon = PointerIcon.getSystemIcon(
+                        streamView.context, PointerIcon.TYPE_NULL
+                    )
+                    streamView.pointerIcon = nullIcon
+                    // 整个窗口隐藏系统箭头：指针移出画面时也不露出安卓默认样式，
+                    // 画面内由覆盖层绘制宿主光标。
+                    streamView.rootView?.pointerIcon = nullIcon
+                    // 有上次位置就立即显示，不用等第一帧鼠标事件
+                    if (!lastTouchCursorX.isNaN()) {
+                        showTouchCursorAt(lastTouchCursorX, lastTouchCursorY)
+                    }
+                } catch (_: Exception) {}
+            }
+        } else {
+            hideTouchCursor()
+            uiCallback.runOnUi {
+                if (!uiCallback.isActivityAlive()) return@runOnUi
+                try {
+                    streamView.rootView?.pointerIcon = null
+                } catch (_: Exception) {}
+            }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && prefConfig.usesSystemMousePointer) {
+                applyHostPointerIcon()
+            }
+        }
+    }
+
+    /** 系统指针模式（外接屏/无覆盖层）下立即恢复缓存的宿主光标样式，避免退回安卓默认箭头。 */
+    private fun applyHostPointerIcon() {
+        val bmp = lastCursorBitmap
+        uiCallback.runOnUi {
+            if (!uiCallback.isActivityAlive()) return@runOnUi
+            try {
+                streamView.pointerIcon = if (bmp != null) {
+                    PointerIcon.create(bmp, lastCursorHotX.toFloat(), lastCursorHotY.toFloat())
+                } else {
+                    PointerIcon.getSystemIcon(streamView.context, PointerIcon.TYPE_ARROW)
+                }
+            } catch (_: Exception) {}
         }
     }
 
@@ -722,6 +787,7 @@ class CursorServiceManager(
     fun refreshCursorMode() {
         refreshLocalCursorState(prefConfig.enableLocalCursorRendering)
         syncCursorWithStream()
+        applyDesktopCursorPresentation()
     }
 
     /**
@@ -799,10 +865,19 @@ class CursorServiceManager(
             return
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && prefConfig.usesSystemMousePointer) {
-            try {
-                val pointerIcon = PointerIcon.create(bitmap, hotX.toFloat(), hotY.toFloat())
-                streamView.pointerIcon = pointerIcon
-            } catch (_: Exception) {}
+            if (usesDesktopCursorOverlay()) {
+                // 桌面覆盖层模式：样式直接喂给覆盖层，系统指针保持隐藏
+                cursorOverlay?.setCursorBitmap(bitmap, hotX, hotY)
+            } else {
+                uiCallback.runOnUi {
+                    if (!uiCallback.isActivityAlive()) return@runOnUi
+                    try {
+                        streamView.pointerIcon = PointerIcon.create(
+                            bitmap, hotX.toFloat(), hotY.toFloat()
+                        )
+                    } catch (_: Exception) {}
+                }
+            }
             if (touchCursorVisible) {
                 cursorOverlay?.setCursorBitmap(bitmap, hotX, hotY)
             }
