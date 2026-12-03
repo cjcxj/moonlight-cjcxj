@@ -154,7 +154,11 @@ def select_previous(releases, tag, prerelease):
             raise ValueError(f'cannot compare history for {name} and {tag}')
     if candidates:
         raise ValueError('no older published release is an ancestor of the current tag')
-    if any(not release.get('draft') and release.get('published_at') for release in releases):
+    published = [release for release in releases
+                 if not release.get('draft') and release.get('published_at')]
+    # 旧式发布用中文描述命名（如“问题修复”），没有版本号可比：
+    # 没有语义化发布基线时按首个语义化版本处理，不再拒绝发版。
+    if any(version(release['tag_name']) is not None for release in published):
         raise ValueError('published releases exist but no eligible earlier baseline was found')
     return None
 
