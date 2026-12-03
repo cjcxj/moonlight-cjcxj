@@ -292,11 +292,13 @@ class ConnectionCallbackHandler(private val game: Game) {
         // 1. 获取并保存 IP (存到全局变量)
         game.currentHostAddress = game.intent.getStringExtra(Game.EXTRA_HOST)
 
-        // 2. 按需启动旁路通道服务（本地光标渲染样式、显示控制依赖此 socket）。
+        // 2. 按需启动旁路通道服务（本地光标渲染样式、显示控制、键盘防遮挡依赖此 socket）。
         //    必须放在 currentHostAddress 赋值之后 —— 服务启动需要主机地址。
-        //    合并自旁路服务分支的原调用；条件：本地光标渲染已开启且处于触摸板模式。
+        //    条件：本地光标渲染已开启且处于触摸板模式；或键盘防遮挡已开启
+        //    （它靠 CmdID=2 文本光标包定位 PC 插入符，没有 socket 就静默失效）。
         game.cursorServiceManager.updateServiceState(
-            game.prefConfig.enableLocalCursorRendering && game.prefConfig.touchscreenTrackpad,
+            (game.prefConfig.enableLocalCursorRendering && game.prefConfig.touchscreenTrackpad) ||
+                game.prefConfig.enableKeyboardViewLift,
             game.currentHostAddress
         )
 

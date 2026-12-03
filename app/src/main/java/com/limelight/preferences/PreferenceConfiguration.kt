@@ -688,6 +688,7 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
         private const val ENABLE_LOCAL_CURSOR_RENDERING_PREF_STRING = "pref_enable_local_cursor_rendering"
         private const val SIDEBAND_TOKEN_PREF_STRING = "pref_sideband_token"
         private const val ENABLE_KEYBOARD_VIEW_LIFT_PREF_STRING = "pref_enable_keyboard_view_lift"
+        private const val LEGACY_IME_AVOID_TEXT_CARET_PREF_STRING = "pref_ime_avoid_text_caret"
         private const val KEYBOARD_HEIGHT_THRESHOLD_PREF_STRING = "seekbar_keyboard_height_threshold"
         private const val OPTIMIZE_HARDWARE_TOUCHPAD_PREF_STRING = "checkbox_optimize_hardware_touchpad"
         private const val HARDWARE_TOUCHPAD_POINTER_SPEED_PREF_STRING = "seekbar_hardware_touchpad_pointer_speed"
@@ -1655,7 +1656,13 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
             config.doubleTapTimeThreshold = prefs.getInt(DOUBLE_TAP_TIME_THRESHOLD_PREF_STRING, DEFAULT_DOUBLE_TAP_TIME_THRESHOLD)
             config.enableLocalCursorRendering = prefs.getBoolean(ENABLE_LOCAL_CURSOR_RENDERING_PREF_STRING, DEFAULT_ENABLE_LOCAL_CURSOR_RENDERING)
             config.sidebandToken = (prefs.getString(SIDEBAND_TOKEN_PREF_STRING, "") ?: "").trim()
-            config.enableKeyboardViewLift = prefs.getBoolean(ENABLE_KEYBOARD_VIEW_LIFT_PREF_STRING, false)
+            // 旧版开关键是 pref_ime_avoid_text_caret（默认开，无界面键名迁移）。
+            // 升级用户只留下旧键时沿用旧值，避免功能在合并上游后静默消失。
+            config.enableKeyboardViewLift = if (prefs.contains(ENABLE_KEYBOARD_VIEW_LIFT_PREF_STRING)) {
+                prefs.getBoolean(ENABLE_KEYBOARD_VIEW_LIFT_PREF_STRING, false)
+            } else {
+                prefs.getBoolean(LEGACY_IME_AVOID_TEXT_CARET_PREF_STRING, false)
+            }
             config.keyboardHeightThreshold = prefs.getInt(KEYBOARD_HEIGHT_THRESHOLD_PREF_STRING, 55)
             config.optimizeHardwareTouchpad = prefs.getBoolean(OPTIMIZE_HARDWARE_TOUCHPAD_PREF_STRING, DEFAULT_OPTIMIZE_HARDWARE_TOUCHPAD)
             config.hardwareTouchpadPointerSpeedPercent = prefs.getInt(
