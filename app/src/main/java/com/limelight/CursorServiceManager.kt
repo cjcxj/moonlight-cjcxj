@@ -9,6 +9,7 @@ import android.util.LruCache
 import android.view.Gravity
 import android.view.PointerIcon
 import android.widget.FrameLayout
+import androidx.annotation.RequiresApi
 import com.limelight.binding.input.touch.LocalCursorRenderer
 import com.limelight.binding.input.touch.RelativeTouchContext
 import com.limelight.binding.input.touch.TouchContext
@@ -481,6 +482,11 @@ class CursorServiceManager(
 
     /** 进入/刷新桌面光标呈现：覆盖层模式隐藏系统箭头，退出时恢复。 */
     private fun applyDesktopCursorPresentation() {
+        // View.pointerIcon / PointerIcon 都是 API 24+：低版本只保留覆盖层路径
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            hideTouchCursor()
+            return
+        }
         if (usesDesktopCursorOverlay()) {
             uiCallback.runOnUi {
                 if (!uiCallback.isActivityAlive()) return@runOnUi
@@ -513,6 +519,7 @@ class CursorServiceManager(
     }
 
     /** 系统指针模式（外接屏/无覆盖层）下立即恢复缓存的宿主光标样式，避免退回安卓默认箭头。 */
+    @RequiresApi(Build.VERSION_CODES.N)
     private fun applyHostPointerIcon() {
         val bmp = lastCursorBitmap
         uiCallback.runOnUi {

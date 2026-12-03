@@ -1384,6 +1384,7 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
             LEGACY_DISABLE_FRAME_DROP_PREF_STRING,
             LEGACY_VIBRATE_FALLBACK_PREF_STRING,
             ENABLE_LOCAL_CURSOR_RENDERING_PREF_STRING,
+            LEGACY_IME_AVOID_TEXT_CARET_PREF_STRING,
             THREE_FINGER_PAN_ZOOM_PREF_STRING,
             ENABLE_JITTER_MONITOR_STRING,
             PERF_OVERLAY_LOCKED_STRING,
