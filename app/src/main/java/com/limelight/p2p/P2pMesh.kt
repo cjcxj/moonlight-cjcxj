@@ -71,13 +71,16 @@ object P2pMesh {
 
     fun token(ctx: Context): String = prefs(ctx).getString("token", "").orEmpty()
 
+    fun targetIp(ctx: Context): String = prefs(ctx).getString("target_ip", "").orEmpty()
+
     fun enabled(ctx: Context): Boolean = prefs(ctx).getBoolean("enabled", false)
 
-    fun save(ctx: Context, server: String, room: String, token: String, enabled: Boolean) {
+    fun save(ctx: Context, server: String, room: String, token: String, targetIp: String, enabled: Boolean) {
         prefs(ctx).edit()
             .putString("server", server.trim())
             .putString("room", room.trim())
             .putString("token", token.trim())
+            .putString("target_ip", targetIp.trim())
             .putBoolean("enabled", enabled)
             .apply()
     }
@@ -108,6 +111,52 @@ object P2pMesh {
 
     fun stop() {
         scope.launch { lifecycle.withLock { stopLocked() } }
+    }
+
+    fun isConfigured(ctx: Context): Boolean =
+        enabled(ctx) && server(ctx).isNotEmpty() && room(ctx).isNotEmpty()
+
+    /**
+     * On-demand bring-up, the shape the upstream strict-direct runtime uses:
+     * called when the user opens a host and no direct route works. Joins the
+     * room, waits for the peer, prefers the member whose announced name matches
+     * the Moonlight host name, and starts the loopback proxy. Returns false on
+     * timeout so the caller can fall back to the normal route selection.
+     */
+    suspend fun ensureForHost(hostName: String): Boolean = lifecycle.withLock {
+        if (proxyReady) return true
+        val ctx = appContext ?: return false
+        if (!isConfigured(ctx)) return false
+        if (session == null) {
+            restartLocked(server(ctx), room(ctx), ctx)
+        }
+        var waited = 0
+        while (waited < 20_000) {
+            val s = session
+            if (s == null) return false
+            val vip = runCatching { s.localIP() }.getOrNull().orEmpty()
+            if (vip.isNotEmpty()) {
+                val pick = selectTarget(s, vip, hostName)
+                if (pick.isNotEmpty()) {
+                    try {
+                        s.attachNetstack(1280L)
+                        s.startStreamProxy(pick)
+                        proxyReady = true
+                        _state.value = UiState(
+                            Status.ONLINE, localIp = vip, targetIp = pick,
+                            message = "串流通道就绪：127.0.0.1 → $pick",
+                        )
+                        Log.i(TAG, "on-demand proxy 127.0.0.1 -> $pick (host $hostName)")
+                        return true
+                    } catch (e: Exception) {
+                        Log.w(TAG, "on-demand proxy failed", e)
+                    }
+                }
+            }
+            kotlinx.coroutines.delay(500)
+            waited += 500
+        }
+        false
     }
 
     private suspend fun restartLocked(server: String, room: String, ctx: Context) {
@@ -168,22 +217,51 @@ object P2pMesh {
         }
     }
 
-    private suspend fun ensureProxy(s: Session) {
-        if (proxyReady) return
-        val vip = runCatching { s.localIP() }.getOrNull().orEmpty()
-        if (vip.isEmpty()) return
-        val count = runCatching { s.memberCount() }.getOrDefault(0L)
-        var target = ""
+    /**
+     * Picks the streaming peer. A configured target virtual IP wins and is the
+     * only acceptable peer (the caller keeps waiting for it); otherwise the
+     * member whose announced name matches the Moonlight host name, then the
+     * first other member.
+     */
+    private fun selectTarget(s: Session, vip: String, hostName: String = ""): String {
+        val configured = appContext?.let { targetIp(it) }.orEmpty()
+        if (configured.isNotEmpty() && configured != vip) {
+            var i = 0L
+            val count = runCatching { s.memberCount() }.getOrDefault(0L)
+            while (i < count) {
+                val ip = runCatching { s.memberAt(i) }.getOrNull()?.getVirtualIP().orEmpty()
+                if (ip == configured) return configured
+                i++
+            }
+            return ""
+        }
+        val want = hostName.trim().lowercase()
+        var firstOther = ""
+        var named = ""
         var i = 0L
+        val count = runCatching { s.memberCount() }.getOrDefault(0L)
         while (i < count) {
             val m = runCatching { s.memberAt(i) }.getOrNull()
             val ip = m?.getVirtualIP().orEmpty()
             if (ip.isNotEmpty() && ip != vip) {
-                target = ip
-                break
+                if (firstOther.isEmpty()) firstOther = ip
+                val nm = m?.getName().orEmpty().lowercase()
+                if (named.isEmpty() && want.isNotEmpty() && nm.isNotEmpty() &&
+                    (nm == want || nm.contains(want) || want.contains(nm))
+                ) {
+                    named = ip
+                }
             }
             i++
         }
+        return named.ifEmpty { firstOther }
+    }
+
+    private suspend fun ensureProxy(s: Session) {
+        if (proxyReady) return
+        val vip = runCatching { s.localIP() }.getOrNull().orEmpty()
+        if (vip.isEmpty()) return
+        val target = selectTarget(s, vip)
         if (target.isEmpty()) {
             _state.value = UiState(Status.CONNECTING, localIp = vip, message = "已入房，等待对端节点…")
             return
