@@ -96,6 +96,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.isActive
@@ -692,6 +693,27 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         val toolbarMenuButton = findViewById<ImageButton>(R.id.pcToolbarMenuButton)
 
         refreshAccentTintedToolbarIcons()
+        val p2pStatus = findViewById<TextView>(R.id.p2pStatusBar)
+        uiScope.launch {
+            com.limelight.p2p.P2pMesh.state.collectLatest { st ->
+                if (st.status == com.limelight.p2p.P2pMesh.Status.OFF) {
+                    p2pStatus.visibility = View.GONE
+                } else {
+                    p2pStatus.visibility = View.VISIBLE
+                    p2pStatus.text = when (st.status) {
+                        com.limelight.p2p.P2pMesh.Status.ONLINE -> "P2P 已就绪 · 目标 ${st.targetIp}"
+                        com.limelight.p2p.P2pMesh.Status.CONNECTING -> "P2P ${st.message}"
+                        com.limelight.p2p.P2pMesh.Status.ERROR -> "P2P 异常：${st.message}"
+                        else -> ""
+                    }
+                    p2pStatus.setTextColor(when (st.status) {
+                        com.limelight.p2p.P2pMesh.Status.ONLINE -> 0xFF2E7D32.toInt()
+                        com.limelight.p2p.P2pMesh.Status.CONNECTING -> 0xFF8D6E63.toInt()
+                        else -> 0xFFC62828.toInt()
+                    })
+                }
+            }
+        }
         settingsButton.setOnClickListener { startActivity(Intent(this, StreamSettings::class.java)) }
         settingsButton.setOnLongClickListener {
             startActivity(Intent(this, com.limelight.p2p.P2pSettingsActivity::class.java))
@@ -2464,6 +2486,30 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
     }
 
     private fun doAppList(computer: ComputerDetails, newlyPaired: Boolean, showHiddenGames: Boolean) {
+        // On-demand P2P, upstream strict-direct shape: when a mesh is
+        // configured but not yet up, bring the tunnel up first and then open
+        // the app list over loopback. Falls back to normal route selection.
+        if (!com.limelight.p2p.P2pRouting.active() && com.limelight.p2p.P2pMesh.isConfigured(this)) {
+            val spinner = SpinnerDialog.displayDialog(this,
+                    "正在建立 P2P 通道",
+                    "正在入房并打洞到 ${computer.name}…",
+                    false)
+            uiScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    com.limelight.p2p.P2pMesh.ensureForHost(computer.name ?: "")
+                }
+                spinner.dismiss()
+                if (!inForeground || isFinishing || isDestroyed) {
+                    return@launch
+                }
+                if (ok) {
+                    openAppList(computer, newlyPaired, showHiddenGames)
+                } else {
+                    withHostRoute(computer) { openVerifiedAppList(it, newlyPaired, showHiddenGames) }
+                }
+            }
+            return
+        }
         withHostRoute(computer) { openVerifiedAppList(it, newlyPaired, showHiddenGames) }
     }
 
