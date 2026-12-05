@@ -124,9 +124,21 @@ object P2pMesh {
      * timeout so the caller can fall back to the normal route selection.
      */
     suspend fun ensureForHost(hostName: String): Boolean = lifecycle.withLock {
-        if (proxyReady) return true
         val ctx = appContext ?: return false
         if (!isConfigured(ctx)) return false
+        if (proxyReady) {
+            val s = session
+            if (s != null) {
+                val vip = runCatching { s.localIP() }.getOrNull().orEmpty()
+                val pick = if (vip.isEmpty()) "" else selectTarget(s, vip, hostName)
+                if (pick.isNotEmpty() && pick == _state.value.targetIp) {
+                    return true
+                }
+                // Already serving another host: point the proxy at this one.
+                runCatching { s.stopStreamProxy() }
+            }
+            proxyReady = false
+        }
         if (session == null) {
             restartLocked(server(ctx), room(ctx), ctx)
         }
