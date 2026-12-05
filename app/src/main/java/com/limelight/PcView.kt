@@ -751,6 +751,23 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
             toggleUnpairedDevices()
         }
 
+        val p2pState = com.limelight.p2p.P2pMesh.state.value
+        addToolbarMenuItem(
+            menu,
+            R.drawable.ic_network_control,
+            "P2P 串流通道",
+            when (p2pState.status) {
+                com.limelight.p2p.P2pMesh.Status.ONLINE -> "已就绪可用 · 目标 ${p2pState.targetIp}"
+                com.limelight.p2p.P2pMesh.Status.CONNECTING -> "正在接入/打洞…"
+                com.limelight.p2p.P2pMesh.Status.ERROR -> p2pState.message
+                com.limelight.p2p.P2pMesh.Status.OFF -> "未启用 · 点此配置"
+            },
+            accent = p2pState.status == com.limelight.p2p.P2pMesh.Status.ONLINE,
+        ) {
+            popup.dismiss()
+            startActivity(Intent(this, com.limelight.p2p.P2pSettingsActivity::class.java))
+        }
+
         addToolbarMenuItem(
             menu,
             R.drawable.ic_theme_mode,

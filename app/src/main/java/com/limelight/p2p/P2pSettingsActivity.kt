@@ -8,9 +8,22 @@ import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
 import com.limelight.ui.ThemedActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 /** Minimal settings for the embedded mesh: signalling server, room, on/off. */
 class P2pSettingsActivity : ThemedActivity() {
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -47,6 +60,15 @@ class P2pSettingsActivity : ThemedActivity() {
             text = P2pMesh.state.value.message
             textSize = 13f
             setPadding(0, pad(12), 0, pad(8))
+        }
+        scope.launch {
+            P2pMesh.state.collectLatest { st ->
+                status.text = buildString {
+                    append(st.message)
+                    if (st.localIp.isNotEmpty()) append("\n本机虚拟 IP：${st.localIp}")
+                    if (st.targetIp.isNotEmpty()) append(" · 串流目标：${st.targetIp}")
+                }
+            }
         }
         val apply = Button(this).apply {
             text = "保存并应用"
