@@ -86,7 +86,7 @@ android {
         ndk.debugSymbolLevel = 'FULL'
 
         ndk {
-            def supportedAbis = ['arm64-v8a', 'armeabi-v7a']
+            def supportedAbis = ['arm64-v8a']
             if (enableX86TestAbi) {
                 supportedAbis += 'x86'
             }

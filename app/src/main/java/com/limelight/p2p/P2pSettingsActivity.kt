@@ -52,6 +52,10 @@ class P2pSettingsActivity : ThemedActivity() {
             this.hint = "房间名"
             setText(P2pMesh.room(this@P2pSettingsActivity))
         }
+        val token = EditText(this).apply {
+            this.hint = "房间口令（服务器开了鉴权时填，可留空）"
+            setText(P2pMesh.token(this@P2pSettingsActivity))
+        }
         val enabled = Switch(this).apply {
             text = "启用（打开 Moonlight 时自动接入）"
             isChecked = P2pMesh.enabled(this@P2pSettingsActivity)
@@ -81,7 +85,7 @@ class P2pSettingsActivity : ThemedActivity() {
                 status.text = "启用前请填写服务器与房间"
                 return@setOnClickListener
             }
-            P2pMesh.save(this, s, r, on)
+            P2pMesh.save(this, s, r, token.text.toString(), on)
             if (on) {
                 P2pSessionService.start(this)
                 status.text = "已保存，正在接入…"
@@ -96,6 +100,7 @@ class P2pSettingsActivity : ThemedActivity() {
         root.addView(intro)
         root.addView(server)
         root.addView(room)
+        root.addView(token)
         root.addView(enabled)
         root.addView(status)
         root.addView(apply)

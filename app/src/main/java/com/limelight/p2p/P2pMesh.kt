@@ -69,12 +69,15 @@ object P2pMesh {
 
     fun room(ctx: Context): String = prefs(ctx).getString("room", "").orEmpty()
 
+    fun token(ctx: Context): String = prefs(ctx).getString("token", "").orEmpty()
+
     fun enabled(ctx: Context): Boolean = prefs(ctx).getBoolean("enabled", false)
 
-    fun save(ctx: Context, server: String, room: String, enabled: Boolean) {
+    fun save(ctx: Context, server: String, room: String, token: String, enabled: Boolean) {
         prefs(ctx).edit()
             .putString("server", server.trim())
             .putString("room", room.trim())
+            .putString("token", token.trim())
             .putBoolean("enabled", enabled)
             .apply()
     }
@@ -108,6 +111,7 @@ object P2pMesh {
     }
 
     private suspend fun restartLocked(server: String, room: String, ctx: Context) {
+        val token = token(ctx)
         stopLocked()
         _state.value = UiState(Status.CONNECTING, message = "正在接入房间 #$room…")
         try {
@@ -116,7 +120,7 @@ object P2pMesh {
                 setSTUNAddr(server)
                 setDeviceID(deviceId(ctx))
                 setSTUNSecondaries("")
-                setToken("")
+                setToken(token)
                 setAuthUser("")
                 setAuthSecret("")
                 setTLS(false)
