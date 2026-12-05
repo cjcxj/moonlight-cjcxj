@@ -934,8 +934,22 @@ class ComputerManagerService : Service() {
     private suspend fun readEndpoint(
         host: ComputerDetails, route: HostRoute, generation: Int, pairEpoch: Long
     ): ComputerDetails? {
-        val endpoint = route.endpoint
-        val key = EndpointRequest(generation, pairEpoch, host.uuid, host.serverCert, endpoint, route.httpsPort,
+        // Paired hosts are polled through the embedded mesh's loopback proxy
+        // while it is up, so a host that is unreachable directly still shows
+        // online and its serverinfo drives the normal state machine.
+        val effectiveRoute = if (com.limelight.p2p.P2pRouting.active() &&
+            host.pairState == PairingManager.PairState.PAIRED
+        ) {
+            HostRoute(
+                RouteEndpoint(com.limelight.p2p.P2pRouting.LOOPBACK, com.limelight.p2p.P2pRouting.HTTP_PORT),
+                httpsPort = com.limelight.p2p.P2pRouting.HTTPS_PORT,
+                sources = route.sources,
+            )
+        } else {
+            route
+        }
+        val endpoint = effectiveRoute.endpoint
+        val key = EndpointRequest(generation, pairEpoch, host.uuid, host.serverCert, endpoint, effectiveRoute.httpsPort,
             host.routePortVersions[endpoint] ?: 0L)
         val likelyOnline = host.state == ComputerDetails.State.ONLINE && host.activeAddress == endpoint.asTuple()
         return endpointProbes.request(key) {
@@ -1321,10 +1335,18 @@ class ComputerManagerService : Service() {
 
         private fun getHttpClient(request: RouteInspection, route: HostRoute): NvHTTP {
             val host = request.host
-            val address = route.endpoint.asTuple()
+            val p2p = com.limelight.p2p.P2pRouting.active()
+            val address = if (p2p) {
+                ComputerDetails.AddressTuple(
+                    com.limelight.p2p.P2pRouting.LOOPBACK, com.limelight.p2p.P2pRouting.HTTP_PORT
+                )
+            } else {
+                route.endpoint.asTuple()
+            }
+            val httpsPort = if (p2p) com.limelight.p2p.P2pRouting.HTTPS_PORT else route.httpsPort
             val timeout = timeoutManager?.getDynamicTimeoutConfig(
                 RouteHealthKey(request.generation, host.uuid, route.endpoint))
-            val key = AppListClientKey(address, route.httpsPort, host.routePortVersions[route.endpoint],
+            val key = AppListClientKey(address, httpsPort, host.routePortVersions[route.endpoint],
                 host.serverCert, toNvHttpTimeoutConfig(timeout))
             httpClient?.let { (cachedKey, client) -> if (cachedKey == key) return client }
             return NvHTTP(address, key.httpsPort, idManager.uniqueId, "", key.certificate,

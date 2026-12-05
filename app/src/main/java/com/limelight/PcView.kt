@@ -693,6 +693,10 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
 
         refreshAccentTintedToolbarIcons()
         settingsButton.setOnClickListener { startActivity(Intent(this, StreamSettings::class.java)) }
+        settingsButton.setOnLongClickListener {
+            startActivity(Intent(this, com.limelight.p2p.P2pSettingsActivity::class.java))
+            true
+        }
 
         aboutButton?.setOnClickListener { AboutDialogLauncher.show(this) }
         easyTierButton?.setOnClickListener { showEasyTierControlDialog() }
@@ -2482,9 +2486,19 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         i.putExtra(AppView.SHOW_HIDDEN_APPS_EXTRA, showHiddenGames)
 
         if (computer.activeAddress != null) {
-            i.putExtra(AppView.SELECTED_ADDRESS_EXTRA, computer.activeAddress?.address)
-            i.putExtra(AppView.SELECTED_PORT_EXTRA, computer.activeAddress!!.port)
-            i.putExtra(AppView.SELECTED_HTTPS_PORT_EXTRA, computer.httpsPort)
+            val p2p = com.limelight.p2p.P2pRouting.active()
+            i.putExtra(
+                AppView.SELECTED_ADDRESS_EXTRA,
+                if (p2p) com.limelight.p2p.P2pRouting.LOOPBACK else computer.activeAddress?.address
+            )
+            i.putExtra(
+                AppView.SELECTED_PORT_EXTRA,
+                if (p2p) com.limelight.p2p.P2pRouting.HTTP_PORT else computer.activeAddress!!.port
+            )
+            i.putExtra(
+                AppView.SELECTED_HTTPS_PORT_EXTRA,
+                if (p2p) com.limelight.p2p.P2pRouting.HTTPS_PORT else computer.httpsPort
+            )
         }
 
         startActivity(i)

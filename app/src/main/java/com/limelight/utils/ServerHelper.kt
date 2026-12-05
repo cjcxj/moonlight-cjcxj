@@ -59,9 +59,10 @@ object ServerHelper {
         forceResumeCurrentSession: Boolean = false
     ): Intent {
         return Intent(parent, Game::class.java).apply {
-            putExtra(Game.EXTRA_HOST, computer.activeAddress!!.address)
-            putExtra(Game.EXTRA_PORT, computer.activeAddress!!.port)
-            putExtra(Game.EXTRA_HTTPS_PORT, computer.httpsPort)
+            val p2p = com.limelight.p2p.P2pRouting.active()
+            putExtra(Game.EXTRA_HOST, if (p2p) com.limelight.p2p.P2pRouting.LOOPBACK else computer.activeAddress!!.address)
+            putExtra(Game.EXTRA_PORT, if (p2p) com.limelight.p2p.P2pRouting.HTTP_PORT else computer.activeAddress!!.port)
+            putExtra(Game.EXTRA_HTTPS_PORT, if (p2p) com.limelight.p2p.P2pRouting.HTTPS_PORT else computer.httpsPort)
             putExtra(Game.EXTRA_APP_NAME, app.appName)
             putExtra(Game.EXTRA_APP_ID, app.appId)
             putExtra(Game.EXTRA_APP_HDR, app.isHdrSupported())
