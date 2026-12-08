@@ -3410,6 +3410,13 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
             .setPositiveButton(android.R.string.ok) { _, _ ->
                 com.limelight.p2p.P2pHostTargets.set(this, uuid, input.text.toString())
                 showToast("已保存：串流该主机时会使用这个虚拟 IP")
+                // Re-point the tunnel right away so the status line reflects the
+                // new binding instead of the previously selected peer.
+                uiScope.launch {
+                    withContext(Dispatchers.IO) {
+                        com.limelight.p2p.P2pMesh.ensureForHost(uuid, computer.name ?: "")
+                    }
+                }
             }
             .setNegativeButton(android.R.string.cancel, null)
             .show()
