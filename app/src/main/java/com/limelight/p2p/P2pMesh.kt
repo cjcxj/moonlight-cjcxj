@@ -250,8 +250,10 @@ object P2pMesh {
             return ""
         }
         val want = hostName.trim().lowercase()
+        val bound = appContext?.let { ctx -> P2pHostTargets.all(ctx) }.orEmpty()
         var firstOther = ""
         var named = ""
+        var boundHere = ""
         var i = 0L
         val count = runCatching { s.memberCount() }.getOrDefault(0L)
         while (i < count) {
@@ -259,6 +261,7 @@ object P2pMesh {
             val ip = m?.getVirtualIP().orEmpty()
             if (ip.isNotEmpty() && ip != vip) {
                 if (firstOther.isEmpty()) firstOther = ip
+                if (boundHere.isEmpty() && bound.contains(ip)) boundHere = ip
                 val nm = m?.getName().orEmpty().lowercase()
                 if (named.isEmpty() && want.isNotEmpty() && nm.isNotEmpty() &&
                     (nm == want || nm.contains(want) || want.contains(nm))
@@ -268,7 +271,9 @@ object P2pMesh {
             }
             i++
         }
-        return named.ifEmpty { firstOther }
+        // A host bound from the action sheet should win over the room order,
+        // otherwise every fresh start points at whoever joined first.
+        return boundHere.ifEmpty { named.ifEmpty { firstOther } }
     }
 
     private suspend fun ensureProxy(s: Session) {
