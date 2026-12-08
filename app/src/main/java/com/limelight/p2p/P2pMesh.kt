@@ -123,14 +123,14 @@ object P2pMesh {
      * the Moonlight host name, and starts the loopback proxy. Returns false on
      * timeout so the caller can fall back to the normal route selection.
      */
-    suspend fun ensureForHost(hostName: String): Boolean = lifecycle.withLock {
+    suspend fun ensureForHost(hostId: String, hostName: String): Boolean = lifecycle.withLock {
         val ctx = appContext ?: return false
         if (!isConfigured(ctx)) return false
         if (proxyReady) {
             val s = session
             if (s != null) {
                 val vip = runCatching { s.localIP() }.getOrNull().orEmpty()
-                val pick = if (vip.isEmpty()) "" else selectTarget(s, vip, hostName)
+                val pick = if (vip.isEmpty()) "" else selectTarget(s, vip, hostName, hostId)
                 if (pick.isNotEmpty() && pick == _state.value.targetIp) {
                     return true
                 }
@@ -148,7 +148,7 @@ object P2pMesh {
             if (s == null) return false
             val vip = runCatching { s.localIP() }.getOrNull().orEmpty()
             if (vip.isNotEmpty()) {
-                val pick = selectTarget(s, vip, hostName)
+                val pick = selectTarget(s, vip, hostName, hostId)
                 if (pick.isNotEmpty()) {
                     try {
                         s.attachNetstack(1280L)
@@ -235,8 +235,10 @@ object P2pMesh {
      * member whose announced name matches the Moonlight host name, then the
      * first other member.
      */
-    private fun selectTarget(s: Session, vip: String, hostName: String = ""): String {
-        val configured = appContext?.let { targetIp(it) }.orEmpty()
+    private fun selectTarget(s: Session, vip: String, hostName: String = "", hostId: String = ""): String {
+        val configured = appContext?.let { ctx ->
+            P2pHostTargets.get(ctx, hostId).ifEmpty { targetIp(ctx) }
+        }.orEmpty()
         if (configured.isNotEmpty() && configured != vip) {
             var i = 0L
             val count = runCatching { s.memberCount() }.getOrDefault(0L)

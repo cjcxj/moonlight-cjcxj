@@ -153,7 +153,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AnimationUtils
 import android.view.animation.LayoutAnimationController
+import android.text.InputType
 import android.widget.AbsListView
+import android.widget.EditText
 import android.widget.AdapterView
 import android.widget.GridView
 import android.widget.ImageButton
@@ -2496,7 +2498,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                     false)
             uiScope.launch {
                 val ok = withContext(Dispatchers.IO) {
-                    com.limelight.p2p.P2pMesh.ensureForHost(computer.name ?: "")
+                    com.limelight.p2p.P2pMesh.ensureForHost(computer.uuid ?: "", computer.name ?: "")
                 }
                 spinner.dismiss()
                 if (!inForeground || isFinishing || isDestroyed) {
@@ -3376,6 +3378,37 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                 doAppList(computer.details, newlyPaired = false, showHiddenGames = false)
             }
         }
+
+        listView.setOnItemLongClickListener { _, _, pos, _ ->
+            val computer = pcGridAdapter.getItem(pos) as ComputerObject
+            if (PcGridAdapter.isAddComputerCard(computer)) {
+                false
+            } else {
+                showP2pTargetDialog(computer.details)
+                true
+            }
+        }
+    }
+
+    /** Long-press: remember which virtual IP this host has inside the p2p room. */
+    private fun showP2pTargetDialog(computer: ComputerDetails) {
+        val uuid = computer.uuid ?: return
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val input = EditText(this).apply {
+            hint = "PC 的 P2P 虚拟 IP（如 10.9.0.10；留空清除）"
+            setText(com.limelight.p2p.P2pHostTargets.get(this@PcView, uuid))
+            inputType = InputType.TYPE_CLASS_TEXT
+            setPadding(pad, pad, pad, pad)
+        }
+        AlertDialog.Builder(this, R.style.AppDialogStyle)
+            .setTitle("为「${computer.name ?: "主机"}」设置虚拟 IP")
+            .setView(input)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                com.limelight.p2p.P2pHostTargets.set(this, uuid, input.text.toString())
+                showToast("已保存：串流该主机时会使用这个虚拟 IP")
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun setupGridColumnWidth(view: View) {
