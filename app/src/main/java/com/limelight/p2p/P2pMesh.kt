@@ -105,7 +105,14 @@ object P2pMesh {
             _state.value = UiState(Status.ERROR, message = "未配置服务器与房间")
             return
         }
-        scope.launch { lifecycle.withLock { restartLocked(server, room, ctx.applicationContext) } }
+        scope.launch {
+            lifecycle.withLock {
+                // Application.onCreate and the session service both call us;
+                // a second restart would leave+rejoin the room immediately.
+                if (session != null) return@withLock
+                restartLocked(server, room, ctx.applicationContext)
+            }
+        }
     }
 
     fun stop() {
@@ -214,6 +221,7 @@ object P2pMesh {
             session = s
             s.connect(room)
         } catch (e: Exception) {
+            stopLocked()
             _state.value = UiState(Status.ERROR, message = "会话创建失败：${e.message}")
             return
         }
