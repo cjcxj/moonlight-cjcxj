@@ -65,10 +65,17 @@ object ServerHelper {
         val direct = if (LanDirectRuntime.isFeatureEnabled())
             LanDirectRuntime.activeAddress(computer)?.takeIf { it == selected } else null
         return Intent(parent, Game::class.java).apply {
-            putExtra(Game.EXTRA_HOST, selected.address)
-            putExtra(Game.EXTRA_PORT, selected.port)
-            putExtra(Game.EXTRA_HTTPS_PORT, direct?.let { it.port + LanDirectConfig.HTTPS_OFFSET } ?: computer.httpsPort)
-            if (direct != null) LanDirectRuntime.reserveLaunch(this, computer)
+            val p2p = com.limelight.p2p.P2pRouting.active()
+            if (p2p) {
+                putExtra(Game.EXTRA_HOST, com.limelight.p2p.P2pRouting.LOOPBACK)
+                putExtra(Game.EXTRA_PORT, com.limelight.p2p.P2pRouting.HTTP_PORT)
+                putExtra(Game.EXTRA_HTTPS_PORT, com.limelight.p2p.P2pRouting.HTTPS_PORT)
+            } else {
+                putExtra(Game.EXTRA_HOST, selected.address)
+                putExtra(Game.EXTRA_PORT, selected.port)
+                putExtra(Game.EXTRA_HTTPS_PORT, direct?.let { it.port + LanDirectConfig.HTTPS_OFFSET } ?: computer.httpsPort)
+                if (direct != null) LanDirectRuntime.reserveLaunch(this, computer)
+            }
             putExtra(Game.EXTRA_APP_NAME, app.appName)
             putExtra(Game.EXTRA_APP_ID, app.appId)
             putExtra(Game.EXTRA_APP_HDR, app.isHdrSupported())

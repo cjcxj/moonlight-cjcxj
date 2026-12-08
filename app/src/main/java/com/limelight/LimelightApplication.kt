@@ -33,6 +33,14 @@ class LimelightApplication : Application() {
         CrashReporter.install(this)
         ConfigurationSyncScheduler.runNow(this)
         warmUpClientCertificate()
+        try {
+            com.limelight.p2p.P2pMesh.init(this)
+            if (com.limelight.p2p.P2pMesh.enabled(this)) {
+                com.limelight.p2p.P2pSessionService.start(this)
+            }
+        } catch (t: Throwable) {
+            Log.w("P2pMesh", "init failed", t)
+        }
     }
 
     /**
