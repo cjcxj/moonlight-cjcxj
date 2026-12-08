@@ -1618,6 +1618,29 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
 
     // Computer Manager Methods
 
+    private var lastP2pPreProbeAt = 0L
+    private var p2pPreProbeJob: Job? = null
+
+    /**
+     * Proactively bring the tunnel up for a bound host, the shape upstream
+     * uses for already-enrolled hosts: verify the peer now, then let the
+     * normal polling mark the card online.
+     */
+    private fun maybePreProbeBoundHost(details: ComputerDetails) {
+        if (com.limelight.p2p.P2pRouting.active()) return
+        val uuid = details.uuid ?: return
+        if (com.limelight.p2p.P2pHostTargets.get(this, uuid).isEmpty()) return
+        val now = System.currentTimeMillis()
+        if (now - lastP2pPreProbeAt < 15_000) return
+        if (p2pPreProbeJob?.isActive == true) return
+        lastP2pPreProbeAt = now
+        p2pPreProbeJob = uiScope.launch {
+            withContext(Dispatchers.IO) {
+                com.limelight.p2p.P2pMesh.ensureForHost(uuid, details.name ?: "")
+            }
+        }
+    }
+
     private fun startComputerUpdates() {
         val binder = managerBinder ?: return
         if (runningPolling || !inForeground) return
@@ -1632,6 +1655,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                     updateComputer(details)
                     if (details.pairState == PairState.PAIRED) {
                         shortcutHelper.createAppViewShortcutForOnlineHost(details)
+                        maybePreProbeBoundHost(details)
                     }
                 }
         }
@@ -3383,16 +3407,8 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                 return@setOnItemClickListener
             }
 
-            val tunnelBound = com.limelight.p2p.P2pRouting.active() &&
-                    com.limelight.p2p.P2pHostTargets.get(this, computer.details.uuid).isNotEmpty()
-            val offline = computer.details.state == ComputerDetails.State.UNKNOWN ||
-                    computer.details.state == ComputerDetails.State.OFFLINE
-            if (offline && tunnelBound) {
-                // The mesh is up and this host has a bound virtual IP: the
-                // app list works over the tunnel even while the card still
-                // shows offline.
-                doAppList(computer.details, newlyPaired = false, showHiddenGames = false)
-            } else if (offline) {
+            if (computer.details.state == ComputerDetails.State.UNKNOWN
+                    || computer.details.state == ComputerDetails.State.OFFLINE) {
                 showHostActionSheet(computer.details)
             } else if (computer.details.pairState != PairState.PAIRED) {
                 doPair(computer.details)
