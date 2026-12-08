@@ -246,6 +246,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         private const val ADD_PC_QR_SCAN_ID = 20
         private const val AUTO_UNLOCK_ID = 21
         private const val CONNECTION_ROUTES_ID = 22
+        private const val P2P_VIP_ID = 23
 
     }
 
@@ -2797,6 +2798,13 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         }
 
         this.add(AppActionSheet.Action(
+            id = P2P_VIP_ID,
+            title = getString(R.string.p2p_set_virtual_ip),
+            trailingText = com.limelight.p2p.P2pHostTargets.get(this@PcView, details.uuid).ifEmpty { null },
+            sectionStart = true
+        ))
+
+        this.add(AppActionSheet.Action(
             id = CONNECTION_ROUTES_ID,
             title = getString(R.string.host_route_title),
             trailingText = hostRoutePreferenceName(this@PcView, details),
@@ -2925,6 +2933,10 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
             }
             TEST_NETWORK_ID -> {
                 ServerHelper.doNetworkTest(this)
+                true
+            }
+            P2P_VIP_ID -> {
+                showP2pTargetDialog(details)
                 true
             }
             CONNECTION_ROUTES_ID -> {
@@ -3376,16 +3388,6 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                 doPair(computer.details)
             } else {
                 doAppList(computer.details, newlyPaired = false, showHiddenGames = false)
-            }
-        }
-
-        listView.setOnItemLongClickListener { _, _, pos, _ ->
-            val computer = pcGridAdapter.getItem(pos) as ComputerObject
-            if (PcGridAdapter.isAddComputerCard(computer)) {
-                false
-            } else {
-                showP2pTargetDialog(computer.details)
-                true
             }
         }
     }
