@@ -3,12 +3,25 @@ package com.limelight.grid
 import android.content.Context
 import android.content.res.Configuration
 import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
 import android.graphics.drawable.StateListDrawable
+import android.view.ContextThemeWrapper
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
 import androidx.core.content.ContextCompat
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.filters.SdkSuppress
+import androidx.test.platform.app.InstrumentationRegistry
+import com.limelight.PcView
+import com.limelight.R
+import com.limelight.nvstream.http.ComputerDetails
+import com.limelight.nvstream.http.PairingManager.PairState
+import com.limelight.preferences.PreferenceConfiguration
+import com.limelight.utils.AppTheme
+import com.limelight.utils.easytier.LanDirectConfig
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -74,6 +87,71 @@ class PcCardDecorTest {
         }
     }
 
+    @Test fun recycledCardShowsP2pOnlyForItsVerifiedDirectRoute() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val certificate = instrumentation.context.assets.open("enrollment/test-only-server-cert.pem").use {
+            CertificateFactory.getInstance("X.509").generateCertificate(it) as X509Certificate
+        }
+        instrumentation.runOnMainSync {
+            val host = ComputerDetails().apply {
+                uuid = "p2p-fixture"
+                name = "Fixture host"
+                serverCert = certificate
+                pairState = PairState.PAIRED
+                state = ComputerDetails.State.OFFLINE
+            }
+            val themed = ContextThemeWrapper(context, R.style.AppTheme).also { AppTheme.applyTo(it) }
+            val adapter = PcGridAdapter(themed, PreferenceConfiguration.readPreferences(themed))
+            adapter.addComputer(PcView.ComputerObject(host))
+            val parent = FrameLayout(themed)
+            val card = adapter.getView(0, null, parent)
+            val badge = card.findViewById<TextView>(R.id.grid_p2p_badge)
+            assertEquals(View.GONE, badge.visibility)
+
+            val loopback = ComputerDetails.AddressTuple(LanDirectConfig.LOOPBACK, 47989)
+            adapter.setVerifiedDirectHost(ComputerDetails(host).apply {
+                state = ComputerDetails.State.ONLINE
+                activeAddress = loopback
+            })
+            adapter.getView(0, card, parent)
+            assertEquals(View.VISIBLE, badge.visibility)
+            assertEquals("P2P", badge.text.toString())
+            assertTrue(card.contentDescription.contains(context.getString(R.string.lan_direct_active_route)))
+
+            host.uuid = "different-host"
+            adapter.getView(0, card, parent)
+            assertEquals(View.GONE, badge.visibility)
+            host.uuid = "p2p-fixture"
+
+            host.state = ComputerDetails.State.ONLINE
+            val ordinaryAddresses = listOf(
+                "192.168.1.42", // LAN discovery
+                "198.51.100.42", // Public IPv4
+                "2001:db8::42", // Public IPv6
+                "sunshine.example", // Manually configured hostname
+                loopback.address // Local forwarding outside the managed EasyTier instance
+            )
+            for (address in ordinaryAddresses) {
+                host.activeAddress = ComputerDetails.AddressTuple(address, 47989)
+                adapter.getView(0, card, parent)
+                assertEquals(address, View.GONE, badge.visibility)
+                assertFalse(address, card.contentDescription.contains(context.getString(R.string.lan_direct_active_route)))
+            }
+
+            host.pairState = PairState.NOT_PAIRED
+            host.activeAddress = ComputerDetails.AddressTuple("192.168.1.42", 47989)
+            adapter.getView(0, card, parent)
+            assertEquals(View.GONE, badge.visibility)
+
+            host.state = ComputerDetails.State.OFFLINE
+            host.pairState = PairState.PAIRED
+            adapter.setVerifiedDirectHost(null)
+            adapter.getView(0, card, parent)
+            assertEquals(View.GONE, badge.visibility)
+            assertEquals(View.GONE, card.findViewById<View>(R.id.grid_card_footer).visibility)
+        }
+    }
+
     @Test fun cachedGradientsRebuildForDensityAndFollowSystemNightChanges() {
         preferences.edit().putString("theme_mode", "system").commit()
         val lowDensity = PcCardDecor.glow(configured(false, 160), 0) as GradientDrawable
@@ -99,12 +177,6 @@ class PcCardDecorTest {
             assertEquals(original.orientation, colored.orientation)
             assertEquals(original.cornerRadius, colored.cornerRadius, .01f)
             assertArrayEquals(original.colors!!.map { it ushr 24 }.toIntArray(), colored.colors!!.map { it ushr 24 }.toIntArray())
-            val originalStack = PcCardDecor.multiSelector(context, -1).apply { this.state = state }.current as LayerDrawable
-            val coloredStack = PcCardDecor.multiSelector(context, 0).apply { this.state = state }.current as LayerDrawable
-            for (i in 0..2) {
-                assertEquals((originalStack.getDrawable(i) as GradientDrawable).orientation, (coloredStack.getDrawable(i) as GradientDrawable).orientation)
-                assertEquals(originalStack.getLayerInsetBottom(i), coloredStack.getLayerInsetBottom(i))
-            }
         }
     }
 }

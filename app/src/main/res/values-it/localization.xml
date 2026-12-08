@@ -36,8 +36,6 @@
     <string name="connection_foreign_session_quit">Questa sessione è stata avviata da un altro dispositivo. Terminala su quel dispositivo o sul PC. (Codice errore: %1$d)</string>
     <string name="connection_app_minimized">L\'applicazione è ridotta a icona. Ripristinala sul PC o termina la sessione e avvia di nuovo lo streaming.</string>
     <string name="addpc_ipv6_hint">\n\nPer IPv6, verifica:\n1. Il firewall del modem consente traffico IPv6.\n2. L\'inoltro delle porte IPv6 è attivo sul router.\n3. Le impostazioni del firewall IPv6 dell\'host.</string>
-    <string name="address_selection_title">Scegli un indirizzo di connessione</string>
-    <string name="address_host_name">Nome host</string>
     <string name="keyboard_tab_main">Princip.</string>
     <string name="keyboard_tab_nav">Nav.</string>
     <string name="keyboard_tab_num">Num.</string>
@@ -55,6 +53,7 @@
     <string name="direction_down">GIÙ</string>
     <string name="editor_title">Titolo:</string>
     <string name="pc_icon_description">Icona PC</string>
+    <string name="pc_avatar_quick_start">Avvio rapido: %1$s</string>
     <string name="pc_status_description">Overlay di stato</string>
     <string name="loading_description">Caricamento</string>
     <string name="root_mouse_unavailable">Dispositivo non rootato: cattura del mouse non disponibile</string>
@@ -106,7 +105,6 @@
     <string name="address_remote">Rete remota</string>
     <string name="address_manual">Indirizzo manuale</string>
     <string name="address_ipv6">Rete IPv6</string>
-    <string name="address_other">Altra rete</string>
     <string name="crown_delete_prefix">"Elimina: "</string>
     <string name="keyboard_full">Completa</string>
     <string name="easytier_nat_other">Altro tipo (%1$d)</string>

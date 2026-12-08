@@ -236,6 +236,13 @@
     <string name="summary_fps_list">高帧数提升视频流流畅度，低帧数提升在低端设备中的串流体验。</string>
     <string name="title_seekbar_bitrate">串流码率</string>
     <string name="summary_seekbar_bitrate">高码率画质更清晰，但更占带宽；低码率适合较慢或不稳定的网络。画面卡顿时先降低码率，画质不够清晰且网络稳定时再提高；1080p60 可先从 10–20 Mbps 试起。</string>
+    <string name="title_dual_bitrate">双码率</string>
+    <string name="title_normal_bitrate">非流量网络码率</string>
+    <string name="title_metered_bitrate">流量网络码率</string>
+    <string name="summary_dual_bitrate_values">非流量 %1$s · 流量 %2$s</string>
+    <string name="bitrate_profile_normal">非流量网络</string>
+    <string name="bitrate_profile_metered">流量网络</string>
+    <string name="game_menu_bitrate_profile">当前档位：%1$s</string>
     <string name="title_adaptive_bitrate">智能码率</string>
     <string name="summary_adaptive_bitrate">根据丢包/延迟自动调节码率，优先由 Sunshine 服务端决策，不支持时回退到客户端本地控制器。</string>
     <string name="game_menu_adaptive_bitrate_tip">根据丢包/延迟自动调节码率，优先由 Sunshine 服务端决策。智能码率从基准码率开始，并围绕它动态调整；最低和最高范围由所选智能码率模式决定。</string>
@@ -959,7 +966,7 @@
 
     <!-- Tip strings -->
     <string name="tip_esc_exit">💡 串流小课堂：使用"退出"按钮可以快速完全地退出串流，让屏幕恢复到串流前的状态哦～</string>
-    <string name="tip_double_tap_mouse">💡 串流小课堂：主机列表页面长按顶部空白区域可以下载当前涩图呢～</string>
+    <string name="tip_double_tap_mouse">💡 串流小课堂：主机列表页面长按顶部空白区域可以保存当前背景图片。</string>
     <string name="tip_long_press_controller">💡 串流小课堂：长按应用可以选择使用虚拟显示器串流，超方便的！</string>
     <string name="tip_volume_keys">💡 串流小课堂：建议使用5GHz WiFi获得更好体验，网速飞起来～</string>
     <string name="tip_wallpaper_change">💡 串流小课堂：壁纸API选项可以设置随机壁纸来源的API，也可以是单张图片地址哦</string>
@@ -1233,8 +1240,8 @@
     <string name="image_download_failed_with_error">图片下载失败: %1$s</string>
     <string name="image_not_loaded_please_retry">图片未加载，请稍后再试</string>
     <string name="image_invalid">图片无效</string>
-    <string name="image_saved_successfully">涩图成功保存到了系统目录(Pictures/vplus)</string>
-    <string name="image_save_failed_with_error">涩图保存失败: %1$s</string>
+    <string name="image_saved_successfully">图片成功保存到：Pictures/vplus</string>
+    <string name="image_save_failed_with_error">图片保存失败：%1$s</string>
     <string name="config_save_failed">配置保存失败</string>
     <string name="scene_config_applied">已应用场景%1$d配置: %2$dx%3$d@%4$dFPS %5$.2fMbps %6$s HDR %7$s</string>
     <string name="scene_not_configured">场景%1$d未配置</string>
@@ -1270,7 +1277,7 @@
 
     <!-- 输出缓冲区队列大小 -->
     <string name="title_seekbar_output_buffer_queue_limit">解码帧队列</string>
-    <string name="summary_seekbar_output_buffer_queue_limit">控制渲染前可排队的解码帧数上限。较小值可降低延迟但可能导致丢帧，较大值可提升流畅度但会增加延迟。⚠️ 设为1帧可能在部分设备上导致崩溃。默认值：2。</string>
+    <string name="summary_seekbar_output_buffer_queue_limit">自动通常最多保留 2 帧。精确同步在主机时间戳可靠且帧反复成批到达时，临时增至 3 帧。选择 1～5 可固定上限。部分设备设为 1 帧可能不稳定。</string>
     <string name="suffix_seekbar_output_buffer_queue_limit">帧</string>
 
     <!-- 屏幕组合模式 -->
@@ -1407,8 +1414,6 @@
     <string name="layout_pc_view_cd_0a468">场景3</string>
     <string name="layout_pc_view_cd_94f3b">场景4</string>
     <string name="layout_pc_view_cd_4b18b">场景5</string>
-    <string name="layout_address_list_item_text_12b27">本地网络</string>
-    <string name="layout_address_list_item_cd_30f7d">连接</string>
     <string name="layout_config_item_text_c8ce4">重命名</string>
     <string name="layout_config_item_text_2f4aa">删除</string>
     <string name="layout_custom_dialog_text_c9831">启用王冠</string>
@@ -2081,6 +2086,8 @@
     <string name="easytier_refresh_status">刷新状态</string>
     <string name="easytier_service_not_running">服务未运行或正在连接…</string>
     <string name="easytier_refresh_hint">请点击刷新按钮获取最新状态。</string>
+    <string name="easytier_status_waiting">正在等待 EasyTier 网络信息。</string>
+    <string name="easytier_stop_failed">EasyTier 停止失败，请再次点击停止重试。</string>
     <string name="easytier_local_info">本机信息</string>
     <string name="easytier_hostname">主机名：</string>
     <string name="easytier_virtual_ip">虚拟 IP：</string>
@@ -2100,7 +2107,14 @@
     <string name="easytier_vpn_permission_required">需要VPN权限才能启动服务。</string>
     <string name="easytier_status_refreshed">状态已刷新</string>
     <string name="easytier_stopped">EasyTier服务已停止</string>
-    <string name="easytier_config_saved">配置已保存，服务已根据新配置重新初始化。</string>
+    <string name="easytier_config_saved">配置已保存。</string>
+    <string name="easytier_auto_start">打开 Moonlight 时自动启动 ET</string>
+    <string name="easytier_quick_tile">启用 ET 系统磁贴</string>
+    <string name="easytier_tile_name">EasyTier</string>
+    <string name="easytier_tile_needs_consent">请先在 Moonlight 中手动启动一次 ET，并允许 VPN 连接。</string>
+    <string name="easytier_tile_hint">请在系统快捷设置的编辑页添加 EasyTier 磁贴。</string>
+    <string name="easytier_tile_unavailable">系统快捷设置暂不可用，可在 Moonlight 内启停 EasyTier。</string>
+    <string name="easytier_start_failed">EasyTier 启动失败，请检查 ET 配置。</string>
     <string name="easytier_show_advanced_flags">显示高级功能标志</string>
     <string name="easytier_hide_advanced_flags">隐藏高级功能标志</string>
     <string name="easytier_loading">获取中…</string>

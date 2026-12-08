@@ -39,7 +39,8 @@ import com.limelight.networkquality.StreamNetworkQualityStore
 import com.limelight.networkquality.StreamNetworkRecommendation
 import com.limelight.networkquality.StreamNetworkTestResult
 import com.limelight.networkquality.supportsNetworkQualityProbe
-import com.limelight.dialogs.AddressSelectionDialog
+import com.limelight.computers.HostRouteLauncher
+import com.limelight.computers.currentReachableRoutes
 import com.limelight.grid.PcGridAdapter
 import com.limelight.grid.assets.DiskAssetLoader
 import com.limelight.nvstream.http.ComputerDetails
@@ -47,10 +48,13 @@ import com.limelight.nvstream.http.NvApp
 import com.limelight.nvstream.http.NvHTTP
 import com.limelight.nvstream.http.PairingManager
 import com.limelight.nvstream.http.PairingManager.PairState
+import com.limelight.nvstream.http.RouteEndpoint
 import com.limelight.nvstream.wol.WakeOnLanSender
 import com.limelight.perfhud.PerfHudDensity
 import com.limelight.preferences.AddComputerManually
 import com.limelight.preferences.BackgroundSource
+import com.limelight.preferences.BitrateProfile
+import com.limelight.preferences.BitrateProfileResolver
 import com.limelight.utils.background.PipwImages
 import com.limelight.utils.background.PipwImageStore
 import com.limelight.utils.background.BackgroundImageExport
@@ -78,6 +82,12 @@ import com.limelight.utils.HostCacheKey
 import com.limelight.utils.ConfigurationSyncScheduler
 import com.limelight.utils.Dialog
 import com.limelight.utils.easytier.EasyTierController
+import com.limelight.utils.easytier.LanDirectConfig
+import com.limelight.utils.easytier.LanDirectPreflight
+import com.limelight.utils.easytier.LanDirectRuntime
+import com.limelight.utils.easytier.LanEnrollmentClient
+import com.limelight.utils.easytier.LanEnrollmentFlow
+import com.limelight.utils.easytier.LanEnrolledHostRoute
 import com.limelight.utils.HelpLauncher
 import com.limelight.utils.Iperf3Tester
 import com.limelight.utils.NetHelper
@@ -90,11 +100,16 @@ import com.squareup.seismic.ShakeDetector
 
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.filter
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
@@ -190,6 +205,16 @@ internal class PcViewExitGate(private val timeoutMillis: Long = 2_000L) {
     }
 }
 
+internal fun resolveSunshineWebUiUrl(details: ComputerDetails): String? {
+    val legacy = sequenceOf(details.activeAddress, details.localAddress, details.manualAddress,
+        details.remoteAddress, details.ipv6Address).mapNotNull(RouteEndpoint::fromLegacy)
+    val known = details.savedRoutes.asSequence().map { it.endpoint }
+    val endpoint = (legacy + known).firstOrNull {
+        it.httpPort < 65535 && (!details.ipv6Disabled || ':' !in it.host)
+    } ?: return null
+    return "https://${ComputerDetails.AddressTuple(endpoint.host, endpoint.httpPort + 1)}"
+}
+
 class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listener, EasyTierController.VpnPermissionCallback {
 
     // Constants
@@ -201,6 +226,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         private const val MAX_DAILY_REFRESH = 7
         private const val VPN_PERMISSION_REQUEST_CODE = 101
         private const val ADD_COMPUTER_REQUEST_CODE = 102
+        private const val INITIAL_APP_LIST_REQUEST_CODE = 103
 
         private const val REFRESH_PREF_NAME = "RefreshLimit"
         private const val REFRESH_COUNT_KEY = "refresh_count"
@@ -229,6 +255,8 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         private const val ADD_PC_MANUALLY_ID = 19
         private const val ADD_PC_QR_SCAN_ID = 20
         private const val AUTO_UNLOCK_ID = 21
+        private const val CONNECTION_ROUTES_ID = 22
+        private const val RETRY_DIRECT_PROBE_ID = 23
 
     }
 
@@ -262,7 +290,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
     private var easyTierController: EasyTierController? = null
     private var analyticsManager: AnalyticsManager? = null
     private var shakeDetector: ShakeDetector? = null
-    private var currentAddressDialog: AddressSelectionDialog? = null
+    private var currentAddressDialog: android.app.Dialog? = null
     private var backgroundImageRefreshReceiver: BroadcastReceiver? = null
 
     // Single Job owning the current async background load. Replacing it on every
@@ -288,7 +316,16 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
 
     // 主线程作用域，用于收集 ComputerManagerService 的 Flow。onDestroy 时 cancel。
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val lanEnrollment = LanEnrollmentFlow(this, uiScope) { inForeground }
     private var pollingCollectJob: Job? = null
+    private var pendingAppListRouteFailure: Intent? = null
+    private var appListRecoveryJob: Job? = null
+    private val foregroundDirectOpen = MutableStateFlow(false)
+    private val directPreflight by lazy {
+        LanDirectPreflight(applicationContext, uiScope, foregroundDirectOpen, ::showDirectProbeResult) { host ->
+            pcGridAdapter.setVerifiedDirectHost(host)
+        }
+    }
 
     lateinit var clientName: String
 
@@ -318,6 +355,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
 
         override fun onServiceDisconnected(className: ComponentName) {
             managerBinder = null
+            directPreflight.stop()
             stopComputerUpdates()
         }
     }
@@ -371,7 +409,10 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         super.onCreate(savedInstanceState)
         ConfigurationSyncScheduler.runNow(this)
 
-        easyTierController = EasyTierController(this, this)
+        easyTierController = EasyTierController(this, this, lastNonConfigurationInstance as? Long)
+        if (savedInstanceState == null) {
+            easyTierController?.startOnEntry()
+        }
         inForeground = true
 
         val glPrefs = GlPreferences.readPreferences(this)
@@ -444,6 +485,13 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         super.onPause()
         exitGate.cancel()
         inForeground = false
+        lanEnrollment.dismissConfirmation()
+        remoteConnectJob?.cancel()
+        appListRecoveryJob?.cancel()
+        directPreflight.stop(keepOpened = openingDirectChild)
+        openingDirectChild = false
+        HostRouteLauncher.cancel(this)
+        currentAddressDialog?.dismiss()
         stopComputerUpdates()
 
         analyticsManager?.stopUsageTracking()
@@ -455,10 +503,13 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         Dialog.closeDialogs()
     }
 
+    override fun onRetainNonConfigurationInstance(): Any? = easyTierController?.ownedSession
+
     override fun onDestroy() {
         AboutDialogLauncher.release(this)
         UpdateManager.cleanup()
         hostUnlockUi.release()
+        directPreflight.stop()
         super.onDestroy()
 
         uiScope.cancel()
@@ -536,7 +587,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         )
 
         pcGridAdapter = PcGridAdapter(this, PreferenceConfiguration.readPreferences(this))
-        pcGridAdapter.setAvatarClickListener { computer, itemView -> handleAvatarClick(computer, itemView) }
+        pcGridAdapter.onAvatarClick = { openHost(it, DirectHostAction.QUICK_START) }
 
         initShakeDetector()
         registerBackgroundReceiver()
@@ -1556,20 +1607,38 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
 
     private fun startComputerUpdates() {
         val binder = managerBinder ?: return
+        if (inForeground) {
+            pendingAppListRouteFailure?.let {
+                pendingAppListRouteFailure = null
+                recoverInitialAppListRoute(binder, it)
+            }
+        }
+        if (inForeground && LanDirectRuntime.isFeatureEnabled()) {
+            directPreflight.start(binder)
+        }
         if (runningPolling || !inForeground) return
 
         freezeUpdates = false
         pollingCollectJob?.cancel()
-        pollingCollectJob = uiScope.launch {
+        pollingCollectJob = uiScope.launch(start = CoroutineStart.UNDISPATCHED) {
             binder.computerUpdates
                 .filter { !freezeUpdates }
-                .collect { details ->
+                .collect { update ->
+                    val details = update.uuid?.let(binder::getComputerSnapshot) ?: return@collect
                     updateComputer(details)
                     if (details.pairState == PairState.PAIRED) {
                         shortcutHelper.createAppViewShortcutForOnlineHost(details)
                     }
                 }
         }
+        // A direct session can finish while the host list is paused. Refresh its temporary
+        // address before an initial poll could leave the old card appearing online.
+        val directHosts = (0 until pcGridAdapter.rawCount).mapNotNull { index ->
+            val row = pcGridAdapter.getRawItem(index)
+            if (PcGridAdapter.isAddComputerCard(row) || row.details.activeAddress?.address != LanDirectConfig.LOOPBACK) null
+            else row.details.uuid
+        }
+        directHosts.mapNotNull(binder::getComputerSnapshot).forEach(::updateComputer)
         binder.startPolling()
         runningPolling = true
     }
@@ -1691,6 +1760,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
             addNewComputer(details)
         }
 
+        if (LanDirectRuntime.isFeatureEnabled()) directPreflight.updateHost(details)
         debouncedNotifyDataSetChanged()
     }
 
@@ -1728,6 +1798,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
 
         managerBinder?.removeComputer(details)
         DiskAssetLoader(this).deleteAssetsForComputer(details.uuid!!)
+        directPreflight.removeHost(details.uuid!!)
 
         getSharedPreferences(AppView.HIDDEN_APPS_PREF_FILENAME, MODE_PRIVATE)
                 .edit {
@@ -1737,7 +1808,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
 
         for (i in 0 until pcGridAdapter.rawCount) {
             val computer = pcGridAdapter.getRawItem(i)
-            if (!PcGridAdapter.isAddComputerCard(computer) && details == computer.details) {
+            if (!PcGridAdapter.isAddComputerCard(computer) && details.uuid == computer.details.uuid) {
                 shortcutHelper.disableComputerShortcut(details, getString(R.string.scut_deleted_pc))
                 pcGridAdapter.removeComputer(computer)
                 pcGridAdapter.notifyDataSetChanged()
@@ -2102,7 +2173,9 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
 
     // PC Actions
 
-    private fun doPair(computer: ComputerDetails) {
+    private fun doPair(computer: ComputerDetails) = withHostRoute(computer, forPairing = true, onReady = ::pairOnRoute)
+
+    private fun pairOnRoute(computer: ComputerDetails) {
         if (computer.state == ComputerDetails.State.OFFLINE || computer.activeAddress == null) {
             showToast(getString(R.string.pair_pc_offline))
             return
@@ -2121,10 +2194,12 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                 stopComputerUpdatesAndWait()
 
                 val result = withContext(Dispatchers.IO) {
+                    val binder = managerBinder ?: return@withContext Triple<String?, Boolean, Pair<String, String>?>(
+                        getString(R.string.error_manager_not_running), false, null)
                     val httpConn = NvHTTP(
                             ServerHelper.getCurrentAddressFromComputer(computer),
                             computer.httpsPort,
-                            (managerBinder?.getUniqueId() ?: ""),
+                            binder.getUniqueId(),
                             clientName,
                             computer.serverCert,
                             PlatformBinding.getCryptoProvider(this@PcView)
@@ -2142,8 +2217,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                                 false)
                     }
 
-                    val pm = httpConn.pairingManager
-                    val pairResult = pm.pair(httpConn.getServerInfo(true), pinStr)
+                    val pairResult = binder.pairComputer(computer, httpConn, pinStr)
 
                     when (pairResult.state) {
                         PairState.PIN_WRONG ->
@@ -2156,7 +2230,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                         PairState.ALREADY_IN_PROGRESS ->
                             Triple<String?, Boolean, Pair<String, String>?>(getString(R.string.pair_already_in_progress), false, null)
                         PairState.PAIRED -> {
-                            managerBinder?.getComputer(computer.uuid!!)!!.serverCert = pm.pairedCert
+                            registerLanEnrollmentAfterPairing(computer, httpConn)
                             Triple<String?, Boolean, Pair<String, String>?>(null, true, computer.uuid!! to pairResult.pairName)
                         }
                         else -> Triple<String?, Boolean, Pair<String, String>?>(null, false, null)
@@ -2190,7 +2264,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                 showToast(message)
             }
             if (success) {
-                doAppList(computer, newlyPaired = true, showHiddenGames = false)
+                openVerifiedAppList(computer, newlyPaired = true, showHiddenGames = false)
             } else {
                 startComputerUpdates()
             }
@@ -2264,59 +2338,51 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         val finalPort = port
         uiScope.launch {
             var message: String?
-            var success = false
             var pairedComputer: ComputerDetails? = null
 
             try {
                 stopComputerUpdatesAndWait()
 
                 val result = withContext(Dispatchers.IO) {
-                    // Add the computer first
-                    val addDetails = ComputerDetails()
-                    addDetails.manualAddress = ComputerDetails.AddressTuple(host, finalPort)
-                    val added = managerBinder?.addComputerBlocking(addDetails) == true
-                    if (!added) {
-                        return@withContext QrPairResult(getString(R.string.addpc_fail), false, null, null)
+                    val binder = managerBinder ?: return@withContext QrPairResult(getString(R.string.error_manager_not_running), null, null)
+                    val computer = ComputerDetails().apply {
+                        manualAddress = ComputerDetails.AddressTuple(host, finalPort)
+                    }
+                    if (!binder.addComputerBlocking(computer)) {
+                        return@withContext QrPairResult(getString(R.string.addpc_fail), null, null)
                     }
 
-                    // addComputerBlocking fills addDetails in-place (uuid, httpsPort, etc.)
-                    var computer = managerBinder?.getComputer(addDetails.uuid!!)
-                    if (computer == null) {
-                        computer = addDetails
-                    }
-
+                    // Pair at the verified address from the QR code, including its negotiated HTTPS port.
                     val httpConn = NvHTTP(
                         ServerHelper.getCurrentAddressFromComputer(computer),
                         computer.httpsPort,
-                        (managerBinder?.getUniqueId() ?: ""),
+                        binder.getUniqueId(),
                         clientName,
                         computer.serverCert,
                         PlatformBinding.getCryptoProvider(this@PcView)
                     )
 
                     if (httpConn.getPairState() == PairState.PAIRED) {
-                        return@withContext QrPairResult(null, true, computer, null)
+                        return@withContext QrPairResult(null, computer, null)
                     }
 
-                    val pm = httpConn.pairingManager
-                    val pairResult = pm.pair(httpConn.getServerInfo(true), pin)
+                    val pairResult = binder.pairComputer(computer, httpConn, pin)
                     when (pairResult.state) {
                         PairState.PIN_WRONG ->
-                            QrPairResult(getString(R.string.pair_incorrect_pin), false, null, null)
+                            QrPairResult(getString(R.string.pair_incorrect_pin), null, null)
                         PairState.FAILED ->
-                            QrPairResult(getString(R.string.pair_fail), false, null, null)
+                            QrPairResult(getString(R.string.pair_fail), null, null)
                         PairState.ALREADY_IN_PROGRESS ->
-                            QrPairResult(getString(R.string.pair_already_in_progress), false, null, null)
+                            QrPairResult(getString(R.string.pair_already_in_progress), null, null)
                         PairState.PAIRED -> {
-                            managerBinder?.getComputer(computer.uuid!!)!!.serverCert = pm.pairedCert
-                            QrPairResult(null, true, computer, computer.uuid!! to pairResult.pairName)
+                            registerLanEnrollmentAfterPairing(computer, httpConn)
+                            QrPairResult(null, computer, computer.uuid!! to pairResult.pairName)
                         }
-                        else -> QrPairResult(null, false, null, null)
+                        else -> QrPairResult(null, null, null)
                     }
                 }
 
                 message = result.message
-                success = result.success
                 pairedComputer = result.computer
                 result.saveName?.let { (uuid, pairName) ->
                     getSharedPreferences("pair_name_map", MODE_PRIVATE)
@@ -2334,38 +2400,20 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
             if (message != null) {
                 showToast(message)
             }
-            if (success) {
+            // Pairing is finished. Route selection can still be cancelled on this screen.
+            startComputerUpdates()
+            if (pairedComputer != null) {
                 showToast(getString(R.string.qr_pair_success))
-                if (pairedComputer != null) {
-                    doAppList(pairedComputer, newlyPaired = true, showHiddenGames = false)
-                } else {
-                    startComputerUpdates()
-                }
-            } else {
-                startComputerUpdates()
+                doAppList(pairedComputer, newlyPaired = true, showHiddenGames = false)
             }
         }
     }
 
     private data class QrPairResult(
         val message: String?,
-        val success: Boolean,
         val computer: ComputerDetails?,
         val saveName: Pair<String, String>?
     )
-
-    private fun findComputerByAddress(host: String): ComputerDetails? {
-        if (managerBinder == null) return null
-        for (i in 0 until pcGridAdapter.count) {
-            val obj = pcGridAdapter.getItem(i) as ComputerObject
-            if (PcGridAdapter.isAddComputerCard(obj)) continue
-            val d = obj.details
-            if (d.manualAddress != null && host == d.manualAddress?.address) return d
-            if (d.localAddress != null && host == d.localAddress?.address) return d
-            if (d.remoteAddress != null && host == d.remoteAddress?.address) return d
-        }
-        return null
-    }
 
     private fun doWakeOnLan(computer: ComputerDetails) {
         if (computer.state == ComputerDetails.State.ONLINE) {
@@ -2441,23 +2489,24 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         }
     }
 
-    private fun doAppList(computer: ComputerDetails, newlyPaired: Boolean, showHiddenGames: Boolean) {
-        if (computer.state == ComputerDetails.State.OFFLINE) {
-            showToast(getString(R.string.error_pc_offline))
-            return
-        }
+    private fun withHostRoute(computer: ComputerDetails, forPairing: Boolean = false, refresh: Boolean = false,
+                              directFallback: HostRouteLauncher.DirectFallback? = null,
+                              onReady: (ComputerDetails) -> Unit) {
         val binder = managerBinder
         if (binder == null) {
             showToast(getString(R.string.error_manager_not_running))
             return
         }
+        HostRouteLauncher.run(this, uiScope, binder, computer, forPairing = forPairing, refresh = refresh,
+            directFallback = directFallback, onReady = onReady)
+    }
 
-        val target = prepareComputerWithAddress(computer)
-        if (target == null || target.activeAddress == null) {
-            showToast(getString(R.string.error_pc_offline))
-            return
-        }
+    private fun doAppList(computer: ComputerDetails, newlyPaired: Boolean, showHiddenGames: Boolean) {
+        withHostRoute(computer) { openVerifiedAppList(it, newlyPaired, showHiddenGames) }
+    }
 
+    private fun openVerifiedAppList(target: ComputerDetails, newlyPaired: Boolean, showHiddenGames: Boolean) {
+        val binder = managerBinder ?: return
         if (PairStatePreflight.hasTrustedPairState(target)) {
             openAppList(target, newlyPaired, showHiddenGames)
             return
@@ -2472,7 +2521,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
             val isNotPaired = PairStatePreflight.isConfirmedNotPaired(target, binder, "Opening app list")
 
             spinner.dismiss()
-            if (isFinishing || isDestroyed) {
+            if (!inForeground || isFinishing || isDestroyed) {
                 return@launch
             }
 
@@ -2484,189 +2533,200 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         }
     }
 
-    private fun openAppList(computer: ComputerDetails, newlyPaired: Boolean, showHiddenGames: Boolean) {
+    private fun openAppList(
+        computer: ComputerDetails,
+        newlyPaired: Boolean,
+        showHiddenGames: Boolean,
+        verifiedLan: LanEnrolledHostRoute.Result.VerifiedLan? = null,
+        strictDirect: Boolean = false,
+        retriedRoute: Boolean = false
+    ) {
         val i = Intent(this, AppView::class.java)
         i.putExtra(AppView.NAME_EXTRA, computer.name)
         i.putExtra(AppView.UUID_EXTRA, computer.uuid)
         i.putExtra(AppView.NEW_PAIR_EXTRA, newlyPaired)
         i.putExtra(AppView.SHOW_HIDDEN_APPS_EXTRA, showHiddenGames)
+        val direct = LanDirectRuntime.activeAddress(computer)
+        val requiresDirect = strictDirect || (direct != null && computer.activeAddress == direct)
+        if (requiresDirect) {
+            i.putExtra(AppView.STRICT_DIRECT_EXTRA, true)
+            LanDirectRuntime.reserveLaunch(i, computer)
+        }
+        verifiedLan?.let {
+            i.putExtra(AppView.VERIFIED_LAN_NETWORK_EXTRA, it.networkHandle)
+            i.putExtra(AppView.VERIFIED_LAN_CERT_EXTRA, computer.serverCert?.encoded)
+        }
 
         if (computer.activeAddress != null) {
             i.putExtra(AppView.SELECTED_ADDRESS_EXTRA, computer.activeAddress?.address)
-            i.putExtra(AppView.SELECTED_PORT_EXTRA, computer.activeAddress?.port)
+            i.putExtra(AppView.SELECTED_PORT_EXTRA, computer.activeAddress!!.port)
+            i.putExtra(AppView.SELECTED_HTTPS_PORT_EXTRA, computer.httpsPort)
         }
 
-        startActivity(i)
+        val automatic = !newlyPaired && computer.preferredRoute == null && computer.serverCert != null &&
+            computer.activeAddress != null && computer.pairState != PairState.NOT_PAIRED
+        if (automatic) {
+            i.putExtra(AppView.RETRY_INITIAL_ROUTE_EXTRA, !retriedRoute)
+            i.putExtra(AppView.INITIAL_ROUTE_CERT_EXTRA, computer.serverCert?.encoded)
+        }
+        val recoverOnFailure = automatic && !retriedRoute
+        if (requiresDirect) startDirectChild(i, computer, recoverOnFailure)
+        else if (recoverOnFailure) startActivityForResult(i, INITIAL_APP_LIST_REQUEST_CODE)
+        else startActivity(i)
     }
 
-    private fun doSecondaryScreenStream(computer: ComputerDetails) {
-        if (computer.state == ComputerDetails.State.OFFLINE || computer.activeAddress == null) {
-            showToast(getString(R.string.error_pc_offline))
-            return
-        }
-        if (computer.vddCapabilityVersion == 0) {
-            showToast(getString(R.string.error_vdd_unsupported))
-            return
-        }
-        if (managerBinder == null) {
-            showToast(getString(R.string.error_manager_not_running))
-            return
-        }
-
-        quickStartStreamWithScreenMode(computer, null, true, 4)
+    private fun startDirectChild(intent: Intent, computer: ComputerDetails, recoverAppList: Boolean = false) {
+        directPreflight.retainOpened(computer)
+        openingDirectChild = true
+        if (recoverAppList) startActivityForResult(intent, INITIAL_APP_LIST_REQUEST_CODE)
+        else startActivity(intent)
     }
 
-    // Quick Start Stream Methods
+    private fun recoverInitialAppListRoute(binder: ComputerManagerService.ComputerManagerBinder, data: Intent) {
+        val uuid = data.getStringExtra(AppView.UUID_EXTRA) ?: return
+        val address = data.getStringExtra(AppView.SELECTED_ADDRESS_EXTRA) ?: return
+        val failed = RouteEndpoint.fromLegacy(ComputerDetails.AddressTuple(address,
+            data.getIntExtra(AppView.SELECTED_PORT_EXTRA, 0))) ?: return
+        val certificate = data.getByteArrayExtra(AppView.INITIAL_ROUTE_CERT_EXTRA) ?: return
+        val showHiddenApps = data.getBooleanExtra(AppView.SHOW_HIDDEN_APPS_EXTRA, false)
+        val failedDirect = data.getBooleanExtra(AppView.STRICT_DIRECT_EXTRA, false)
+        fun currentHost() = binder.getComputerSnapshot(uuid)?.takeIf {
+            it.preferredRoute == null && it.pairState != PairState.NOT_PAIRED &&
+                it.serverCert?.encoded?.contentEquals(certificate) == true
+        }
 
-    private fun handleAvatarClick(computer: ComputerDetails, itemView: View) {
-        quickStartStream(computer, itemView, false)
-    }
+        if (directConnectPending || HostRouteLauncher.isRunning(this)) return
+        val host = currentHost() ?: return showToast(getString(R.string.lost_connection))
+        fun latestHost() = currentHost()?.takeIf { it.routeNetworkGeneration == host.routeNetworkGeneration }
+        fun canContinue() = inForeground && !isFinishing && !isDestroyed && managerBinder === binder
 
-    private fun quickStartStream(computer: ComputerDetails, itemView: View?, isSecondaryScreen: Boolean) {
-        if (computer.state != ComputerDetails.State.ONLINE || computer.pairState != PairState.PAIRED) {
-            if (itemView != null) {
-                showHostActionSheet(computer)
+        directConnectPending = true
+        val job = uiScope.launch(start = CoroutineStart.LAZY) {
+            val canTryDirect = try {
+                val opening = coroutineContext[Job]
+                val results = HostRouteLauncher.withProgress(this@PcView, onCancel = { opening?.cancel() }) {
+                    binder.probeRoutes(uuid, excluding = failed, includeTemporaryDirect = false)
+                }
+                if (!canContinue()) return@launch
+                val current = latestHost()
+                if (current == null) {
+                    showToast(getString(R.string.lost_connection))
+                    return@launch
+                }
+                val reachable = results.currentReachableRoutes(current).mapNotNull { it.computer }
+                val lan = reachable.firstNotNullOfOrNull { candidate ->
+                    LanEnrolledHostRoute.fromPolledLan(applicationContext, candidate)?.let { candidate to it }
+                }
+                val candidate = lan?.first ?: reachable.firstOrNull()
+                if (candidate != null) {
+                    openAppList(candidate, newlyPaired = false, showHiddenGames = showHiddenApps,
+                        verifiedLan = lan?.second, retriedRoute = true)
+                    return@launch
+                }
+                !failedDirect && LanDirectRuntime.isFeatureEnabled() && withContext(Dispatchers.IO) {
+                    LanEnrolledHostRoute.hasEnrollment(applicationContext, current)
+                }
+            } finally {
+                directConnectPending = false
+                appListRecoveryJob = null
             }
-            return
+            if (!canContinue()) return@launch
+            val current = latestHost()
+            if (!canTryDirect || current == null) {
+                showToast(getString(R.string.lost_connection))
+                return@launch
+            }
+            val action = if (showHiddenApps) DirectHostAction.FULL_APP_LIST else DirectHostAction.APP_LIST
+            openRemoteHost(current, action, onFailure = { showToast(getString(R.string.lost_connection)) },
+                retriedAppListRoute = true)
+        }
+        appListRecoveryJob = job
+        job.start()
+    }
+
+    private suspend fun resolveQuickStartApp(computer: ComputerDetails, secondaryScreen: Boolean): NvApp? =
+        withContext(Dispatchers.IO) {
+            val runningGameId = computer.runningGameId
+            when {
+                runningGameId == 0 -> getDefaultQuickStartApp(computer)
+                secondaryScreen -> resolveRunningApp(runningGameId, computer.uuid!!)
+                else -> getNvAppById(runningGameId, computer.uuid!!)
+            }
         }
 
-        if (managerBinder == null) {
-            showToast(getString(R.string.error_manager_not_running))
-            return
-        }
-
+    private fun quickStartOnRoute(computer: ComputerDetails, secondaryScreen: Boolean = false,
+                                  verifiedLan: LanEnrolledHostRoute.Result.VerifiedLan? = null) {
+        val binder = managerBinder ?: return
         uiScope.launch {
-            val targetApp = withContext(Dispatchers.IO) {
-                if (computer.runningGameId != 0)
-                    getNvAppById(computer.runningGameId, computer.uuid!!)
-                else
-                    getDefaultQuickStartApp(computer)
-            }
-
-            if (targetApp == null) {
-                fallbackToAppList(computer)
+            val app = resolveQuickStartApp(computer, secondaryScreen)
+            if (!inForeground || verifiedLan?.isCurrent() == false) return@launch
+            if (app == null) {
+                showToast(getString(R.string.quick_start_load_app_list_first))
+                if (verifiedLan == null) openVerifiedAppList(computer, newlyPaired = false, showHiddenGames = false)
+                else openAppList(computer, newlyPaired = false, showHiddenGames = false, verifiedLan = verifiedLan)
                 return@launch
             }
-
-            val targetComputer = prepareComputerWithAddress(computer)
-            if (targetComputer == null) {
-                showToast(getString(R.string.error_pc_offline))
-                return@launch
-            }
-            if (targetComputer.hasMultipleLanAddresses()) {
-                showAddressSelectionDialog(targetComputer)
-                return@launch
-            }
-            if (PairStatePreflight.isConfirmedNotPaired(targetComputer, managerBinder!!, "Quick start")) {
+            if (PairStatePreflight.isConfirmedNotPaired(computer, binder, "Quick start")) {
                 showToast(getString(R.string.scut_not_paired))
                 return@launch
             }
-
-            startQuickStreamWithNetworkCheck(targetApp, targetComputer)
+            if (!inForeground || verifiedLan?.isCurrent() == false) return@launch
+            if (secondaryScreen) {
+                val intent = ServerHelper.createStartIntent(this@PcView, app, computer, binder, useVdd = true,
+                    resumeIfRunning = verifiedLan != null)
+                intent.putExtra(Game.EXTRA_SCREEN_COMBINATION_MODE, 4)
+                startActivity(intent)
+            } else {
+                startQuickStreamWithNetworkCheck(app, computer, verifiedLan)
+            }
         }
     }
 
-    private fun startQuickStreamWithNetworkCheck(app: NvApp, computer: ComputerDetails) {
+    private fun startQuickStreamWithNetworkCheck(app: NvApp, computer: ComputerDetails,
+                                                 verifiedLan: LanEnrolledHostRoute.Result.VerifiedLan?) {
         val binder = managerBinder ?: return
+        fun start() {
+            if (verifiedLan?.isCurrent() == false) {
+                showToast(getString(R.string.error_pc_offline))
+                return
+            }
+            ServerHelper.doStart(this, app, computer, binder, resumeIfRunning = verifiedLan != null)
+        }
         if (!computer.supportsNetworkQualityProbe()) {
-            ServerHelper.doStart(this, app, computer, binder)
+            start()
             return
         }
         val endpointIdentity = computer.activeAddress?.let { "${it.address}:${it.port}" }
         val result = StreamNetworkQualityStore.load(this, computer.uuid, endpointIdentity)
         val prefs = PreferenceConfiguration.readPreferences(this)
+        val activeBitrateProfile = BitrateProfileResolver.resolve(
+            prefs.enableMeteredBitrate,
+            NetHelper.isStreamNetworkMetered(this)
+        )
+        val activeBitrate = when (activeBitrateProfile) {
+            BitrateProfile.METERED -> prefs.meteredBitrate
+            BitrateProfile.NORMAL -> prefs.bitrate
+        }
         val recommendation = result?.recommendationFor(networkDeviceDisplay())
         if (computer.runningGameId != 0 || result == null || recommendation == null ||
-            !result.shouldWarnForBitrate(prefs.bitrate, recommendation)
+            !result.shouldWarnForBitrate(activeBitrate, recommendation)
         ) {
-            ServerHelper.doStart(this, app, computer, binder)
+            start()
             return
         }
 
         NetworkQualitySheet.showStartWarning(
             context = this,
             computerName = computer.name.orEmpty(),
-            currentBitrateKbps = prefs.bitrate,
+            currentBitrateKbps = activeBitrate,
             recommendation = recommendation,
-            onContinue = { ServerHelper.doStart(this, app, computer, binder) },
+            onContinue = ::start,
             onUseRecommendation = {
                 if (applyNetworkRecommendation(recommendation)) {
-                    ServerHelper.doStart(this, app, computer, binder)
+                    start()
                 }
             }
         )
-    }
-
-    private fun quickStartStreamWithScreenMode(computer: ComputerDetails, itemView: View?, isSecondaryScreen: Boolean, screenMode: Int) {
-        if (computer.state != ComputerDetails.State.ONLINE || computer.pairState != PairState.PAIRED) {
-            if (itemView != null) {
-                showHostActionSheet(computer)
-            }
-            return
-        }
-
-        if (managerBinder == null) {
-            showToast(getString(R.string.error_manager_not_running))
-            return
-        }
-
-        uiScope.launch {
-            val targetApp = withContext(Dispatchers.IO) {
-                if (computer.runningGameId != 0)
-                    getNvAppById(computer.runningGameId, computer.uuid!!)
-                else
-                    getDefaultQuickStartApp(computer)
-            }
-
-            if (targetApp == null) {
-                fallbackToAppList(computer)
-                return@launch
-            }
-
-            val targetComputer = prepareComputerWithAddress(computer)
-            if (targetComputer == null) {
-                showToast(getString(R.string.error_pc_offline))
-                return@launch
-            }
-            if (targetComputer.hasMultipleLanAddresses()) {
-                showAddressSelectionDialog(targetComputer)
-                return@launch
-            }
-            if (PairStatePreflight.isConfirmedNotPaired(targetComputer, managerBinder!!, "Secondary screen start")) {
-                showToast(getString(R.string.scut_not_paired))
-                return@launch
-            }
-
-            val intent = ServerHelper.createStartIntent(
-                this@PcView,
-                targetApp,
-                targetComputer,
-                managerBinder!!,
-                lastSettings = null,
-                useVdd = if (isSecondaryScreen) true else null
-            )
-            if (screenMode != -1) {
-                intent.putExtra(Game.EXTRA_SCREEN_COMBINATION_MODE, screenMode)
-            }
-            startActivity(intent)
-        }
-    }
-
-    private fun prepareComputerWithAddress(computer: ComputerDetails): ComputerDetails? {
-        val temp = ComputerDetails(computer)
-        if (temp.activeAddress == null) {
-            val best = temp.selectBestAddress() ?: return null
-            temp.activeAddress = best
-        }
-        return temp
-    }
-
-    private fun fallbackToAppList(computer: ComputerDetails) {
-        runOnUiThread {
-            showToast(getString(R.string.quick_start_load_app_list_first))
-            val target = prepareComputerWithAddress(computer)
-            doAppList(target ?: computer, newlyPaired = false, showHiddenGames = false)
-        }
     }
 
     // App Cache Methods
@@ -2708,6 +2768,9 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         return AppCacheManager(this).getAppInfo(uuid, appId)
     }
 
+    private fun resolveRunningApp(appId: Int, uuid: String): NvApp =
+        getNvAppById(appId, uuid) ?: NvApp("app", appId, false)
+
     private fun restoreLastSession() {
         if (managerBinder == null) {
             showToast(getString(R.string.error_manager_not_running))
@@ -2716,13 +2779,13 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
 
         var target: ComputerDetails? = null
         for (i in 0 until pcGridAdapter.rawCount) {
-            val computer = pcGridAdapter.getRawItem(i)
-            if (computer.details.state == ComputerDetails.State.ONLINE
-                    && computer.details.pairState == PairState.PAIRED
-                    && computer.details.runningGameId != 0) {
-                target = computer.details
+            val host = pcGridAdapter.getRawItem(i).details
+            if (host.pairState != PairState.PAIRED || host.runningGameId == 0) continue
+            if (host.state == ComputerDetails.State.ONLINE) {
+                target = host
                 break
             }
+            if (target == null && host.preferredRoute != null) target = host
         }
 
         if (target == null) {
@@ -2730,28 +2793,23 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
             return
         }
 
-        var app = getNvAppById(target.runningGameId, target.uuid!!)
-        if (app == null) {
-            app = NvApp("app", target.runningGameId, false)
-        }
-
         showToast(getString(R.string.restoring_session, target.name))
-        uiScope.launch {
-            if (PairStatePreflight.isConfirmedNotPaired(target, managerBinder!!, "Restore session")) {
-                showToast(getString(R.string.scut_not_paired))
-                return@launch
-            }
-            ServerHelper.doStart(this@PcView, app, target, managerBinder!!, forceResumeCurrentSession = true)
-        }
+        withHostRoute(target) { handleResume(it, verifiedLan = null) }
     }
 
-    private fun showAddressSelectionDialog(computer: ComputerDetails) {
-        val dialog = AddressSelectionDialog(this, computer) { address ->
-            val temp = ComputerDetails(computer)
-            temp.activeAddress = address
-            doAppList(temp, newlyPaired = false, showHiddenGames = false)
+    private fun showConnectionRoutes(computer: ComputerDetails) {
+        val binder = managerBinder
+        val snapshot = computer.uuid?.let { binder?.getComputerSnapshot(it) }
+        if (binder == null || snapshot == null) {
+            showToast(getString(R.string.error_manager_not_running))
+            startComputerUpdates()
+            return
         }
-        dialog.show()
+        currentAddressDialog?.dismiss()
+        currentAddressDialog = showHostRouteSheet(this, snapshot, binder) {
+            currentAddressDialog = null
+            startComputerUpdates()
+        }
     }
 
     // Host Action Sheet
@@ -2759,7 +2817,8 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
     private fun showHostActionSheet(details: ComputerDetails) {
         stopComputerUpdates()
 
-        val status = when (details.state) {
+        val state = if (pcGridAdapter.hasVerifiedDirectHost(details)) ComputerDetails.State.ONLINE else details.state
+        val status = when (state) {
             ComputerDetails.State.ONLINE -> getString(R.string.pcview_menu_header_online)
             ComputerDetails.State.OFFLINE -> getString(R.string.pcview_menu_header_offline)
             else -> getString(R.string.pcview_menu_header_unknown)
@@ -2768,11 +2827,11 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
             context = this,
             title = details.name.orEmpty(),
             subtitle = status,
-            activeStatus = details.state == ComputerDetails.State.ONLINE,
+            activeStatus = state == ComputerDetails.State.ONLINE,
             actions = buildHostPrimaryActions(details),
             onAction = { handleHostAction(it.id, details) },
             onDismiss = { selectedAction ->
-                if (selectedAction?.id != MORE_ACTIONS_ID) {
+                if (selectedAction?.id != MORE_ACTIONS_ID && selectedAction?.id != CONNECTION_ROUTES_ID) {
                     startComputerUpdates()
                 }
             }
@@ -2796,9 +2855,13 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
             ))
         }
 
-        val paired = details.pairState == PairState.PAIRED
-        if (details.state == ComputerDetails.State.OFFLINE || details.state == ComputerDetails.State.UNKNOWN) {
+        val directOnline = pcGridAdapter.hasVerifiedDirectHost(details)
+        val paired = directOnline || details.pairState == PairState.PAIRED
+        if (!directOnline && (details.state == ComputerDetails.State.OFFLINE || details.state == ComputerDetails.State.UNKNOWN)) {
             add(WOL_ID, R.string.pcview_menu_send_wol)
+            if (paired && details.preferredRoute != null) {
+                add(FULL_APP_LIST_ID, R.string.pcview_menu_app_list)
+            }
         } else if (!paired) {
             add(PAIR_ID, R.string.pcview_menu_pair_pc)
         } else {
@@ -2822,8 +2885,19 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
             }
         }
 
+        if (!directOnline && directPreflight.canRetry(details)) {
+            add(RETRY_DIRECT_PROBE_ID, R.string.lan_direct_retry_probe, sectionStart = true)
+        }
+        this.add(AppActionSheet.Action(
+            id = CONNECTION_ROUTES_ID,
+            title = getString(R.string.host_route_title),
+            trailingText = hostRoutePreferenceName(this@PcView, details),
+            sectionStart = true,
+            opensSubmenu = true
+        ))
+
         if (paired && details.state == ComputerDetails.State.ONLINE && details.supportsNetworkQualityProbe()) {
-            val endpointIdentity = details.activeAddress?.let { "${it.address}:${it.port}" }
+            val endpointIdentity = (details.preferredRoute?.asTuple() ?: details.activeAddress)?.let { "${it.address}:${it.port}" }
             val cached = StreamNetworkQualityStore.load(this@PcView, details.uuid, endpointIdentity)
                 ?.takeIf { it.isFresh() }
             val trailing = cached?.let {
@@ -2857,7 +2931,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
             R.string.pcview_menu_more_actions,
             opensSubmenu = true
         )
-        if (paired && details.runningGameId != 0) {
+        if (paired && details.runningGameId != 0 && !directOnline) {
             add(QUIT_ID, R.string.applist_menu_quit, destructive = true, sectionStart = true)
         }
     }
@@ -2910,7 +2984,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                 true
             }
             UNPAIR_ID -> {
-                doUnpair(details)
+                withHostRoute(details, onReady = ::doUnpair)
                 true
             }
             WOL_ID -> {
@@ -2922,35 +2996,43 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                 true
             }
             FULL_APP_LIST_ID -> {
-                doAppList(details, newlyPaired = false, showHiddenGames = true)
+                openHost(details, DirectHostAction.FULL_APP_LIST)
+                true
+            }
+            RETRY_DIRECT_PROBE_ID -> {
+                details.uuid?.let(::retryDirectProbe)
                 true
             }
             RESUME_ID -> {
-                handleResume(details)
+                openHost(details, DirectHostAction.RESUME)
                 true
             }
             QUIT_ID -> {
-                handleQuit(details)
+                withHostRoute(details, onReady = ::handleQuit)
                 true
             }
             SLEEP_ID -> {
-                handleSleep(details)
+                withHostRoute(details, onReady = ::handleSleep)
                 true
             }
             VIEW_DETAILS_ID -> {
-                Dialog.displayDetailsDialog(this, getString(R.string.title_details), details.toString(), false)
+                showHostDetails(details)
                 true
             }
             TEST_NETWORK_ID -> {
                 ServerHelper.doNetworkTest(this)
                 true
             }
+            CONNECTION_ROUTES_ID -> {
+                showConnectionRoutes(details)
+                true
+            }
             NETWORK_QUALITY_ID -> {
-                runNetworkQualityTest(details)
+                withHostRoute(details, onReady = ::runNetworkQualityTest)
                 true
             }
             IPERF3_TEST_ID -> {
-                handleIperf3Test(details)
+                withHostRoute(details, onReady = ::handleIperf3Test)
                 true
             }
             SECONDARY_SCREEN_ID -> {
@@ -3066,7 +3148,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                         },
                         onContinue = {
                             if (recommendation != null && applyNetworkRecommendation(recommendation)) {
-                                quickStartStream(computer, itemView = null, isSecondaryScreen = false)
+                                quickStartOnRoute(computer)
                             }
                         }
                     )
@@ -3104,8 +3186,15 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
             ?: getString(R.string.network_quality_test_failed_detail)
     }
 
-    private fun recommendedPreferences(recommendation: StreamNetworkRecommendation): PreferenceConfiguration =
-        PreferenceConfiguration.readPreferences(this).apply {
+    private fun recommendedPreferences(
+        recommendation: StreamNetworkRecommendation,
+        bitrateProfile: BitrateProfile = BitrateProfile.NORMAL,
+    ): PreferenceConfiguration = PreferenceConfiguration.readPreferences(this).apply {
+        val bitrateKey = if (bitrateProfile == BitrateProfile.METERED) {
+            PreferenceConfiguration.METERED_BITRATE_PREF_STRING
+        } else {
+            PreferenceConfiguration.BITRATE_PREF_STRING
+        }
             width = recommendation.width
             height = recommendation.height
             isNativeResolution = recommendation.usesNativeResolution
@@ -3113,6 +3202,10 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                 !PreferenceConfiguration.RESOLUTIONS.contains("${recommendation.width}x${recommendation.height}")
             fps = recommendation.fps
             bitrate = recommendation.bitrateKbps
+            bitratePreferenceKey = bitrateKey
+            if (bitrateProfile == BitrateProfile.METERED) {
+                meteredBitrate = recommendation.bitrateKbps
+            }
             enableAdaptiveBitrate = true
         }
 
@@ -3126,9 +3219,19 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
     }
 
     private fun applyNetworkRecommendation(recommendation: StreamNetworkRecommendation): Boolean {
-        val prefs = recommendedPreferences(recommendation)
+        val currentPreferences = PreferenceConfiguration.readPreferences(this)
+        val activeBitrateProfile = BitrateProfileResolver.resolve(
+            currentPreferences.enableMeteredBitrate,
+            NetHelper.isStreamNetworkMetered(this),
+        )
+        val prefs = recommendedPreferences(recommendation, activeBitrateProfile)
         persistRecommendedCustomResolution(recommendation)
-        if (!prefs.writeScenePreferences(this)) {
+        val bitratePreferenceKey = if (activeBitrateProfile == BitrateProfile.METERED) {
+            PreferenceConfiguration.METERED_BITRATE_PREF_STRING
+        } else {
+            PreferenceConfiguration.BITRATE_PREF_STRING
+        }
+        if (!prefs.writeScenePreferences(this, bitratePreferenceKey)) {
             showToast(getString(R.string.config_save_failed))
             return false
         }
@@ -3174,22 +3277,6 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         val size = android.graphics.Point()
         targetDisplay.getRealSize(size)
         return StreamDeviceDisplay(size.x, size.y, targetDisplay.refreshRate.toInt())
-    }
-
-    /**
-     * 解析 Sunshine 主机的 WebUI 地址：使用当前激活地址（在线时）或备选已知地址，
-     * 端口 = HTTP 端口 + 1（Sunshine 默认 47989 -> 47990，HTTPS）。
-     */
-    private fun resolveSunshineWebUiUrl(details: ComputerDetails): String? {
-        val tuple = details.activeAddress
-            ?: details.localAddress
-            ?: details.manualAddress
-            ?: details.remoteAddress
-            ?: details.ipv6Address
-            ?: return null
-        val host = if (tuple.address.contains(":")) "[${tuple.address}]" else tuple.address
-        val webPort = tuple.port + 1
-        return "https://$host:$webPort"
     }
 
     private fun handleOpenSunshineWebUi(details: ComputerDetails) {
@@ -3243,22 +3330,25 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         }, null)
     }
 
-    private fun handleResume(details: ComputerDetails) {
+    private fun handleResume(details: ComputerDetails, verifiedLan: LanEnrolledHostRoute.Result.VerifiedLan?) {
         if (managerBinder == null) {
             showToast(getString(R.string.error_manager_not_running))
             return
         }
-        var app = getNvAppById(details.runningGameId, details.uuid!!)
-        if (app == null) {
-            app = NvApp("app", details.runningGameId, false)
+        if (details.runningGameId == 0) {
+            showToast(getString(R.string.no_online_computer_with_running_game))
+            return
         }
+        val app = resolveRunningApp(details.runningGameId, details.uuid!!)
         val binder = managerBinder!!
         uiScope.launch {
             if (PairStatePreflight.isConfirmedNotPaired(details, binder, "Resume session")) {
                 showToast(getString(R.string.scut_not_paired))
                 return@launch
             }
-            ServerHelper.doStart(this@PcView, app, details, binder, forceResumeCurrentSession = true)
+            if (inForeground && verifiedLan?.isCurrent() != false) {
+                ServerHelper.doStart(this@PcView, app, details, binder, forceResumeCurrentSession = true)
+            }
         }
     }
 
@@ -3293,46 +3383,24 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
     }
 
     private fun handleSecondaryScreen(details: ComputerDetails) {
-        if (managerBinder == null) {
-            showToast(getString(R.string.error_manager_not_running))
+        if (details.vddCapabilityVersion == 0) {
+            showToast(getString(R.string.error_vdd_unsupported))
             return
         }
-        doSecondaryScreenStream(details)
+        openHost(details, DirectHostAction.SECONDARY_SCREEN)
     }
 
     private fun handleToggleIpv6Disabled(details: ComputerDetails) {
-        if (managerBinder == null) {
-            showToast(getString(R.string.error_manager_not_running))
-            return
+        val binder = managerBinder ?: return
+        val uuid = details.uuid ?: return
+        val snapshot = binder.getComputerSnapshot(uuid) ?: return
+        snapshot.ipv6Disabled = !snapshot.ipv6Disabled
+        uiScope.launch {
+            withContext(Dispatchers.IO) { binder.updateComputer(snapshot) }
+            val saved = binder.getComputerSnapshot(uuid) ?: return@launch
+            showToast(getString(if (saved.ipv6Disabled) R.string.pcview_ipv6_disabled else R.string.pcview_ipv6_enabled))
+            startComputerUpdates()
         }
-
-        // 切换IPv6禁用状态
-        details.ipv6Disabled = !details.ipv6Disabled
-
-        // 如果禁用了IPv6，清空所有IPv6相关地址
-        if (details.ipv6Disabled) {
-            details.ipv6Address = null
-
-            // 如果activeAddress是IPv6，清空它
-            if (ComputerDetails.isIpv6Address(details.activeAddress)) {
-                details.activeAddress = null
-            }
-
-            // 从availableAddresses中移除所有IPv6地址
-            details.availableAddresses.removeIf { ComputerDetails.isIpv6Address(it) }
-        }
-
-        // 更新数据库
-        managerBinder?.updateComputer(details)
-
-        // 显示Toast提示用户当前状态
-        if (details.ipv6Disabled) {
-            showToast(getString(R.string.pcview_ipv6_disabled))
-        } else {
-            showToast(getString(R.string.pcview_ipv6_enabled))
-        }
-        // 刷新列表
-        startComputerUpdates()
     }
 
     // Adapter Fragment Callbacks
@@ -3388,29 +3456,357 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
     }
 
     private fun setupListItemClick(listView: AbsListView) {
-        listView.setOnItemClickListener { _, view, pos, _ ->
-            val computer = pcGridAdapter.getItem(pos) as ComputerObject
-
-            if (PcGridAdapter.isAddComputerCard(computer)) {
+        listView.setOnItemClickListener { _, view, _, _ ->
+            // The adapter can sort before the visible cards are rebound.
+            val uuid = view?.getTag(R.id.grid_text) as? String ?: return@setOnItemClickListener
+            if (uuid == PcGridAdapter.ADD_COMPUTER_UUID) {
                 showAddComputerActionSheet()
                 return@setOnItemClickListener
             }
 
-            if (computer.details.state == ComputerDetails.State.UNKNOWN
-                    || computer.details.state == ComputerDetails.State.OFFLINE) {
-                showHostActionSheet(computer.details)
-            } else if (computer.details.pairState != PairState.PAIRED) {
-                doPair(computer.details)
-            } else if (computer.details.hasMultipleLanAddresses()) {
-                showAddressSelectionDialog(computer.details)
-            } else {
-                val temp = prepareComputerWithAddress(computer.details)
-                if (temp != null) {
-                    doAppList(temp, newlyPaired = false, showHiddenGames = false)
-                } else {
-                    showToast(getString(R.string.error_pc_offline))
+            findComputerByUuid(uuid)?.let { openHost(it.details, DirectHostAction.APP_LIST) }
+        }
+    }
+
+    private var directConnectPending: Boolean
+        get() = foregroundDirectOpen.value
+        set(value) { foregroundDirectOpen.value = value }
+    private var remoteConnectJob: Job? = null
+    private var openingDirectChild = false
+
+    private fun openHost(computer: ComputerDetails, action: DirectHostAction, retrySavedRoutes: Boolean = false) {
+        if (!inForeground || directConnectPending || HostRouteLauncher.isRunning(this)) return
+        val binder = managerBinder ?: return
+        val uuid = computer.uuid ?: return
+        val current = binder.getComputerSnapshot(uuid) ?: return
+        if (current.preferredRoute == null && !retrySavedRoutes && openPolledLan(current, action)) return
+        val recoverSavedRoutes: (() -> Unit)? = if (!retrySavedRoutes) null else {
+            {
+                val latest = binder.getComputerSnapshot(uuid)
+                if (inForeground && managerBinder === binder && latest != null &&
+                    latest.serverCert == current.serverCert && latest.preferredRoute == null) {
+                    withHostRoute(latest, refresh = true) { openSavedRoute(it, action) }
                 }
             }
+        }
+        when {
+            current.preferredRoute != null && current.serverCert != null && current.pairState != PairState.NOT_PAIRED -> {
+                val fallback = HostRouteLauncher.DirectFallback(
+                    canTry = { host ->
+                        LanDirectRuntime.isFeatureEnabled() &&
+                            (pcGridAdapter.hasVerifiedDirectHost(host) || withContext(Dispatchers.IO) {
+                                LanEnrolledHostRoute.hasEnrollment(applicationContext, host)
+                            })
+                    },
+                    openDirect = { openRemoteHost(it, action) },
+                    openAutomatic = { openHost(it, action, retrySavedRoutes = true) }
+                )
+                withHostRoute(current, directFallback = fallback) {
+                    openSavedRoute(it, action)
+                }
+            }
+            // A warm EasyTier route may still be visible after the phone changes networks.
+            LanDirectRuntime.isFeatureEnabled() && current.serverCert != null && current.pairState != PairState.NOT_PAIRED ->
+                openEnrolledHost(current, action, binder, recoverSavedRoutes)
+            recoverSavedRoutes != null -> recoverSavedRoutes()
+            else -> openHostNormally(current, action)
+        }
+    }
+
+    private fun openSavedRoute(target: ComputerDetails, action: DirectHostAction) {
+        if (!openPolledLan(target, action)) openOnHostRoute(target, action)
+    }
+
+    private fun openPolledLan(host: ComputerDetails, action: DirectHostAction): Boolean {
+        if (!LanDirectRuntime.isFeatureEnabled()) return false
+        val lan = LanEnrolledHostRoute.fromPolledLan(applicationContext, host) ?: return false
+        openOnHostRoute(host.forRoute(lan.route), action, lan)
+        return true
+    }
+
+    private fun openOnHostRoute(target: ComputerDetails, action: DirectHostAction,
+                                verifiedLan: LanEnrolledHostRoute.Result.VerifiedLan? = null) {
+        when (action) {
+            DirectHostAction.APP_LIST, DirectHostAction.FULL_APP_LIST -> {
+                val showHiddenGames = action == DirectHostAction.FULL_APP_LIST
+                if (verifiedLan == null) openVerifiedAppList(target, newlyPaired = false, showHiddenGames = showHiddenGames)
+                else openAppList(target, newlyPaired = false, showHiddenGames = showHiddenGames, verifiedLan = verifiedLan)
+            }
+            DirectHostAction.RESUME -> handleResume(target, verifiedLan)
+            DirectHostAction.QUICK_START, DirectHostAction.SECONDARY_SCREEN ->
+                quickStartOnRoute(target, secondaryScreen = action == DirectHostAction.SECONDARY_SCREEN,
+                    verifiedLan = verifiedLan)
+        }
+    }
+
+    private fun openEnrolledHost(snapshot: ComputerDetails, action: DirectHostAction,
+                                 binder: ComputerManagerService.ComputerManagerBinder,
+                                 recoverSavedRoutes: (() -> Unit)?) {
+        val uuid = snapshot.uuid ?: return
+        directConnectPending = true
+        uiScope.launch {
+            var probeResult: com.limelight.computers.RouteProbeResult? = null
+            suspend fun decideLan() = withContext(Dispatchers.IO) {
+                LanEnrolledHostRoute.decide(applicationContext, snapshot, action.opensAppList || action == DirectHostAction.QUICK_START) { lan ->
+                    probeResult = if (action.opensAppList) null else binder.probeRoute(uuid, lan)
+                    probeResult?.reachable == true
+                }
+            }
+            val route = try {
+                val job = coroutineContext[Job]
+                HostRouteLauncher.withProgress(this@PcView, onCancel = { job?.cancel() }) { decideLan() }
+            } finally {
+                directConnectPending = false
+            }
+            if (!inForeground || isFinishing || isDestroyed || managerBinder !== binder) return@launch
+            val current = binder.getComputerSnapshot(uuid)
+            if (current == null || current.serverCert != snapshot.serverCert) {
+                showToast(getString(R.string.lan_direct_connect_failed))
+                return@launch
+            }
+            if (current.preferredRoute != snapshot.preferredRoute ||
+                current.routeNetworkGeneration != snapshot.routeNetworkGeneration) {
+                openHost(current, action, retrySavedRoutes = recoverSavedRoutes != null)
+                return@launch
+            }
+            LanEnrolledHostRoute.reusePolledRoute(route, current, refresh = recoverSavedRoutes != null)?.let {
+                openOnHostRoute(current.forRoute(it), action)
+                return@launch
+            }
+            when (route) {
+                LanEnrolledHostRoute.Result.NotEnrolled -> recoverSavedRoutes?.invoke() ?: openHostNormally(current, action)
+                LanEnrolledHostRoute.Result.Failed -> recoverSavedRoutes?.invoke() ?: showDirectRetry { openHost(current, action) }
+                LanEnrolledHostRoute.Result.Remote -> openRemoteHost(current, action, recoverSavedRoutes)
+                is LanEnrolledHostRoute.Result.VerifiedLan -> {
+                    if (!route.isCurrent() || current.knownRoutes().none { it.endpoint == route.route.endpoint }) {
+                        openRemoteHost(current, action, recoverSavedRoutes)
+                        return@launch
+                    }
+                    val target = current.forRoute(route.route)
+                    if (action.opensAppList) {
+                        openOnHostRoute(target, action, route)
+                        return@launch
+                    }
+
+                    val ready = probeResult?.takeIf { it.isCurrentFor(current) }?.computer
+                    when {
+                        ready != null -> openOnHostRoute(ready, action, route)
+                        action == DirectHostAction.QUICK_START -> openOnHostRoute(target, DirectHostAction.APP_LIST, route)
+                        else -> openRemoteHost(current, action, recoverSavedRoutes)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun openHostNormally(computer: ComputerDetails, action: DirectHostAction) {
+        if (action != DirectHostAction.APP_LIST && action != DirectHostAction.QUICK_START) {
+            withHostRoute(computer) { openOnHostRoute(it, action) }
+            return
+        }
+        if (computer.state == ComputerDetails.State.UNKNOWN || computer.state == ComputerDetails.State.OFFLINE) {
+            showHostActionSheet(computer)
+        } else if (computer.pairState != PairState.PAIRED) {
+            if (action == DirectHostAction.QUICK_START) showHostActionSheet(computer)
+            else doPair(computer)
+        } else if (action == DirectHostAction.QUICK_START) {
+            withHostRoute(computer) { openOnHostRoute(it, action) }
+        } else {
+            doAppList(computer, newlyPaired = false, showHiddenGames = false)
+        }
+    }
+
+    private enum class DirectHostAction(val opensAppList: Boolean = false) {
+        APP_LIST(true), FULL_APP_LIST(true), QUICK_START, RESUME, SECONDARY_SCREEN
+    }
+
+    private fun retryDirectProbe(uuid: String) {
+        showToast(getString(R.string.lan_direct_probe_running))
+        directPreflight.retry(uuid)
+    }
+
+    private fun showDirectProbeResult(uuid: String, result: LanDirectPreflight.ManualResult) {
+        if (!inForeground || isFinishing || isDestroyed || managerBinder?.getComputerSnapshot(uuid) == null) return
+        when (result) {
+            LanDirectPreflight.ManualResult.READY -> showToast(getString(R.string.lan_direct_probe_ready))
+            LanDirectPreflight.ManualResult.BUSY -> showToast(getString(R.string.lan_direct_busy))
+            LanDirectPreflight.ManualResult.FAILED -> showDirectRetry { retryDirectProbe(uuid) }
+        }
+    }
+
+    private fun showDirectRetry(retry: () -> Unit) {
+        if (!inForeground || isFinishing || isDestroyed) return
+        AlertDialog.Builder(this, R.style.AppDialogStyle)
+            .setTitle(R.string.lan_direct_connect_failed)
+            .setMessage(R.string.lan_direct_retry_message)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.lan_direct_retry_action) { _, _ -> retry() }
+            .show()
+    }
+
+    private fun showHostDetails(computer: ComputerDetails) {
+        val uuid = computer.uuid
+        val certificate = computer.serverCert
+        if (!LanDirectRuntime.isFeatureEnabled() || uuid == null || certificate == null) {
+            Dialog.displayDetailsDialog(this, getString(R.string.title_details), computer.toString(), false)
+            return
+        }
+        uiScope.launch {
+            val active = withContext(Dispatchers.IO) { LanEnrolledHostRoute.hasEnrollment(applicationContext, computer) }
+            if (!inForeground || managerBinder?.getComputerSnapshot(uuid)?.serverCert != certificate) return@launch
+            val status = getString(if (active) R.string.lan_direct_status_ready else R.string.lan_direct_status_unavailable)
+            Dialog.displayDetailsDialog(this@PcView, getString(R.string.title_details), "$status\n\n$computer", false)
+        }
+    }
+
+    private fun openRemoteHost(computer: ComputerDetails, action: DirectHostAction, onFailure: (() -> Unit)? = null,
+                               retriedAppListRoute: Boolean = false) {
+        if (directConnectPending || !inForeground) return
+        val uuid = computer.uuid ?: return
+        val binder = managerBinder ?: return
+        val certificate = computer.serverCert ?: return
+
+        fun isCurrent(): Boolean = inForeground && !isFinishing && !isDestroyed && managerBinder === binder &&
+            binder.getComputerSnapshot(uuid)?.serverCert == certificate
+
+        directConnectPending = true
+        directPreflight.releaseOpened(exceptUuid = uuid)
+        val attempt = uiScope.launch(start = CoroutineStart.LAZY) {
+            var opening: LanDirectRuntime.OpenAttempt? = null
+            var connected: LanDirectRuntime.Result.Connected? = null
+            var failed = false
+            var spinner: SpinnerDialog? = null
+            val coldStart = MutableStateFlow(false)
+            val progress = launch {
+                coldStart.first { it }
+                delay(350)
+                spinner = SpinnerDialog.displayDialog(this@PcView,
+                    getString(R.string.lan_direct_connect_title), getString(R.string.lan_direct_connect_message)) {
+                    remoteConnectJob?.cancel()
+                }
+            }
+            try {
+                val admitted = binder.beginVerifiedDirectOpen(uuid, certificate)
+                if (admitted == null) {
+                    failed = true
+                    return@launch
+                }
+                opening = admitted
+                val result = runInterruptible(Dispatchers.IO) {
+                    LanDirectRuntime.connect(applicationContext, admitted) { coldStart.value = true }.also {
+                        // Capture ownership even if cancellation prevents delivery to the UI.
+                        connected = it as? LanDirectRuntime.Result.Connected
+                    }
+                }
+                if (admitted.retired || !isCurrent()) return@launch
+                when (result) {
+                    LanDirectRuntime.Result.Failed -> failed = true
+                    LanDirectRuntime.Result.Busy -> {
+                        if (onFailure != null) failed = true else showToast(getString(R.string.lan_direct_busy))
+                    }
+                    is LanDirectRuntime.Result.Connected -> {
+                        val adopted = runInterruptible(Dispatchers.IO) { binder.adoptVerifiedDirect(result, admitted) }
+                        if (admitted.retired || !isCurrent()) return@launch
+                        if (!adopted) {
+                            failed = true
+                            return@launch
+                        }
+                        binder.getComputerSnapshot(uuid)?.let(::updateComputer)
+                        when (action) {
+                            DirectHostAction.APP_LIST, DirectHostAction.FULL_APP_LIST -> {
+                                remoteConnectJob = null
+                                openAppList(result.details, newlyPaired = false,
+                                    showHiddenGames = action == DirectHostAction.FULL_APP_LIST, strictDirect = true,
+                                    retriedRoute = retriedAppListRoute)
+                            }
+                            DirectHostAction.QUICK_START, DirectHostAction.RESUME, DirectHostAction.SECONDARY_SCREEN ->
+                                launchVerifiedDirectStream(result.details, action, binder, markFailed = { failed = true }) {
+                                    !admitted.retired && isCurrent()
+                                }
+                        }
+                    }
+                }
+            } finally {
+                opening?.let(LanDirectRuntime::endOpen)
+                progress.cancel()
+                spinner?.dismiss()
+                connected?.let(LanDirectRuntime::finishOpen)
+                remoteConnectJob = null
+                directConnectPending = false
+                if (failed && isActive && isCurrent()) {
+                    directPreflight.releaseOpened()
+                    if (onFailure != null) onFailure()
+                    else showDirectRetry { openRemoteHost(computer, action) }
+                }
+            }
+        }
+        remoteConnectJob = attempt
+        attempt.start()
+    }
+
+    private suspend fun launchVerifiedDirectStream(
+        computer: ComputerDetails,
+        action: DirectHostAction,
+        binder: ComputerManagerService.ComputerManagerBinder,
+        markFailed: () -> Unit,
+        isCurrent: () -> Boolean
+    ) {
+        val uuid = computer.uuid ?: return markFailed()
+        val endpoint = RouteEndpoint.fromLegacy(computer.activeAddress) ?: return markFailed()
+        val probe = binder.probeRoute(uuid, endpoint)
+        if (!isCurrent()) return
+        val snapshot = binder.getComputerSnapshot(uuid)
+        val live = probe?.takeIf { it.isCurrentFor(snapshot) }?.computer
+        if (live == null || !PairStatePreflight.hasTrustedPairState(live)) {
+            return markFailed()
+        }
+
+        val runningGame = live.runningGameId
+        val resume = action == DirectHostAction.RESUME
+        if (resume && runningGame == 0) {
+            showToast(getString(R.string.no_online_computer_with_running_game))
+            return
+        }
+        val app = withContext(Dispatchers.IO) {
+            if (runningGame != 0) resolveRunningApp(runningGame, uuid)
+            else getDefaultQuickStartApp(live)
+        }
+        if (!isCurrent()) return
+        if (LanDirectRuntime.activeAddress(computer) != computer.activeAddress) {
+            return markFailed()
+        }
+
+        remoteConnectJob = null
+        if (app == null) {
+            showToast(getString(R.string.quick_start_load_app_list_first))
+            openAppList(computer, newlyPaired = false, showHiddenGames = false, strictDirect = true)
+        } else {
+            val secondary = action == DirectHostAction.SECONDARY_SCREEN
+            // Game checks serverinfo again before choosing between resume and launch.
+            val intent = ServerHelper.createStartIntent(this, app, computer, binder,
+                useVdd = true.takeIf { secondary }, forceResumeCurrentSession = resume, resumeIfRunning = !resume)
+            if (!LanDirectRuntime.hasLaunchClaim(intent)) {
+                return markFailed()
+            }
+            if (secondary) intent.putExtra(Game.EXTRA_SCREEN_COMBINATION_MODE, 4)
+            startDirectChild(intent, computer)
+        }
+    }
+
+    private fun registerLanEnrollmentAfterPairing(computer: ComputerDetails, http: NvHTTP) {
+        if (!LanDirectRuntime.isFeatureEnabled()) return
+        val uuid = computer.uuid ?: return
+        val certificate = computer.serverCert ?: return
+        val address = computer.activeAddress?.address ?: return
+        val port = http.httpsPort
+        if (port !in 1..65535) return
+        lanEnrollment.start(uuid, replacePending = true, onActivation = { message ->
+            if (!isFinishing && !isDestroyed && managerBinder?.getComputerSnapshot(uuid)?.serverCert == certificate) {
+                Toast.makeText(applicationContext, message, Toast.LENGTH_LONG).show()
+            }
+        }) {
+            LanEnrollmentClient.registerAfterPairing(applicationContext, uuid, address,
+                port, certificate, PlatformBinding.getCryptoProvider(applicationContext))
         }
     }
 
@@ -3421,14 +3817,11 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
     }
 
     private fun setupHostActionSheet(listView: AbsListView) {
-        listView.setOnItemLongClickListener { _, _, position, _ ->
-            val computer = pcGridAdapter.getItem(position) as ComputerObject
-            if (PcGridAdapter.isAddComputerCard(computer)) {
-                false
-            } else {
-                showHostActionSheet(computer.details)
-                true
-            }
+        listView.setOnItemLongClickListener { _, view, _, _ ->
+            val uuid = view?.getTag(R.id.grid_text) as? String ?: return@setOnItemLongClickListener false
+            val computer = findComputerByUuid(uuid) ?: return@setOnItemLongClickListener false
+            showHostActionSheet(computer.details)
+            true
         }
     }
 
@@ -3481,6 +3874,14 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == INITIAL_APP_LIST_REQUEST_CODE) {
+            super.onActivityResult(requestCode, resultCode, data)
+            if (resultCode == AppView.RESULT_INITIAL_ROUTE_UNREACHABLE && data != null) {
+                pendingAppListRouteFailure = data
+                if (inForeground) startComputerUpdates()
+            }
+            return
+        }
         // Handle ZXing scan result
         val scanResult = IntentIntegrator.parseActivityResult(requestCode, resultCode, data)
         if (scanResult != null) {
@@ -3510,7 +3911,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
 
     private fun showPendingAddedComputer() {
         val uuid = pendingAddedComputerUuid ?: return
-        val details = managerBinder?.getComputer(uuid) ?: return
+        val details = managerBinder?.getComputerSnapshot(uuid) ?: return
         pendingAddedComputerUuid = null
         updateComputer(details)
     }

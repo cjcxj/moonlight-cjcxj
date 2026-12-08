@@ -1893,7 +1893,8 @@ class StreamSettings : ThemedAppCompatActivity() {
             val screen = preferenceScreen ?: return
             categoryList.clear()
             val items = ArrayList<CategoryItem>()
-            for (i in 0 until screen.preferenceCount) {
+            // PreferenceGroupAdapter sorts on its next UI pass; keep the sidebar in the same order now.
+            for (i in (0 until screen.preferenceCount).sortedBy { screen.getPreference(it).order }) {
                 val category = screen.getPreference(i) as? PreferenceCategory ?: continue
                 val eligible = visibilityController.isListed(category)
                 val title = category.title?.toString() ?: continue
@@ -1919,10 +1920,15 @@ class StreamSettings : ThemedAppCompatActivity() {
          * 非空查询匹配标题、说明和下拉选项文案。分类名命中时显示整组。
          */
         fun applySearchFilter(query: String) {
-            visibilityController.applySearch(query)
+            val revealLanguage = visibilityController.applySearch(query)
             if (query.isBlank()) refreshSettingsPresentation("list_fec_mode")
             preferenceScreen?.let { updateSearchCategoryActions(it) }
             refreshSearchPresentation()
+            if (revealLanguage && activeSettingsScreenKey == null) {
+                // Keep input focus while showing the first result even from a scrolled list.
+                (listView?.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(0, 0)
+                (activity as? StreamSettings)?.updateSelectedCategory(0)
+            }
         }
 
         /**
@@ -4159,6 +4165,8 @@ class StreamSettings : ThemedAppCompatActivity() {
             if (changedKey == null || changedKey in setOf(
                     "checkbox_adaptive_bitrate", "list_abr_mode",
                     PreferenceConfiguration.BITRATE_PREF_STRING,
+                    PreferenceConfiguration.ENABLE_METERED_BITRATE_PREF_STRING,
+                    PreferenceConfiguration.METERED_BITRATE_PREF_STRING,
                     PreferenceConfiguration.AUTO_ADJUST_BITRATE_PREF_STRING,
                     PreferenceConfiguration.RESOLUTION_PREF_STRING,
                     PreferenceConfiguration.FPS_PREF_STRING,
@@ -4318,9 +4326,24 @@ class StreamSettings : ThemedAppCompatActivity() {
             val valueText = ContextCompat.getColor(bitrate.context, R.color.ui_shell_text_primary)
             val disabledAccent = ContextCompat.getColor(bitrate.context, R.color.ui_shell_text_disabled_primary)
             val recommended = prefs.getBoolean(PreferenceConfiguration.AUTO_ADJUST_BITRATE_PREF_STRING, true)
+            val dualBitrate = prefs.getBoolean(
+                PreferenceConfiguration.ENABLE_METERED_BITRATE_PREF_STRING,
+                false
+            )
+            val meteredBitrate = prefs.getInt(
+                PreferenceConfiguration.METERED_BITRATE_PREF_STRING,
+                PreferenceConfiguration.getDefaultMeteredBitrate(bitrate.currentValue)
+            ).coerceIn(500, 800_000)
             val description = buildString {
                 append(getString(if (adaptiveBitrate.isChecked) R.string.summary_seekbar_bitrate_baseline
                                  else R.string.summary_seekbar_bitrate))
+                if (dualBitrate) {
+                    append("\n").append(getString(
+                        R.string.summary_dual_bitrate_values,
+                        bitrate.formatDisplayValue(bitrate.currentValue) + " " + bitrate.suffix.orEmpty(),
+                        bitrate.formatDisplayValue(meteredBitrate) + " " + bitrate.suffix.orEmpty()
+                    ))
+                }
                 if (adaptiveBitrate.isChecked) {
                     val range = AdaptiveBitrateService.bitrateRange(bitrate.currentValue,
                         prefs.getString("list_abr_mode", "balanced") ?: "balanced")
@@ -4333,7 +4356,17 @@ class StreamSettings : ThemedAppCompatActivity() {
             bitrate.dialogMessageText = getString(if (adaptiveBitrate.isChecked)
                 R.string.summary_seekbar_bitrate_baseline else R.string.summary_seekbar_bitrate)
             applyHighlightedSummary(bitrate, valueText, disabledAccent,
-                currentValueProvider = { "${it.formatDisplayValue(it.currentValue)} ${it.suffix.orEmpty()}" },
+                currentValueProvider = {
+                    if (dualBitrate) {
+                        getString(
+                            R.string.summary_dual_bitrate_values,
+                            "${it.formatDisplayValue(it.currentValue)} ${it.suffix.orEmpty()}",
+                            "${it.formatDisplayValue(meteredBitrate)} ${it.suffix.orEmpty()}"
+                        )
+                    } else {
+                        "${it.formatDisplayValue(it.currentValue)} ${it.suffix.orEmpty()}"
+                    }
+                },
                 descriptionProvider = { description })
 
             findPreference<ListPreference>("list_fec_mode")?.let { fec ->

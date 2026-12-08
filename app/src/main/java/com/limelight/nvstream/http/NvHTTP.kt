@@ -27,6 +27,7 @@ import kotlin.math.abs
 
 import org.json.JSONObject
 
+import javax.net.SocketFactory
 import javax.net.ssl.HostnameVerifier
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.KeyManager
@@ -78,7 +79,8 @@ class NvHTTP(
     clientName: String,
     serverCert: X509Certificate?,
     private val cryptoProvider: LimelightCryptoProvider,
-    private val timeoutConfig: TimeoutConfig = TimeoutConfig.DEFAULT
+    private val timeoutConfig: TimeoutConfig = TimeoutConfig.DEFAULT,
+    private val socketFactory: SocketFactory? = null
 ) {
     private var uniqueId: String = "0123456789ABCDEF"
     val pairingManager: PairingManager
@@ -86,7 +88,8 @@ class NvHTTP(
 
     private val baseUrlHttp: HttpUrl
 
-    private var httpsPort: Int
+    internal var httpsPort: Int
+        private set
 
     private lateinit var httpClientLongConnectTimeout: OkHttpClient
     private lateinit var httpClientLongConnectNoReadTimeout: OkHttpClient
@@ -298,6 +301,7 @@ class NvHTTP(
         val sc = createSslContext()
 
         httpClientLongConnectTimeout = OkHttpClient.Builder()
+            .apply { this@NvHTTP.socketFactory?.let { socketFactory(it) } }
             .connectionPool(ConnectionPool(0, 1, TimeUnit.MILLISECONDS))
             .hostnameVerifier(hv)
             .sslSocketFactory(sc.socketFactory, trustManager)
@@ -353,21 +357,43 @@ class NvHTTP(
     private fun executeRequest(
         client: OkHttpClient,
         request: Request,
-        deadline: HttpRequestDeadline? = null
+        deadline: HttpRequestDeadline? = null,
+        followRedirects: Boolean = true
     ): Response {
+        fun executeWith(current: OkHttpClient): Response {
+            val requestClient = if (followRedirects) current else current.newBuilder().followRedirects(false).build()
+            val call = requestClient.newCall(request)
+            return deadline?.execute(call) ?: call.execute()
+        }
+
         return try {
-            val call = client.newCall(request)
-            deadline?.execute(call) ?: call.execute()
+            executeWith(client)
         } catch (e: SSLHandshakeException) {
             if (!shouldRetryTlsHandshake(e)) throw e
             LimeLog.warning("${request.url} -> TLS handshake failed; rebuilding HTTP client and retrying once")
-            val call = rebuildHttpClientsAfterTlsFailure(client).newCall(request)
-            deadline?.execute(call) ?: call.execute()
+            executeWith(rebuildHttpClientsAfterTlsFailure(client))
         }
     }
 
     @Throws(IOException::class, InterruptedException::class)
     fun getHttpsUrl(likelyOnline: Boolean): HttpUrl = getHttpsUrl(likelyOnline, null)
+
+    /** Uses the HTTPS port already negotiated by this stream's authenticated serverinfo request. */
+    internal suspend fun requestCrownAi(request: JSONObject): String {
+        val pin = serverCert ?: throw IOException("Crown AI requires a paired host")
+        if (httpsPort !in 1..65535) throw IOException("No negotiated HTTPS port")
+        val url = HttpUrl.Builder().scheme("https").host(baseUrlHttp.host).port(httpsPort)
+            .addPathSegments("ai/completions").build()
+        val client = httpClientLongConnectTimeout.newBuilder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .retryOnConnectionFailure(false)
+            .hostnameVerifier { _, session -> session.peerCertificates.firstOrNull() == pin }
+            .readTimeout(90, TimeUnit.SECONDS)
+            .callTimeout(95, TimeUnit.SECONDS)
+            .build()
+        return postCrownAiCompletion(client, url, request)
+    }
 
     private fun getHttpsUrl(likelyOnline: Boolean, deadline: HttpRequestDeadline?): HttpUrl {
         if (httpsPort == 0) {
@@ -464,7 +490,8 @@ class NvHTTP(
 
         details.uuid = getXmlString(serverInfo, "uniqueid", true)
 
-        details.httpsPort = getHttpsPort(serverInfo)
+        // A forwarded HTTPS port can differ from the port the host advertises on its LAN.
+        details.httpsPort = if (lastPairStateTrusted) httpsPort else getHttpsPort(serverInfo)
 
         details.macAddress = getXmlString(serverInfo, "mac", false)
 
@@ -542,8 +569,8 @@ class NvHTTP(
     ): ResponseBody {
         val completeUrl = getCompleteUrl(baseUrl, path, query, displayName)
         val request = Request.Builder().url(completeUrl).get().build()
-        val response = executeRequest(client, request, deadline)
-
+        val pinnedRoute = serverCert != null && baseUrl.isHttps && (path == "serverinfo" || path == "applist")
+        val response = executeRequest(client, request, deadline, followRedirects = !pinnedRoute)
         val body = response.body
 
         if (response.isSuccessful) {
@@ -700,7 +727,13 @@ class NvHTTP(
 
     @Throws(IOException::class, InterruptedException::class)
     fun getAppListRaw(): String {
-        return openHttpConnectionToString(httpClientLongConnectTimeout, getHttpsUrl(true), "applist")
+        val url = try {
+            getHttpsUrl(true)
+        } catch (e: HostHttpResponseException) {
+            // A plain HTTP port-discovery error cannot establish the client's pairing state.
+            throw IOException("Failed to discover HTTPS port for app list", e)
+        }
+        return openHttpConnectionToString(httpClientLongConnectTimeout, url, "applist")
     }
 
     @Throws(HostHttpResponseException::class, IOException::class, XmlPullParserException::class, InterruptedException::class)

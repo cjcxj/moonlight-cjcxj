@@ -1136,6 +1136,7 @@ class GameMenu(
         label: String,
         iconKey: String,
         subtitle: String,
+        keepMenu: Boolean = false,
         action: () -> Unit
     ): MenuOption {
         return MenuOption(
@@ -1144,7 +1145,7 @@ class GameMenu(
             runnable = Runnable { action() },
             iconKey = iconKey,
             isShowIcon = true,
-            isKeepDialog = false,
+            isKeepDialog = keepMenu,
             subtitle = subtitle,
             isCrownControl = true
         )
@@ -1161,7 +1162,7 @@ class GameMenu(
     }
 
     private fun buildEnabledCrownFunctionOptions(controllerManager: com.limelight.binding.input.advance_setting.ControllerManager?): Array<MenuOption> {
-        return arrayOf(
+        return listOfNotNull(
             createCrownOption(
                 getString(R.string.game_menu_toggle_elements_visibility),
                 "crown_visibility",
@@ -1212,13 +1213,70 @@ class GameMenu(
                 }
             },
             createCrownOption(
+                getString(R.string.crown_ai_title),
+                "crown_ai_layout",
+                getString(R.string.crown_ai_subtitle),
+                keepMenu = true
+            ) {
+                showCrownAiLayout()
+            },
+            if (game.canUndoCrownAiProfile()) createCrownOption(
+                getString(R.string.crown_ai_undo),
+                "crown_profiles",
+                getString(R.string.crown_ai_undo_summary)
+            ) {
+                game.undoCrownAiProfile()
+            } else null,
+            if (game.hasRememberedCrownAiProfile()) createCrownOption(
+                getString(R.string.crown_ai_forget),
+                "crown_profiles",
+                getString(R.string.crown_ai_forget_summary)
+            ) {
+                game.forgetCrownAiProfile()
+            } else null,
+            if (CrownAiLayoutSheet.hasFramePermission(game)) createCrownOption(
+                getString(R.string.crown_ai_revoke_capture),
+                "crown_ai_layout",
+                getString(R.string.crown_ai_revoke_summary)
+            ) {
+                CrownAiLayoutSheet.clearFramePermission(game)
+                Toast.makeText(game, R.string.crown_ai_revoked, Toast.LENGTH_SHORT).show()
+            } else null,
+            createCrownOption(
                 getString(R.string.game_menu_configure_crown_function),
                 "crown_back_key",
                 getString(R.string.crown_control_back_key_subtitle)
             ) {
                 game.toggleBackKeyMenuType()
             }
+        ).toTypedArray()
+    }
+
+    private fun showCrownAiLayout() {
+        val parent = activeDialog?.takeIf { it.isShowing } ?: return
+        if (activeChildDialog?.isShowing == true) return
+        val flow = CrownAiLayoutSheet(
+            game,
+            isMenuOpen = { activeDialog === parent && parent.isShowing },
+            onUseExisting = {
+                parent.dismiss()
+                game.setcurrentBackKeyMenu(Game.BackKeyMenuMode.NO_MENU_LOCKED)
+                game.controllerManager?.pageConfigController?.open()
+            },
+            onApplied = { name ->
+                parent.dismiss()
+                Toast.makeText(game, game.getString(R.string.crown_ai_applied, name), Toast.LENGTH_LONG).show()
+            }
         )
+        val dialog = flow.show()
+        val dismissKey = { event: KeyEvent ->
+            UiDismissKeyHandler.handle(event.action, event.keyCode) {
+                if (!flow.handleBack()) dialog.cancel()
+            }
+        }
+        dialog.setOnKeyListener { _, _, event -> dismissKey(event) }
+        registerChildDialog(dialog, onDismiss = flow::close, onDismissKey = dismissKey)
+        flow.start()
     }
 
     /** Routes menu touch feedback through the non-blocking phone-vibration coordinator. */
@@ -2004,14 +2062,17 @@ class GameMenu(
     }
 
     private fun finishChildDialog(dialog: Dialog, onDismiss: () -> Unit) {
-        if (activeChildDialog !== dialog) return
+        val wasActive = activeChildDialog === dialog
+        if (wasActive) {
+            prepareForInputOwnerChange()
+            activeChildDialog = null
+            activeChildDismissKeyHandler = null
+        }
         val decorView = dialog.window?.decorView
-        prepareForInputOwnerChange()
-        activeChildDialog = null
-        activeChildDismissKeyHandler = null
-        onDismiss()
         decorView?.setOnKeyListener(null)
         decorView?.setOnGenericMotionListener(null)
+        onDismiss()
+        if (!wasActive) return
         val parentDialog = activeDialog
         val parentComposeView = activeComposeView
         parentComposeView?.post {
@@ -2223,8 +2284,9 @@ class GameMenu(
             currentLayout == GameMenuPageLayout.PERF_METRICS &&
                 page.layout == GameMenuPageLayout.PERF_OVERLAY ->
                 page.copy(options = buildPerformancePageOptions())
-            currentLayout == GameMenuPageLayout.PERF_OVERLAY &&
-                page.layout == GameMenuPageLayout.STANDARD ->
+            page.layout == GameMenuPageLayout.STANDARD &&
+                (currentLayout == GameMenuPageLayout.PERF_OVERLAY ||
+                    currentLayout == GameMenuPageLayout.TOUCH_MODE) ->
                 page.copy(options = mutableListOf<MenuOption>().also(::buildNormalMenuOptions))
             else -> page
         }
@@ -4237,6 +4299,7 @@ class GameMenu(
             "crown_touch" to R.drawable.ic_touch_settings,
             "crown_profiles" to R.drawable.ic_change,
             "crown_layout" to R.drawable.phc_action_edit,
+            "crown_ai_layout" to R.drawable.ic_add_host_scan,
             "crown_back_key" to R.drawable.ic_candy_keyboard,
             "game_menu_test_local_rumble" to R.drawable.ic_rumble_cute
         )

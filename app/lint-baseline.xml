@@ -4135,17 +4135,6 @@
     <issue
         id="UseAppTint"
         message="Must use `app:tint` instead of `android:tint`"
-        errorLine1="        android:tint=&quot;@color/theme_pink_primary&quot;"
-        errorLine2="        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/layout/address_list_item.xml"
-            line="41"
-            column="9"/>
-    </issue>
-
-    <issue
-        id="UseAppTint"
-        message="Must use `app:tint` instead of `android:tint`"
         errorLine1="                android:tint=&quot;@color/app_dialog_accent_color&quot;"
         errorLine2="                ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
         <location
@@ -7022,83 +7011,6 @@
         errorLine2="^">
         <location
             file="src/main/res/layout/page_add_element.xml"
-            line="2"
-            column="1"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.color.pc_item_stack_shadow_back` appears to be unused"
-        errorLine1="    &lt;color name=&quot;pc_item_stack_shadow_back&quot;>#80FF6B9D&lt;/color>"
-        errorLine2="           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/pc_item_colors.xml"
-            line="34"
-            column="12"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.color.pc_item_stack_shadow_back_stroke` appears to be unused"
-        errorLine1="    &lt;color name=&quot;pc_item_stack_shadow_back_stroke&quot;>#A0FF6B9D&lt;/color>"
-        errorLine2="           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/pc_item_colors.xml"
-            line="35"
-            column="12"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.color.pc_item_stack_shadow_mid` appears to be unused"
-        errorLine1="    &lt;color name=&quot;pc_item_stack_shadow_mid&quot;>#60FF8FA3&lt;/color>"
-        errorLine2="           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/pc_item_colors.xml"
-            line="36"
-            column="12"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.color.pc_item_stack_shadow_mid_stroke` appears to be unused"
-        errorLine1="    &lt;color name=&quot;pc_item_stack_shadow_mid_stroke&quot;>#80FF8FA3&lt;/color>"
-        errorLine2="           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/pc_item_colors.xml"
-            line="37"
-            column="12"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.color.pc_item_stack_shadow_front` appears to be unused"
-        errorLine1="    &lt;color name=&quot;pc_item_stack_shadow_front&quot;>#99EDE7F6&lt;/color>"
-        errorLine2="           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/pc_item_colors.xml"
-            line="38"
-            column="12"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.color.pc_item_stack_shadow_front_stroke` appears to be unused"
-        errorLine1="    &lt;color name=&quot;pc_item_stack_shadow_front_stroke&quot;>#FFFF6B9D&lt;/color>"
-        errorLine2="           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/values/pc_item_colors.xml"
-            line="39"
-            column="12"/>
-    </issue>
-
-    <issue
-        id="UnusedResources"
-        message="The resource `R.drawable.pc_item_multiple_addresses_bg` appears to be unused"
-        errorLine1="&lt;layer-list xmlns:android=&quot;http://schemas.android.com/apk/res/android&quot;>"
-        errorLine2="^">
-        <location
-            file="src/main/res/drawable/pc_item_multiple_addresses_bg.xml"
             line="2"
             column="1"/>
     </issue>
@@ -12417,39 +12329,6 @@
             file="src/main/res/layout-land/activity_pc_view.xml"
             line="198"
             column="13"/>
-    </issue>
-
-    <issue
-        id="HardcodedText"
-        message="Hardcoded string &quot;192.168.1.100:47989&quot;, should use `@string` resource"
-        errorLine1="            android:text=&quot;192.168.1.100:47989&quot;"
-        errorLine2="            ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/layout/address_list_item.xml"
-            line="19"
-            column="13"/>
-    </issue>
-
-    <issue
-        id="HardcodedText"
-        message="Hardcoded string &quot;Choose a connection address&quot;, should use `@string` resource"
-        errorLine1="        android:text=&quot;Choose a connection address&quot;"
-        errorLine2="        ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/layout/address_selection_dialog.xml"
-            line="11"
-            column="9"/>
-    </issue>
-
-    <issue
-        id="HardcodedText"
-        message="Hardcoded string &quot;Host name&quot;, should use `@string` resource"
-        errorLine1="        android:text=&quot;Host name&quot;"
-        errorLine2="        ~~~~~~~~~~~~~~~~~~~~~~~~">
-        <location
-            file="src/main/res/layout/address_selection_dialog.xml"
-            line="22"
-            column="9"/>
     </issue>
 
     <issue

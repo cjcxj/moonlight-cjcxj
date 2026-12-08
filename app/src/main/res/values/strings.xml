@@ -267,6 +267,13 @@
     <string name="summary_fps_list">Increase for a smoother video stream. Decrease for better performance on lower end devices.</string>
     <string name="title_seekbar_bitrate">Stream bitrate</string>
     <string name="summary_seekbar_bitrate">Higher bitrate improves image quality but uses more bandwidth; lower bitrate is better for slower or unstable networks. Lower it first if streaming stutters, and raise it when the image is too soft and the network is stable; for 1080p60, start around 10–20 Mbps.</string>
+    <string name="title_dual_bitrate">Dual bitrate</string>
+    <string name="title_normal_bitrate">Unmetered network bitrate</string>
+    <string name="title_metered_bitrate">Metered network bitrate</string>
+    <string name="summary_dual_bitrate_values">Unmetered %1$s · Metered %2$s</string>
+    <string name="bitrate_profile_normal">Unmetered network</string>
+    <string name="bitrate_profile_metered">Metered network</string>
+    <string name="game_menu_bitrate_profile">Profile: %1$s</string>
     <string name="suffix_seekbar_bitrate_mbps">Mbps</string>
     <string name="title_adaptive_bitrate">Adaptive bitrate</string>
     <string name="summary_adaptive_bitrate">Auto-adjust bitrate based on packet loss and latency. Falls back to a local controller when the host doesn\'t support server-side ABR.</string>
@@ -1559,7 +1566,7 @@
 
     <!-- Output Buffer Queue Limit -->
     <string name="title_seekbar_output_buffer_queue_limit">Decoded frame queue</string>
-    <string name="summary_seekbar_output_buffer_queue_limit">Controls the maximum number of decoded frames that can be queued before rendering. Lower values reduce latency but may cause frame drops. Higher values improve smoothness but increase latency. ⚠️ Setting to 1 may cause crashes on some devices. Default: 2</string>
+    <string name="summary_seekbar_output_buffer_queue_limit">Automatic uses 2 frames. In Precise Sync, repeated bursts with reliable host timestamps temporarily allow 3. Selecting 1–5 sets a fixed maximum. A limit of 1 may be unstable on some devices.</string>
     <string name="suffix_seekbar_output_buffer_queue_limit">frames</string>
     <string name="title_force_mtk_max_operating_rate">Force MediaTek decoder maximum rate (Experimental)</string>
     <string name="summary_force_mtk_max_operating_rate">Compatibility override for MediaTek decoders only. It may reduce latency on some devices, but can cause severe delay on others. Leave off unless testing a known MediaTek decoder issue.</string>
@@ -1755,8 +1762,6 @@ Tap again to replace it.</string>
     <string name="layout_pc_view_cd_0a468">Scene 3</string>
     <string name="layout_pc_view_cd_94f3b">Scene 4</string>
     <string name="layout_pc_view_cd_4b18b">Scene 5</string>
-    <string name="layout_address_list_item_text_12b27">Local Network</string>
-    <string name="layout_address_list_item_cd_30f7d">Connect</string>
     <string name="layout_config_item_text_c8ce4">Rename</string>
     <string name="layout_config_item_text_2f4aa">Delete</string>
     <string name="layout_custom_dialog_text_c9831">Enable Crown</string>
@@ -2155,6 +2160,8 @@ Tap again to replace it.</string>
     <string name="easytier_refresh_status">Refresh</string>
     <string name="easytier_service_not_running">Service is stopped or connecting…</string>
     <string name="easytier_refresh_hint">Tap Refresh to get the latest status.</string>
+    <string name="easytier_status_waiting">Waiting for EasyTier network information.</string>
+    <string name="easytier_stop_failed">EasyTier could not stop. Tap Stop to retry.</string>
     <string name="easytier_local_info">Local Info</string>
     <string name="easytier_hostname">Hostname:</string>
     <string name="easytier_virtual_ip">Virtual IP:</string>
@@ -2174,7 +2181,14 @@ Tap again to replace it.</string>
     <string name="easytier_vpn_permission_required">VPN permission is required to start the service.</string>
     <string name="easytier_status_refreshed">Status refreshed</string>
     <string name="easytier_stopped">EasyTier service stopped</string>
-    <string name="easytier_config_saved">Configuration saved. Service reinitialized.</string>
+    <string name="easytier_config_saved">Configuration saved.</string>
+    <string name="easytier_auto_start">Start ET when Moonlight opens</string>
+    <string name="easytier_quick_tile">Enable ET Quick Settings tile</string>
+    <string name="easytier_tile_name">EasyTier</string>
+    <string name="easytier_tile_needs_consent">Start ET once in Moonlight and approve the VPN connection first.</string>
+    <string name="easytier_tile_hint">Edit Quick Settings to add the EasyTier tile.</string>
+    <string name="easytier_tile_unavailable">Quick Settings is unavailable. You can control EasyTier in Moonlight.</string>
+    <string name="easytier_start_failed">Could not start EasyTier. Check your ET configuration.</string>
     <string name="easytier_show_advanced_flags">Show Advanced Feature Flags</string>
     <string name="easytier_hide_advanced_flags">Hide Advanced Feature Flags</string>
     <string name="easytier_loading">Loading…</string>
