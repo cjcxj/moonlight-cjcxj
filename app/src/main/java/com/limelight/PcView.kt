@@ -699,17 +699,19 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         val p2pStatus = findViewById<TextView>(R.id.p2pStatusBar)
         uiScope.launch {
             com.limelight.p2p.P2pMesh.state.collectLatest { st ->
+                // Older variants of this screen may not carry the status bar.
+                val bar = p2pStatus ?: return@collectLatest
                 if (st.status == com.limelight.p2p.P2pMesh.Status.OFF) {
-                    p2pStatus.visibility = View.GONE
+                    bar.visibility = View.GONE
                 } else {
-                    p2pStatus.visibility = View.VISIBLE
-                    p2pStatus.text = when (st.status) {
+                    bar.visibility = View.VISIBLE
+                    bar.text = when (st.status) {
                         com.limelight.p2p.P2pMesh.Status.ONLINE -> "P2P 已就绪 · 目标 ${st.targetIp}"
                         com.limelight.p2p.P2pMesh.Status.CONNECTING -> "P2P ${st.message}"
                         com.limelight.p2p.P2pMesh.Status.ERROR -> "P2P 异常：${st.message}"
                         else -> ""
                     }
-                    p2pStatus.setTextColor(when (st.status) {
+                    bar.setTextColor(when (st.status) {
                         com.limelight.p2p.P2pMesh.Status.ONLINE -> 0xFF2E7D32.toInt()
                         com.limelight.p2p.P2pMesh.Status.CONNECTING -> 0xFF8D6E63.toInt()
                         else -> 0xFFC62828.toInt()

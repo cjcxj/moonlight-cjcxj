@@ -50,6 +50,8 @@ object P2pMesh {
 
     private var appContext: Context? = null
     private var session: Session? = null
+    private var netstackAttached = false
+    private var nextProxyRetryAt = 0L
     private var ticker: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val lifecycle = Mutex()
@@ -151,7 +153,10 @@ object P2pMesh {
                 val pick = selectTarget(s, vip, hostName, hostId)
                 if (pick.isNotEmpty()) {
                     try {
-                        s.attachNetstack(1280L)
+                        if (!netstackAttached) {
+                            s.attachNetstack(1280L)
+                            netstackAttached = true
+                        }
                         s.startStreamProxy(pick)
                         proxyReady = true
                         _state.value = UiState(
@@ -273,6 +278,7 @@ object P2pMesh {
 
     private suspend fun ensureProxy(s: Session) {
         if (proxyReady) return
+        if (System.currentTimeMillis() < nextProxyRetryAt) return
         val vip = runCatching { s.localIP() }.getOrNull().orEmpty()
         if (vip.isEmpty()) return
         val target = selectTarget(s, vip)
@@ -281,7 +287,10 @@ object P2pMesh {
             return
         }
         try {
-            s.attachNetstack(1280L)
+            if (!netstackAttached) {
+                s.attachNetstack(1280L)
+                netstackAttached = true
+            }
             s.startStreamProxy(target)
             proxyReady = true
             _state.value = UiState(
@@ -292,6 +301,11 @@ object P2pMesh {
             )
             Log.i(TAG, "proxy ready 127.0.0.1 -> $target (local $vip)")
         } catch (e: Exception) {
+            if (e.message?.contains("already attached", ignoreCase = true) == true) {
+                // A previous attach half-succeeded; keep the flag and retry the proxy later.
+                netstackAttached = true
+            }
+            nextProxyRetryAt = System.currentTimeMillis() + 30_000
             _state.value = UiState(
                 Status.ERROR,
                 localIp = vip,
@@ -299,12 +313,18 @@ object P2pMesh {
                 message = "串流通道启动失败：${e.message}",
             )
         }
+        if (proxyReady) {
+            ticker?.cancel()
+            ticker = null
+        }
     }
 
     private fun stopLocked() {
         ticker?.cancel()
         ticker = null
         proxyReady = false
+        netstackAttached = false
+        nextProxyRetryAt = 0L
         val s = session
         session = null
         runCatching { s?.stopStreamProxy() }
