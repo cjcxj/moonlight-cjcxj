@@ -86,7 +86,7 @@ android {
         ndk.debugSymbolLevel = 'FULL'
 
         ndk {
-            def supportedAbis = ['arm64-v8a', 'armeabi-v7a']
+            def supportedAbis = ['arm64-v8a']
             if (enableX86TestAbi) {
                 supportedAbis += 'x86'
             }
@@ -243,6 +243,7 @@ android {
 }
 
 dependencies {
+    implementation files("libs/p2p.aar")
     implementation project(':pyrowave-runtime')
     implementation project(':usbip-backend')
     // Desugaring 支持，用于在旧版 Android 上使用 Java 8+ API

@@ -18,7 +18,7 @@
         android:layout_width="fill_parent"
         android:layout_height="wrap_content"
         android:gravity="center"
-        android:layout_below="@+id/settingsButton"
+        android:layout_below="@+id/p2pStatusBar"
         android:layout_alignParentLeft="true"
         android:layout_alignParentStart="true"
         android:layout_alignParentRight="true"
@@ -49,6 +49,26 @@
         android:layout_below="@+id/topSafeArea"
         android:preferKeepClear="true"
         style="?android:attr/borderlessButtonStyle"/>
+
+    <TextView
+        android:id="@+id/p2pStatusBar"
+        android:layout_width="fill_parent"
+        android:layout_height="wrap_content"
+        android:layout_below="@+id/settingsButton"
+        android:layout_alignParentLeft="true"
+        android:layout_alignParentStart="true"
+        android:layout_alignParentRight="true"
+        android:layout_alignParentEnd="true"
+        android:gravity="center_vertical|start"
+        android:paddingLeft="16dp"
+        android:paddingStart="16dp"
+        android:paddingRight="16dp"
+        android:paddingEnd="16dp"
+        android:paddingTop="2dp"
+        android:paddingBottom="4dp"
+        android:textSize="12sp"
+        android:singleLine="true"
+        android:visibility="gone" />
 
     <com.limelight.ui.ExpressiveToolbarButton
         android:id="@+id/aboutButton"

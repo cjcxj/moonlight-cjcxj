@@ -96,6 +96,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.isActive
@@ -152,7 +153,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.animation.AnimationUtils
 import android.view.animation.LayoutAnimationController
+import android.text.InputType
 import android.widget.AbsListView
+import android.widget.EditText
 import android.widget.AdapterView
 import android.widget.GridView
 import android.widget.ImageButton
@@ -243,6 +246,7 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         private const val ADD_PC_QR_SCAN_ID = 20
         private const val AUTO_UNLOCK_ID = 21
         private const val CONNECTION_ROUTES_ID = 22
+        private const val P2P_VIP_ID = 23
 
     }
 
@@ -692,7 +696,34 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         val toolbarMenuButton = findViewById<ImageButton>(R.id.pcToolbarMenuButton)
 
         refreshAccentTintedToolbarIcons()
+        val p2pStatus = findViewById<TextView>(R.id.p2pStatusBar)
+        uiScope.launch {
+            com.limelight.p2p.P2pMesh.state.collectLatest { st ->
+                // Older variants of this screen may not carry the status bar.
+                val bar = p2pStatus ?: return@collectLatest
+                if (st.status == com.limelight.p2p.P2pMesh.Status.OFF) {
+                    bar.visibility = View.GONE
+                } else {
+                    bar.visibility = View.VISIBLE
+                    bar.text = when (st.status) {
+                        com.limelight.p2p.P2pMesh.Status.ONLINE -> "P2P 已就绪 · 目标 ${st.targetIp}"
+                        com.limelight.p2p.P2pMesh.Status.CONNECTING -> "P2P ${st.message}"
+                        com.limelight.p2p.P2pMesh.Status.ERROR -> "P2P 异常：${st.message}"
+                        else -> ""
+                    }
+                    bar.setTextColor(when (st.status) {
+                        com.limelight.p2p.P2pMesh.Status.ONLINE -> 0xFF2E7D32.toInt()
+                        com.limelight.p2p.P2pMesh.Status.CONNECTING -> 0xFF8D6E63.toInt()
+                        else -> 0xFFC62828.toInt()
+                    })
+                }
+            }
+        }
         settingsButton.setOnClickListener { startActivity(Intent(this, StreamSettings::class.java)) }
+        settingsButton.setOnLongClickListener {
+            startActivity(Intent(this, com.limelight.p2p.P2pSettingsActivity::class.java))
+            true
+        }
 
         aboutButton?.setOnClickListener { AboutDialogLauncher.show(this) }
         easyTierButton?.setOnClickListener { showEasyTierControlDialog() }
@@ -745,6 +776,23 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         ) {
             popup.dismiss()
             toggleUnpairedDevices()
+        }
+
+        val p2pState = com.limelight.p2p.P2pMesh.state.value
+        addToolbarMenuItem(
+            menu,
+            R.drawable.ic_network_control,
+            "P2P 串流通道",
+            when (p2pState.status) {
+                com.limelight.p2p.P2pMesh.Status.ONLINE -> "已就绪可用 · 目标 ${p2pState.targetIp}"
+                com.limelight.p2p.P2pMesh.Status.CONNECTING -> "正在接入/打洞…"
+                com.limelight.p2p.P2pMesh.Status.ERROR -> p2pState.message
+                com.limelight.p2p.P2pMesh.Status.OFF -> "未启用 · 点此配置"
+            },
+            accent = p2pState.status == com.limelight.p2p.P2pMesh.Status.ONLINE,
+        ) {
+            popup.dismiss()
+            startActivity(Intent(this, com.limelight.p2p.P2pSettingsActivity::class.java))
         }
 
         addToolbarMenuItem(
@@ -2443,6 +2491,30 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
     }
 
     private fun doAppList(computer: ComputerDetails, newlyPaired: Boolean, showHiddenGames: Boolean) {
+        // On-demand P2P, upstream strict-direct shape: when a mesh is
+        // configured but not yet up, bring the tunnel up first and then open
+        // the app list over loopback. Falls back to normal route selection.
+        if (!com.limelight.p2p.P2pRouting.active() && com.limelight.p2p.P2pMesh.isConfigured(this)) {
+            val spinner = SpinnerDialog.displayDialog(this,
+                    "正在建立 P2P 通道",
+                    "正在入房并打洞到 ${computer.name}…",
+                    false)
+            uiScope.launch {
+                val ok = withContext(Dispatchers.IO) {
+                    com.limelight.p2p.P2pMesh.ensureForHost(computer.uuid ?: "", computer.name ?: "")
+                }
+                spinner.dismiss()
+                if (!inForeground || isFinishing || isDestroyed) {
+                    return@launch
+                }
+                if (ok) {
+                    openAppList(computer, newlyPaired, showHiddenGames)
+                } else {
+                    withHostRoute(computer) { openVerifiedAppList(it, newlyPaired, showHiddenGames) }
+                }
+            }
+            return
+        }
         withHostRoute(computer) { openVerifiedAppList(it, newlyPaired, showHiddenGames) }
     }
 
@@ -2482,9 +2554,19 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         i.putExtra(AppView.SHOW_HIDDEN_APPS_EXTRA, showHiddenGames)
 
         if (computer.activeAddress != null) {
-            i.putExtra(AppView.SELECTED_ADDRESS_EXTRA, computer.activeAddress?.address)
-            i.putExtra(AppView.SELECTED_PORT_EXTRA, computer.activeAddress!!.port)
-            i.putExtra(AppView.SELECTED_HTTPS_PORT_EXTRA, computer.httpsPort)
+            val p2p = com.limelight.p2p.P2pRouting.active()
+            i.putExtra(
+                AppView.SELECTED_ADDRESS_EXTRA,
+                if (p2p) com.limelight.p2p.P2pRouting.LOOPBACK else computer.activeAddress?.address
+            )
+            i.putExtra(
+                AppView.SELECTED_PORT_EXTRA,
+                if (p2p) com.limelight.p2p.P2pRouting.HTTP_PORT else computer.activeAddress!!.port
+            )
+            i.putExtra(
+                AppView.SELECTED_HTTPS_PORT_EXTRA,
+                if (p2p) com.limelight.p2p.P2pRouting.HTTPS_PORT else computer.httpsPort
+            )
         }
 
         startActivity(i)
@@ -2718,6 +2800,13 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
         }
 
         this.add(AppActionSheet.Action(
+            id = P2P_VIP_ID,
+            title = getString(R.string.p2p_set_virtual_ip),
+            trailingText = com.limelight.p2p.P2pHostTargets.get(this@PcView, details.uuid).ifEmpty { null },
+            sectionStart = true
+        ))
+
+        this.add(AppActionSheet.Action(
             id = CONNECTION_ROUTES_ID,
             title = getString(R.string.host_route_title),
             trailingText = hostRoutePreferenceName(this@PcView, details),
@@ -2846,6 +2935,10 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
             }
             TEST_NETWORK_ID -> {
                 ServerHelper.doNetworkTest(this)
+                true
+            }
+            P2P_VIP_ID -> {
+                showP2pTargetDialog(details)
                 true
             }
             CONNECTION_ROUTES_ID -> {
@@ -3299,6 +3392,27 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                 doAppList(computer.details, newlyPaired = false, showHiddenGames = false)
             }
         }
+    }
+
+    /** Long-press: remember which virtual IP this host has inside the p2p room. */
+    private fun showP2pTargetDialog(computer: ComputerDetails) {
+        val uuid = computer.uuid ?: return
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val input = EditText(this).apply {
+            hint = "PC 的 P2P 虚拟 IP（如 10.9.0.10；留空清除）"
+            setText(com.limelight.p2p.P2pHostTargets.get(this@PcView, uuid))
+            inputType = InputType.TYPE_CLASS_TEXT
+            setPadding(pad, pad, pad, pad)
+        }
+        AlertDialog.Builder(this, R.style.AppDialogStyle)
+            .setTitle("为「${computer.name ?: "主机"}」设置虚拟 IP")
+            .setView(input)
+            .setPositiveButton(android.R.string.ok) { _, _ ->
+                com.limelight.p2p.P2pHostTargets.set(this, uuid, input.text.toString())
+                showToast("已保存：串流该主机时会使用这个虚拟 IP")
+            }
+            .setNegativeButton(android.R.string.cancel, null)
+            .show()
     }
 
     private fun setupGridColumnWidth(view: View) {

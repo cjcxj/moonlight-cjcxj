@@ -176,3 +176,7 @@
 -keepclassmembers class com.limelight.R$id {
     int device_keyboard_scroll;
 }
+
+# gomobile bindings (p2p.aar): JNI looks these classes up by name.
+-keep class go.** { *; }
+-keep class p2p.** { *; }

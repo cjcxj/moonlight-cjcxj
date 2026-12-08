@@ -2618,4 +2618,5 @@
     <!-- Special key panel: import result stats -->
     <string name="special_key_import_result">新增 %1$d 个，更新 %2$d 个</string>
     <!-- Special key panel: list edit hint -->
+    <string name="p2p_set_virtual_ip">P2P 虚拟 IP</string>
 </resources>

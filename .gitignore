@@ -87,3 +87,6 @@ tools/mock-sunshine/.generated/
 app/nonRoot/release/baselineProfiles/
 
 !docs/resolution-hot-switch.md
+
+# Embedded p2p bindings, built from the p2p repo (see app/libs/README.md)
+app/libs/*.aar

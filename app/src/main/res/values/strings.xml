@@ -2698,4 +2698,5 @@ Tap again to replace it.</string>
     <!-- Special key panel: import result stats -->
     <string name="special_key_import_result">Added %1$d, updated %2$d</string>
     <!-- Special key panel: list edit hint -->
+    <string name="p2p_set_virtual_ip">P2P virtual IP</string>
 </resources>

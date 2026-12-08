@@ -32,3 +32,7 @@
 -keep class com.limelight.services.IKeyboardAccessibilityShell { *; }
 -keep class com.limelight.services.IKeyboardAccessibilityShell$Stub { *; }
 -keep class com.limelight.services.IKeyboardAccessibilityShell$Stub$Proxy { *; }
+
+# gomobile bindings (p2p.aar): JNI looks these classes up by name.
+-keep class go.** { *; }
+-keep class p2p.** { *; }
