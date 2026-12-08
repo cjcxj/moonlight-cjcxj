@@ -3383,8 +3383,16 @@ class PcView : ThemedActivity(), AdapterFragmentCallbacks, ShakeDetector.Listene
                 return@setOnItemClickListener
             }
 
-            if (computer.details.state == ComputerDetails.State.UNKNOWN
-                    || computer.details.state == ComputerDetails.State.OFFLINE) {
+            val tunnelBound = com.limelight.p2p.P2pRouting.active() &&
+                    com.limelight.p2p.P2pHostTargets.get(this, computer.details.uuid).isNotEmpty()
+            val offline = computer.details.state == ComputerDetails.State.UNKNOWN ||
+                    computer.details.state == ComputerDetails.State.OFFLINE
+            if (offline && tunnelBound) {
+                // The mesh is up and this host has a bound virtual IP: the
+                // app list works over the tunnel even while the card still
+                // shows offline.
+                doAppList(computer.details, newlyPaired = false, showHiddenGames = false)
+            } else if (offline) {
                 showHostActionSheet(computer.details)
             } else if (computer.details.pairState != PairState.PAIRED) {
                 doPair(computer.details)

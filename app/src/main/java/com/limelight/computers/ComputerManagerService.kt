@@ -934,12 +934,10 @@ class ComputerManagerService : Service() {
     private suspend fun readEndpoint(
         host: ComputerDetails, route: HostRoute, generation: Int, pairEpoch: Long
     ): ComputerDetails? {
-        // Paired hosts are polled through the embedded mesh's loopback proxy
-        // while it is up, so a host that is unreachable directly still shows
-        // online and its serverinfo drives the normal state machine.
-        val effectiveRoute = if (com.limelight.p2p.P2pRouting.active() &&
-            host.pairState == PairingManager.PairState.PAIRED
-        ) {
+        // Any host with a pinned certificate can be polled over the tunnel;
+        // gating on pairState deadlocks the offline->online recovery because a
+        // failed direct poll can downgrade it.
+        val effectiveRoute = if (com.limelight.p2p.P2pRouting.active() && host.serverCert != null) {
             HostRoute(
                 RouteEndpoint(com.limelight.p2p.P2pRouting.LOOPBACK, com.limelight.p2p.P2pRouting.HTTP_PORT),
                 httpsPort = com.limelight.p2p.P2pRouting.HTTPS_PORT,
