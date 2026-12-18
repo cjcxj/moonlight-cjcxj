@@ -12,7 +12,6 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
-import android.widget.SeekBar
 import android.widget.TextView
 
 import com.limelight.R
@@ -34,6 +33,7 @@ class DigitalCombineButton(attributesMap: Map<String, Any>,
         private const val COLUMN_STRING_ELEMENT_VALUE_3 = Element.COLUMN_STRING_ELEMENT_DOWN_VALUE
         private const val COLUMN_STRING_ELEMENT_VALUE_4 = Element.COLUMN_STRING_ELEMENT_LEFT_VALUE
         private const val COLUMN_STRING_ELEMENT_VALUE_5 = Element.COLUMN_STRING_ELEMENT_RIGHT_VALUE
+        private val SLOT_ORDER = listOf(0, 1, 2, 3, 4)
 
         @JvmStatic
         fun getInitialInfo(context: Context): ContentValues {
@@ -89,6 +89,7 @@ class DigitalCombineButton(attributesMap: Map<String, Any>,
     private var digitalCombineButton: DigitalCombineButton? = null
 
     private var listener: DigitalCombineButtonListener? = null
+    private val combineSlots = CrownCombineSlots()
     private var value1SendHandler: ElementController.SendEventHandler? = null
     private var value2SendHandler: ElementController.SendEventHandler? = null
     private var value3SendHandler: ElementController.SendEventHandler? = null
@@ -188,24 +189,14 @@ class DigitalCombineButton(attributesMap: Map<String, Any>,
         value5SendHandler = controller.getSendEventHandler(value5)
         listener = object : DigitalCombineButtonListener {
             override fun onClick() {
-                value1SendHandler!!.sendEvent(true)
-                value2SendHandler!!.sendEvent(true)
-                value3SendHandler!!.sendEvent(true)
-                value4SendHandler!!.sendEvent(true)
-                value5SendHandler!!.sendEvent(true)
+                pressSlots()
             }
 
             override fun onLongClick() {
             }
 
             override fun onRelease() {
-                // Release combinations in reverse order so modifiers remain held
-                // until every non-modifier key has been released.
-                value5SendHandler!!.sendEvent(false)
-                value4SendHandler!!.sendEvent(false)
-                value3SendHandler!!.sendEvent(false)
-                value2SendHandler!!.sendEvent(false)
-                value1SendHandler!!.sendEvent(false)
+                releaseSlots()
             }
         }
     }
@@ -216,20 +207,28 @@ class DigitalCombineButton(attributesMap: Map<String, Any>,
         val h = height.toFloat()
         val pressProgress = getPressVisualProgress()
 
+        val material = getMaterialParams()
         surfaceRenderer.drawButtonSurface(
             canvas, w, h, radius.toFloat(), thick.toFloat(), density,
-            normalColor, pressedColor, backgroundColor, pressProgress, currentMaterialTheme
+            normalColor, pressedColor, backgroundColor, pressProgress, currentMaterialTheme,
+            pressScale = material.pressScale,
+            pressSinkDp = material.pressSinkDp,
+            topHighlight = material.topHighlight,
+            glowRadiusDp = material.glowRadiusDp,
+            glowStrength = material.glowStrength
         )
         drawCrownButtonContent(
             canvas, w, h, density, text, value1,
             textSizePercent, normalTextColor, pressedTextColor, pressProgress
         )
-        surfaceRenderer.drawCombineBadge(
-            canvas, w, h, density,
-            CrownMaterialTheme.mixColor(normalTextColor, pressedTextColor, pressProgress)
-        )
+        if (showCombineBadge() && currentMaterialTheme != CrownMaterialTheme.PLAIN_TEXT) {
+            surfaceRenderer.drawCombineBadge(
+                canvas, w, h, density,
+                CrownMaterialTheme.mixColor(normalTextColor, pressedTextColor, pressProgress)
+            )
+        }
 
-        val mode = elementController.getMode()
+        val mode = drawMode()
         if (mode === ElementController.Mode.Select ||
             (mode === ElementController.Mode.Edit &&
                 !elementController.isSelectedElement(this) &&
@@ -242,25 +241,50 @@ class DigitalCombineButton(attributesMap: Map<String, Any>,
         }
     }
 
+    private fun handlerForSlot(slot: Int): ElementController.SendEventHandler? = when (slot) {
+        0 -> value1SendHandler
+        1 -> value2SendHandler
+        2 -> value3SendHandler
+        3 -> value4SendHandler
+        4 -> value5SendHandler
+        else -> null
+    }
+
+    private fun pressSlots() {
+        combineSlots.pressInOrder(
+            slots = SLOT_ORDER,
+            canContinue = { elementController.getMode() === ElementController.Mode.Normal },
+            hasHandler = { slot -> handlerForSlot(slot) != null },
+            send = { slot, down -> handlerForSlot(slot)?.sendEvent(down) }
+        )
+        if (combineSlots.isHolding &&
+            elementController.getMode() !== ElementController.Mode.Normal) {
+            releaseSlots()
+        }
+    }
+
+    private fun releaseSlots() {
+        combineSlots.releaseAll { slot, down -> handlerForSlot(slot)?.sendEvent(down) }
+    }
+
     private fun onClickCallback() {
-        // notify listenersbuttonListener.onClick();
         println("onClickCallback")
         listener!!.onClick()
-        elementController.getHandler().removeCallbacks(longClickRunnable)
-        elementController.getHandler().postDelayed(longClickRunnable, timerLongClickTimeout)
+        val handler = elementController.getHandler()
+        handler.removeCallbacks(longClickRunnable)
+        if (isPressed && combineSlots.isHolding &&
+            elementController.getMode() === ElementController.Mode.Normal) {
+            handler.postDelayed(longClickRunnable, timerLongClickTimeout)
+        }
     }
 
     private fun onLongClickCallback() {
-        // notify listeners
         listener!!.onLongClick()
     }
 
     private fun onReleaseCallback() {
-        // notify listeners
         println("onReleaseCallback")
         listener!!.onRelease()
-
-        // We may be called for a release without a prior click
         elementController.getHandler().removeCallbacks(longClickRunnable)
     }
 
@@ -271,6 +295,9 @@ class DigitalCombineButton(attributesMap: Map<String, Any>,
         when (action) {
             MotionEvent.ACTION_DOWN -> {
                 elementController.buttonVibrator()
+                if (combineSlots.isHolding) {
+                    releaseSlots()
+                }
                 isPressed = true
                 onClickCallback()
                 invalidate()
@@ -289,6 +316,13 @@ class DigitalCombineButton(attributesMap: Map<String, Any>,
             }
         }
         return true
+    }
+
+    override fun releaseLatchedInput() {
+        elementController.getHandler().removeCallbacks(longClickRunnable)
+        isPressed = false
+        releaseSlots()
+        invalidate()
     }
 
     override fun save() {
@@ -372,128 +406,61 @@ class DigitalCombineButton(attributesMap: Map<String, Any>,
         centralXNumberSeekbar!!.setProgressMin(centralXMin)
         centralXNumberSeekbar!!.setProgressMax(centralXMax)
         centralXNumberSeekbar!!.setValueWithNoCallBack(getElementCentralX())
-        centralXNumberSeekbar!!.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementCentralX(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(centralXNumberSeekbar!!, { progress ->
+            setElementCentralX(progress)
+        }, { save() })
 
         centralYNumberSeekbar!!.setProgressMin(centralYMin)
         centralYNumberSeekbar!!.setProgressMax(centralYMax)
         centralYNumberSeekbar!!.setValueWithNoCallBack(getElementCentralY())
-        centralYNumberSeekbar!!.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementCentralY(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(centralYNumberSeekbar!!, { progress ->
+            setElementCentralY(progress)
+        }, { save() })
 
         widthNumberSeekbar.setProgressMax(widthMax)
         widthNumberSeekbar.setProgressMin(widthMin)
         widthNumberSeekbar.setValueWithNoCallBack(getElementWidth())
-        widthNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementWidth(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
-                save()
-            }
+        CrownInspectorSeekbarBinder.bind(widthNumberSeekbar, { progress ->
+            setElementWidth(progress)
+        }, {
+            radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
+            save()
         })
 
         heightNumberSeekbar.setProgressMax(heightMax)
         heightNumberSeekbar.setProgressMin(heightMin)
         heightNumberSeekbar.setValueWithNoCallBack(getElementHeight())
-        heightNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementHeight(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
-                save()
-            }
+        CrownInspectorSeekbarBinder.bind(heightNumberSeekbar, { progress ->
+            setElementHeight(progress)
+        }, {
+            radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
+            save()
         })
 
         radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
         radiusNumberSeekbar.setValueWithNoCallBack(radius)
-        radiusNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementRadius(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(radiusNumberSeekbar, { progress ->
+            setElementRadius(progress)
+        }, { save() })
 
         thickNumberSeekbar.setValueWithNoCallBack(thick)
-        thickNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementThick(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(thickNumberSeekbar, { progress ->
+            setElementThick(progress)
+        }, { save() })
 
         layerNumberSeekbar.setValueWithNoCallBack(layer)
-        layerNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                setElementLayer(layerNumberSeekbar.value)
-                save()
-            }
+        CrownInspectorSeekbarBinder.bind(layerNumberSeekbar, { }, {
+            setElementLayer(layerNumberSeekbar.value)
+            save()
         })
 
         // Setup for new text size seekbar
         textSizeNumberSeekbar.setProgressMin(10) // 10%
         textSizeNumberSeekbar.setProgressMax(150) // 150%
         textSizeNumberSeekbar.setValueWithNoCallBack(textSizePercent)
-        textSizeNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementTextSizePercent(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(textSizeNumberSeekbar, { progress ->
+            setElementTextSizePercent(progress)
+        }, { save() })
 
         // Refactored setup for all color pickers
         CrownColorPickerBinder.bind(this, normalColorElementEditText, { this.normalColor }, this::setElementNormalColor)
@@ -541,14 +508,16 @@ class DigitalCombineButton(attributesMap: Map<String, Any>,
     }
 
     private fun setupValueTextView(textView: TextView, initialValue: String?, valueSetter: StringConsumer) {
+        var currentValue = initialValue
         textView.text = pageDeviceController!!.getKeyNameByValue(initialValue)
         textView.setOnClickListener { v ->
             val deviceCallBack = PageDeviceController.DeviceCallBack { key ->
                 (v as TextView).text = key.text
-                valueSetter.accept(key.tag.toString())
+                currentValue = key.tag.toString()
+                valueSetter.accept(currentValue)
                 save()
             }
-            pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+            pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, currentValue)
         }
     }
 

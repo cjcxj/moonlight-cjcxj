@@ -12,7 +12,6 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
-import android.widget.SeekBar
 import android.widget.TextView
 
 import com.limelight.R
@@ -227,10 +226,7 @@ class InvisibleDigitalStick(attributesMap: Map<String, Any>,
 
     private var listener: InvisibleDigitalStickListener? = null
     private var timeLastClick: Long = 0
-    private var upIsPressed = false
-    private var downIsPressed = false
-    private var leftIsPressed = false
-    private var rightIsPressed = false
+    private val directions = CrownStickDirections()
 
     init {
         // reset stick position
@@ -277,38 +273,8 @@ class InvisibleDigitalStick(attributesMap: Map<String, Any>,
 
         listener = object : InvisibleDigitalStickListener {
             override fun onMovement(x: Float, y: Float) {
-                if (x < -deadZoneRadius * 0.01 && !leftIsPressed) {
-                    elementController.buttonVibrator()
-                    leftValueSendHandler!!.sendEvent(true)
-                    leftIsPressed = true
-                } else if (x > -deadZoneRadius * 0.01 && leftIsPressed) {
-                    leftValueSendHandler!!.sendEvent(false)
-                    leftIsPressed = false
-                }
-                if (x > deadZoneRadius * 0.01 && !rightIsPressed) {
-                    elementController.buttonVibrator()
-                    rightValueSendHandler!!.sendEvent(true)
-                    rightIsPressed = true
-                } else if (x < deadZoneRadius * 0.01 && rightIsPressed) {
-                    rightValueSendHandler!!.sendEvent(false)
-                    rightIsPressed = false
-                }
-                if (y < -deadZoneRadius * 0.01 && !downIsPressed) {
-                    elementController.buttonVibrator()
-                    downValueSendHandler!!.sendEvent(true)
-                    downIsPressed = true
-                } else if (y > -deadZoneRadius * 0.01 && downIsPressed) {
-                    downValueSendHandler!!.sendEvent(false)
-                    downIsPressed = false
-                }
-                if (y > deadZoneRadius * 0.01 && !upIsPressed) {
-                    elementController.buttonVibrator()
-                    upValueSendHandler!!.sendEvent(true)
-                    upIsPressed = true
-                } else if (y < deadZoneRadius * 0.01 && upIsPressed) {
-                    upValueSendHandler!!.sendEvent(false)
-                    upIsPressed = false
-                }
+                directions.update(x, y, deadZoneRadius, leftValueSendHandler, rightValueSendHandler,
+                    downValueSendHandler, upValueSendHandler) { elementController.buttonVibrator() }
             }
 
             override fun onClick() {
@@ -326,6 +292,14 @@ class InvisibleDigitalStick(attributesMap: Map<String, Any>,
         }
 
         updateStickGeometry()
+    }
+
+    override fun releaseLatchedInput() {
+        isPressed = false
+        timeLastClick = 0L
+        directions.reset()
+        stick_state = STICK_STATE.NO_MOVEMENT
+        invalidate()
     }
 
     private fun notifyOnMovement(x: Float, y: Float) {
@@ -386,7 +360,7 @@ class InvisibleDigitalStick(attributesMap: Map<String, Any>,
                     setElementMiddleValue(key.tag.toString())
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, middleValue)
             }
         })
         upValueTextView.text = pageDeviceController!!.getKeyNameByValue(upValue)
@@ -398,7 +372,7 @@ class InvisibleDigitalStick(attributesMap: Map<String, Any>,
                     setElementUpValue(key.tag.toString())
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, upValue)
             }
         })
         downValueTextView.text = pageDeviceController!!.getKeyNameByValue(downValue)
@@ -410,7 +384,7 @@ class InvisibleDigitalStick(attributesMap: Map<String, Any>,
                     setElementDownValue(key.tag.toString())
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, downValue)
             }
         })
         leftValueTextView.text = pageDeviceController!!.getKeyNameByValue(leftValue)
@@ -422,7 +396,7 @@ class InvisibleDigitalStick(attributesMap: Map<String, Any>,
                     (v as TextView).text = key.text
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, leftValue)
             }
         })
         rightValueTextView.text = pageDeviceController!!.getKeyNameByValue(rightValue)
@@ -434,133 +408,84 @@ class InvisibleDigitalStick(attributesMap: Map<String, Any>,
                     (v as TextView).text = key.text
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, rightValue)
             }
         })
 
         centralXNumberSeekbar!!.setProgressMin(centralXMin)
         centralXNumberSeekbar!!.setProgressMax(centralXMax)
         centralXNumberSeekbar!!.setValueWithNoCallBack(getElementCentralX())
-        centralXNumberSeekbar!!.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementCentralX(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(
+            centralXNumberSeekbar!!,
+            { progress -> setElementCentralX(progress) },
+            { save() }
+        )
 
         centralYNumberSeekbar!!.setProgressMin(centralYMin)
         centralYNumberSeekbar!!.setProgressMax(centralYMax)
         centralYNumberSeekbar!!.setValueWithNoCallBack(getElementCentralY())
-        centralYNumberSeekbar!!.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementCentralY(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(
+            centralYNumberSeekbar!!,
+            { progress -> setElementCentralY(progress) },
+            { save() }
+        )
 
         widthNumberSeekbar.setProgressMax(widthMax)
         widthNumberSeekbar.setProgressMin(widthMin)
         widthNumberSeekbar.setValueWithNoCallBack(getElementWidth())
-        widthNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementWidth(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
+        CrownInspectorSeekbarBinder.bind(
+            widthNumberSeekbar,
+            { progress -> setElementWidth(progress) },
+            {
                 radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
                 save()
             }
-        })
+        )
 
         heightNumberSeekbar.setProgressMax(heightMax)
         heightNumberSeekbar.setProgressMin(heightMin)
         heightNumberSeekbar.setValueWithNoCallBack(getElementHeight())
-        heightNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementHeight(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
+        CrownInspectorSeekbarBinder.bind(
+            heightNumberSeekbar,
+            { progress -> setElementHeight(progress) },
+            {
                 radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
                 save()
             }
-        })
+        )
 
         senseNumberSeekbar.setValueWithNoCallBack(deadZoneRadius)
-        senseNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementDeadZoneRadius(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(
+            senseNumberSeekbar,
+            { progress -> setElementDeadZoneRadius(progress) },
+            { save() }
+        )
 
         radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
         radiusNumberSeekbar.setProgressMin(10)
         radiusNumberSeekbar.setValueWithNoCallBack(radius)
-        radiusNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementRadius(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(
+            radiusNumberSeekbar,
+            { progress -> setElementRadius(progress) },
+            { save() }
+        )
 
         thickNumberSeekbar.setValueWithNoCallBack(thick)
-        thickNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementThick(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(
+            thickNumberSeekbar,
+            { progress -> setElementThick(progress) },
+            { save() }
+        )
 
         layerNumberSeekbar.setValueWithNoCallBack(layer)
-        layerNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
+        CrownInspectorSeekbarBinder.bind(
+            layerNumberSeekbar,
+            { },
+            {
                 setElementLayer(layerNumberSeekbar.value)
                 save()
             }
-        })
+        )
 
         CrownColorPickerBinder.bind(this, normalColorEditText, { this.normalColor }, this::setElementNormalColor)
         CrownColorPickerBinder.bind(this, pressedColorEditText, { this.pressedColor }, this::setElementPressedColor)
@@ -633,6 +558,15 @@ class InvisibleDigitalStick(attributesMap: Map<String, Any>,
         val w = width.toFloat()
         val h = height.toFloat()
         val outerR = radius_complete.coerceAtLeast(10f)
+        if (isInspectorPreviewDrawing) {
+            val progress = getPressVisualProgress()
+            surfaceRenderer.drawStickBase(canvas, w * .5f, h * .5f, outerR, radius_dead_zone,
+                thick.toFloat(), density, normalColor, pressedColor, backgroundColor, progress,
+                false, 0f, 0f, currentMaterialTheme)
+            surfaceRenderer.drawStickCap(canvas, w * .5f, h * .5f, maxOf(radius_analog_stick, outerR * .27f),
+                thick.toFloat(), density, normalColor, pressedColor, progress, currentMaterialTheme)
+            return
+        }
 
         if (Color.alpha(backgroundColor) > 0) {
             paintBackground.color = backgroundColor
@@ -741,7 +675,7 @@ class InvisibleDigitalStick(attributesMap: Map<String, Any>,
                 // set to dead zoned, will be corrected in update position if necessary
                 stick_state = InvisibleDigitalStick.STICK_STATE.MOVED_IN_DEAD_ZONE
                 // check for double click
-                if (lastClickState === InvisibleDigitalStick.CLICK_STATE.SINGLE &&
+                if (timeLastClick > 0L && lastClickState === InvisibleDigitalStick.CLICK_STATE.SINGLE &&
                     event.eventTime - timeLastClick <= timeoutDoubleClick
                 ) {
                     click_state = InvisibleDigitalStick.CLICK_STATE.DOUBLE
@@ -751,12 +685,17 @@ class InvisibleDigitalStick(attributesMap: Map<String, Any>,
                     notifyOnClick()
                 }
                 // reset last click timestamp
+                if (elementController.getMode() !== ElementController.Mode.Normal) {
+                    releaseLatchedInput()
+                    return true
+                }
                 timeLastClick = event.eventTime
                 // set item pressed and update
                 isPressed = true
             }
             // up event (revoke touch)
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
+                if (event.actionMasked == MotionEvent.ACTION_CANCEL) timeLastClick = 0L
                 isPressed = false
             }
         }

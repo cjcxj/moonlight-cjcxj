@@ -1,0 +1,3814 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>动作上下文 · 交互原型</title>
+<style>
+:root {
+  --bg: #050b13;
+  --panel: #0b1b2d;
+  --panel-2: #0d2034;
+  --line: rgba(137, 182, 207, 0.16);
+  --line-strong: rgba(145, 192, 216, 0.27);
+  --text: #e8f3f8;
+  --text-2: #b9ceda;
+  --muted: #8ba4b5;
+  --faint: #6f899c;
+  --accent: #43e0bd;
+  --accent-soft: rgba(67, 224, 189, 0.11);
+  --accent-line: rgba(67, 224, 189, 0.36);
+  --aim: #6fceff;
+  --aim-soft: rgba(105, 204, 255, 0.11);
+  --aim-line: rgba(105, 204, 255, 0.32);
+  --skill: #ffc66b;
+  --skill-soft: rgba(255, 198, 107, 0.11);
+  --skill-line: rgba(255, 198, 107, 0.32);
+  --danger: #ff7f90;
+  --danger-soft: rgba(255, 120, 137, 0.11);
+  --danger-line: rgba(255, 120, 137, 0.32);
+  --mono: "Cascadia Mono", "SFMono-Regular", Consolas, "Liberation Mono", monospace;
+  --sans: "Microsoft YaHei UI", "PingFang SC", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+html { color-scheme: dark; }
+html, body { margin: 0; padding: 0; }
+body {
+  min-height: 100vh;
+  min-height: 100dvh;
+  overflow: hidden;
+  background:
+    radial-gradient(920px 540px at 84% -14%, rgba(27, 114, 132, 0.25), transparent 62%),
+    radial-gradient(780px 520px at -8% 110%, rgba(20, 78, 116, 0.22), transparent 62%),
+    linear-gradient(180deg, #050b13 0%, #050a11 100%);
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 13px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+}
+button, select { font: inherit; color: inherit; }
+button { -webkit-tap-highlight-color: transparent; }
+button:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+[hidden] { display: none !important; }
+::selection { background: rgba(67, 224, 189, 0.28); color: #fff; }
+
+kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2px 4px;
+  border: 1px solid rgba(157, 192, 211, 0.2);
+  border-radius: 5px;
+  background: rgba(3, 10, 18, 0.42);
+  color: var(--muted);
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.15;
+  white-space: nowrap;
+}
+
+/* Shell */
+.app {
+  width: 100%;
+  max-width: 1920px;
+  height: 100vh;
+  height: 100dvh;
+  margin: 0 auto;
+  padding: 10px 14px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.topbar {
+  position: relative;
+  z-index: 50;
+  flex: 0 0 auto;
+  min-height: 48px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 7px 10px 7px 11px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(13, 30, 49, 0.9), rgba(8, 20, 34, 0.94));
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.035);
+}
+
+.brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.brand-mark {
+  flex: none;
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--accent-line);
+  border-radius: 10px;
+  background: radial-gradient(circle at 30% 18%, rgba(67, 224, 189, 0.25), rgba(9, 30, 39, 0.86));
+  color: var(--accent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 0 18px rgba(67, 224, 189, 0.08);
+}
+.brand-mark svg { width: 20px; height: 20px; }
+.brand-copy { min-width: 0; }
+.brand-line { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.brand-line h1 {
+  margin: 0;
+  color: #eff8fb;
+  font-size: 14.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.proto-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border: 1px solid var(--accent-line);
+  border-radius: 999px;
+  background: var(--accent-soft);
+  color: #a6f5e6;
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  line-height: 1;
+  white-space: nowrap;
+}
+.brand-copy p {
+  margin: 2px 0 0;
+  overflow: hidden;
+  color: var(--faint);
+  font-size: 10px;
+  letter-spacing: 0.02em;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.set-switch {
+  justify-self: center;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  max-width: clamp(220px, 38vw, 500px);
+  padding: 3px;
+  overflow-x: auto;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(4, 11, 19, 0.62);
+  scrollbar-width: none;
+}
+.set-switch::-webkit-scrollbar { display: none; }
+.set-tab {
+  appearance: none;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12.5px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+.set-tab:hover { color: var(--text); background: rgba(255, 255, 255, 0.035); }
+.set-tab .tab-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #567184;
+  transition: background 0.15s ease, box-shadow 0.15s ease;
+}
+.set-tab.is-active {
+  border-color: var(--accent-line);
+  background: linear-gradient(180deg, rgba(67, 224, 189, 0.2), rgba(67, 224, 189, 0.075));
+  color: #eafffa;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06), 0 0 18px rgba(67, 224, 189, 0.07);
+}
+.set-tab.is-active .tab-dot { background: var(--accent); box-shadow: 0 0 8px rgba(67, 224, 189, 0.7); }
+.set-tab kbd { border-color: rgba(132, 180, 205, 0.16); background: rgba(0, 0, 0, 0.18); color: var(--faint); }
+.set-tab.is-active kbd { border-color: rgba(67, 224, 189, 0.25); background: rgba(4, 24, 20, 0.4); color: #a6e7da; }
+
+.top-actions { justify-self: end; display: flex; align-items: center; gap: 7px; min-width: 0; }
+.btn-ghost {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 9px 0 11px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--text-2);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
+}
+.btn-ghost:hover { border-color: rgba(67, 224, 189, 0.4); background: rgba(67, 224, 189, 0.06); color: var(--text); }
+
+/* Workspace */
+.workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  grid-template-rows: minmax(0, 1.36fr) minmax(172px, 0.64fr);
+  grid-template-areas:
+    "canvas inspector"
+    "log inspector";
+  gap: 10px 12px;
+}
+.panel {
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(11, 27, 45, 0.93), rgba(7, 18, 31, 0.96));
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.028);
+}
+
+/* Shared key canvas */
+.canvas-panel { grid-area: canvas; display: flex; flex-direction: column; }
+.panel-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 14px;
+  border-bottom: 1px solid rgba(132, 180, 205, 0.085);
+}
+.ph-left { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.panel-head h2 {
+  margin: 0;
+  color: #e7f3f8;
+  font-size: 12.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.chip {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border: 1px solid rgba(67, 224, 189, 0.22);
+  border-radius: 999px;
+  background: rgba(67, 224, 189, 0.075);
+  color: #9cebdc;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+}
+.ph-right { display: inline-flex; align-items: center; gap: 6px; color: var(--faint); font-size: 10.5px; white-space: nowrap; }
+.live-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 7px rgba(67, 224, 189, 0.6); opacity: 0.85; }
+
+.canvas-body {
+  --key-h: clamp(62px, 10.4vh, 84px);
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: clamp(16px, 2.6vw, 32px);
+  padding: 8px 16px 10px;
+  overflow: hidden;
+  background-image: radial-gradient(rgba(134, 180, 204, 0.12) 0.8px, transparent 0.8px);
+  background-position: -2px -2px;
+  background-size: 16px 16px;
+}
+.zone-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 14px;
+  margin-bottom: 6px;
+  color: var(--faint);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  line-height: 1;
+}
+.zone-label::before { content: ""; width: 12px; height: 1px; background: rgba(132, 180, 205, 0.32); }
+
+.keyboard-zone { flex: 1 1 420px; min-width: 0; max-width: 584px; }
+.keyboard-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: var(--key-h); gap: 8px; }
+.keyboard-grid .keycap[data-control="space"] { grid-column: 1 / -1; }
+
+.mouse-zone { flex: 0 0 212px; width: 212px; min-width: 0; }
+.mouse-shell {
+  height: calc(var(--key-h) * 3 + 16px);
+  padding: 8px 8px 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 48px 48px 26px 26px;
+  background: linear-gradient(180deg, rgba(14, 35, 56, 0.72), rgba(6, 17, 29, 0.86));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.035), 0 10px 24px rgba(0, 0, 0, 0.16);
+}
+.mouse-buttons { display: grid; grid-template-columns: minmax(0, 1fr) 8px minmax(0, 1fr); height: calc(var(--key-h) * 2 + 8px); }
+.mouse-key {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  align-items: center;
+  height: 100%;
+  padding: 18px 8px 10px;
+  border-radius: 40px 10px 9px 9px;
+}
+.mouse-key[data-control="mouseR"] { border-radius: 10px 40px 9px 9px; }
+.mouse-key .key-top { align-self: start; }
+.mouse-key .key-action { align-self: center; }
+.mouse-wheel {
+  align-self: start;
+  justify-self: center;
+  width: 6px;
+  height: 26px;
+  margin-top: 18px;
+  border: 1px solid rgba(152, 197, 218, 0.25);
+  border-radius: 99px;
+  background: linear-gradient(180deg, #29465c, #14293b);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+}
+.mouse-palm {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  color: rgba(131, 157, 173, 0.48);
+  font-family: var(--mono);
+  font-size: 8px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  line-height: 1;
+}
+.mouse-palm::before, .mouse-palm::after {
+  content: "";
+  width: 22px;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(132, 180, 205, 0.22));
+}
+.mouse-palm::after { transform: scaleX(-1); }
+
+.keycap {
+  appearance: none;
+  position: relative;
+  isolation: isolate;
+  width: 100%;
+  height: 100%;
+  min-width: 0;
+  margin: 0;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 2px;
+  border: 1px solid var(--line-strong);
+  border-radius: 11px;
+  background: linear-gradient(180deg, #12273d 0%, #0b1b2d 100%);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.055), 0 2px 0 rgba(2, 8, 15, 0.34);
+  transition: border-color 0.12s ease, background 0.12s ease, box-shadow 0.12s ease, transform 0.08s ease;
+}
+@media (hover: hover) {
+  .keycap:hover { border-color: rgba(151, 210, 228, 0.44); }
+}
+.keycap.is-selected {
+  z-index: 1;
+  border-color: rgba(67, 224, 189, 0.75);
+  background: linear-gradient(180deg, rgba(22, 60, 73, 0.9), rgba(9, 29, 43, 0.96));
+  box-shadow: inset 0 0 0 1px rgba(67, 224, 189, 0.16), 0 0 0 2px rgba(67, 224, 189, 0.09), 0 10px 22px rgba(0, 0, 0, 0.2);
+}
+.keycap.is-pressed {
+  z-index: 2;
+  border-color: var(--accent);
+  background: linear-gradient(180deg, rgba(32, 94, 95, 0.96), rgba(11, 43, 49, 0.98));
+  box-shadow: inset 0 0 0 1px rgba(67, 224, 189, 0.42), 0 0 0 3px rgba(67, 224, 189, 0.13), 0 0 22px rgba(67, 224, 189, 0.1);
+  transform: translateY(1px);
+}
+.keycap.is-pressed.is-disabled {
+  border-color: var(--danger);
+  background: linear-gradient(180deg, rgba(88, 38, 49, 0.92), rgba(40, 18, 27, 0.97));
+  box-shadow: inset 0 0 0 1px rgba(255, 120, 137, 0.35), 0 0 0 3px rgba(255, 120, 137, 0.11);
+}
+.key-top { display: flex; align-items: center; justify-content: space-between; gap: 3px; min-width: 0; }
+.key-name {
+  flex: none;
+  color: #d3e6ef;
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.1;
+  white-space: nowrap;
+}
+.key-name.is-cn { font-family: var(--sans); font-size: 10.5px; letter-spacing: 0.02em; }
+.hit-badge {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  font-family: var(--sans);
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+}
+.hit-base { border-color: rgba(155, 178, 195, 0.14); background: rgba(155, 178, 195, 0.07); color: #a9bfce; }
+.hit-aim { border-color: rgba(105, 204, 255, 0.26); background: rgba(105, 204, 255, 0.11); color: #8edcff; }
+.hit-skill { border-color: rgba(255, 198, 107, 0.26); background: rgba(255, 198, 107, 0.11); color: #ffd48a; }
+.hit-disabled { border-color: rgba(255, 120, 137, 0.3); background: rgba(255, 120, 137, 0.12); color: #ff9dab; }
+.key-action {
+  display: block;
+  max-width: 100%;
+  overflow: hidden;
+  color: #f2fbfd;
+  font-size: clamp(16px, 1.45vw, 19px);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.key-action.is-disabled { color: #ff98a6; }
+.keycap.is-pressed .key-action { color: #fff; }
+.keycap.is-pressed .key-action.is-disabled { color: #ffc3cb; }
+
+.canvas-foot {
+  flex: none;
+  min-height: 34px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 13px;
+  border-top: 1px solid rgba(132, 180, 205, 0.085);
+  background: rgba(5, 14, 25, 0.32);
+}
+.outputs-wrap { flex: 1 1 auto; display: flex; align-items: center; gap: 8px; min-width: 0; }
+.foot-label { flex: none; color: var(--faint); font-size: 9.5px; font-weight: 700; letter-spacing: 0.08em; line-height: 1; white-space: nowrap; }
+.output-chips { display: flex; align-items: center; gap: 5px; min-width: 0; padding: 1px; overflow-x: auto; scrollbar-width: none; }
+.output-chips::-webkit-scrollbar { display: none; }
+.output-chip {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 21px;
+  padding: 0 8px;
+  border: 1px solid rgba(67, 224, 189, 0.28);
+  border-radius: 999px;
+  background: rgba(67, 224, 189, 0.1);
+  color: #bcfff3;
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.output-chip b { color: var(--accent); font-family: var(--mono); font-size: 10px; font-weight: 700; }
+.output-empty { padding-left: 2px; color: var(--faint); font-size: 10.5px; line-height: 1; }
+.order-wrap { flex: none; display: flex; align-items: center; gap: 6px; white-space: nowrap; }
+.order-text { color: var(--text-2); font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 0.01em; line-height: 1; }
+
+/* Inspector */
+.inspector { grid-area: inspector; display: flex; flex-direction: column; }
+.insp-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 11px 11px 11px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: rgba(132, 180, 205, 0.28) transparent;
+  scrollbar-width: thin;
+}
+.insp-scroll::-webkit-scrollbar { width: 5px; }
+.insp-scroll::-webkit-scrollbar-thumb { border-radius: 99px; background: rgba(132, 180, 205, 0.28); }
+.insp-head { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-bottom: 1px; }
+.insp-head h2 { margin: 0; color: #e7f3f8; font-size: 12.5px; font-weight: 700; letter-spacing: 0.04em; line-height: 1.25; }
+.insp-hint { color: var(--faint); font-size: 10px; white-space: nowrap; }
+.eyebrow { color: var(--faint); font-size: 9.5px; font-weight: 700; letter-spacing: 0.11em; line-height: 1.2; }
+
+.selected-head { display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; padding: 0 2px; }
+.selected-head h3 {
+  margin: 2px 0 0;
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  color: #f0f9fc;
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+  line-height: 1.15;
+}
+.selected-head h3 small { color: var(--faint); font-family: var(--mono); font-size: 10px; font-weight: 600; letter-spacing: 0.02em; }
+.hit-pill {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 23px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+.hit-pill.tone-base { border-color: rgba(155, 178, 195, 0.18); background: rgba(155, 178, 195, 0.08); color: #c4d7e2; }
+.hit-pill.tone-aim { border-color: var(--aim-line); background: var(--aim-soft); color: #9fe1ff; }
+.hit-pill.tone-skill { border-color: var(--skill-line); background: var(--skill-soft); color: #ffd690; }
+.hit-pill.tone-disabled { border-color: var(--danger-line); background: var(--danger-soft); color: #ffa3b0; }
+
+.effective-card {
+  --tone: var(--accent);
+  --tone-soft: rgba(67, 224, 189, 0.1);
+  --tone-line: rgba(67, 224, 189, 0.24);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 11px;
+  border: 1px solid var(--tone-line);
+  border-radius: 11px;
+  background: linear-gradient(135deg, var(--tone-soft), rgba(10, 26, 42, 0.72) 72%);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.effective-card.tone-aim { --tone: var(--aim); --tone-soft: var(--aim-soft); --tone-line: var(--aim-line); }
+.effective-card.tone-skill { --tone: var(--skill); --tone-soft: var(--skill-soft); --tone-line: var(--skill-line); }
+.effective-card.tone-disabled { --tone: var(--danger); --tone-soft: var(--danger-soft); --tone-line: var(--danger-line); }
+.eff-left { min-width: 0; }
+.eff-left strong {
+  display: block;
+  margin-top: 2px;
+  overflow: hidden;
+  color: var(--tone);
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1.15;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.eff-right { flex: none; max-width: 62%; display: flex; flex-direction: column; align-items: flex-end; gap: 3px; text-align: right; }
+.eff-right #selLayerText { color: var(--text-2); font-size: 11px; font-weight: 600; line-height: 1.25; white-space: nowrap; }
+.eff-right small { color: var(--faint); font-family: var(--mono); font-size: 9.5px; font-weight: 500; line-height: 1.25; white-space: nowrap; }
+
+.section-caption { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; margin-top: 2px; padding: 0 2px; }
+.section-caption > span:first-child { color: var(--text-2); font-size: 10.5px; font-weight: 700; letter-spacing: 0.07em; }
+.caption-note { overflow: hidden; color: var(--faint); font-size: 9.5px; font-weight: 500; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
+
+.binding-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.018);
+}
+.binding-id { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.layer-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.layer-dot.base { background: #9fb6c6; box-shadow: 0 0 0 2px rgba(159, 182, 198, 0.08); }
+.layer-dot.aim { background: var(--aim); box-shadow: 0 0 0 2px var(--aim-soft); }
+.layer-dot.skill { background: var(--skill); box-shadow: 0 0 0 2px var(--skill-soft); }
+.binding-id strong { display: block; color: #edf7fa; font-size: 12px; font-weight: 700; line-height: 1.2; }
+.binding-id small { display: block; margin-top: 1px; color: var(--faint); font-size: 9.5px; line-height: 1.2; white-space: nowrap; }
+.base-row { padding: 6px 8px 6px 9px; }
+.base-row .select-wrap { flex: 0 0 118px; width: 118px; }
+.binding-row select {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 29px;
+  margin: 0;
+  padding: 0 22px 0 8px;
+  border: 1px solid rgba(132, 180, 205, 0.22);
+  border-radius: 7px;
+  background: #0b1c2e;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.binding-row select:hover { border-color: rgba(67, 224, 189, 0.42); }
+.binding-row select option, .binding-row select optgroup { background: #0b1c2e; color: var(--text); font-weight: 500; }
+.binding-row select optgroup { color: var(--muted); font-weight: 700; }
+
+.layer-edit-list { display: flex; flex-direction: column; gap: 6px; }
+.layer-empty-note {
+  margin: 0;
+  padding: 9px 8px;
+  border: 1px dashed rgba(132, 180, 205, 0.2);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.012);
+  color: var(--faint);
+  font-size: 10.5px;
+  line-height: 1.5;
+  text-align: center;
+}
+.layer-edit {
+  --layer-color: var(--muted);
+  --layer-soft: rgba(255, 255, 255, 0.02);
+  --layer-line: var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px 8px 8px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.016);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+.layer-edit[data-layer="aim"], .layer-card[data-layer="aim"] { --layer-color: var(--aim); --layer-soft: var(--aim-soft); --layer-line: var(--aim-line); }
+.layer-edit[data-layer="skill"], .layer-card[data-layer="skill"] { --layer-color: var(--skill); --layer-soft: var(--skill-soft); --layer-line: var(--skill-line); }
+.layer-edit.is-hit { border-color: var(--layer-line); background: linear-gradient(180deg, var(--layer-soft), rgba(255, 255, 255, 0.012)); }
+.le-head { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.le-head strong { color: #edf7fa; font-size: 12px; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+.le-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid rgba(132, 180, 205, 0.12);
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.1);
+  color: var(--faint);
+  font-size: 8.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.le-tag.is-active { border-color: var(--layer-line); background: var(--layer-soft); color: var(--layer-color); }
+.le-hit {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border: 1px solid var(--layer-line);
+  border-radius: 999px;
+  background: var(--layer-soft);
+  color: var(--layer-color);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  white-space: nowrap;
+}
+.le-controls { display: grid; grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.3fr); gap: 7px; }
+.field { display: flex; flex-direction: column; gap: 3px; min-width: 0; color: var(--faint); font-size: 9px; font-weight: 600; letter-spacing: 0.04em; line-height: 1.1; }
+.select-wrap { position: relative; display: block; min-width: 0; }
+.select-wrap::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  right: 8px;
+  width: 5px;
+  height: 5px;
+  border-right: 1.5px solid var(--muted);
+  border-bottom: 1.5px solid var(--muted);
+  pointer-events: none;
+  opacity: 0.8;
+  transform: translateY(-68%) rotate(45deg);
+}
+.select-wrap.is-disabled::after { opacity: 0.25; }
+.field select {
+  appearance: none;
+  -webkit-appearance: none;
+  width: 100%;
+  height: 29px;
+  margin: 0;
+  padding: 0 22px 0 8px;
+  border: 1px solid rgba(132, 180, 205, 0.22);
+  border-radius: 7px;
+  background: #0b1c2e;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.field select:hover:not(:disabled) { border-color: rgba(67, 224, 189, 0.42); }
+.field select:disabled { border-color: rgba(132, 180, 205, 0.1); background: rgba(7, 18, 31, 0.55); color: var(--faint); cursor: not-allowed; opacity: 0.72; }
+.field select option, .field select optgroup { background: #0b1c2e; color: var(--text); font-weight: 500; }
+.field select optgroup { color: var(--muted); font-weight: 700; }
+
+.layer-cards { display: flex; flex-direction: column; gap: 7px; }
+.layer-card {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.016);
+  transition: border-color 0.15s ease, background 0.15s ease, box-shadow 0.15s ease;
+}
+.layer-card.is-active {
+  border-color: var(--layer-line);
+  background: linear-gradient(180deg, var(--layer-soft), rgba(8, 19, 32, 0.34));
+  box-shadow: inset 2px 0 0 var(--layer-color);
+}
+.lc-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.lc-title { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.lc-title strong { color: #edf7fa; font-size: 12px; font-weight: 700; line-height: 1.2; white-space: nowrap; }
+.lc-status {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border: 1px solid rgba(132, 180, 205, 0.12);
+  border-radius: 999px;
+  color: var(--faint);
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+}
+.layer-card.is-active .lc-status { border-color: var(--layer-line); background: rgba(4, 12, 20, 0.26); color: var(--layer-color); }
+.lc-rank { color: var(--faint); font-size: 9.5px; font-weight: 600; line-height: 1; white-space: nowrap; }
+.layer-card.is-active .lc-rank { color: var(--layer-color); }
+.lc-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.layer-btn {
+  appearance: none;
+  height: 32px;
+  padding: 0 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid rgba(132, 180, 205, 0.22);
+  border-radius: 8px;
+  background: linear-gradient(180deg, #10253a, #0b1c2e);
+  color: var(--text-2);
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+  touch-action: none;
+  transition: border-color 0.12s ease, background 0.12s ease, color 0.12s ease, box-shadow 0.12s ease, transform 0.08s ease;
+}
+.layer-btn kbd { min-width: 17px; padding: 2px 4px; border-color: rgba(152, 190, 210, 0.2); background: rgba(3, 10, 18, 0.44); color: var(--text-2); text-align: center; }
+.layer-btn:hover { border-color: var(--layer-line); color: var(--text); }
+.layer-btn.is-on {
+  border-color: var(--layer-color);
+  background: linear-gradient(180deg, var(--layer-soft), rgba(11, 27, 43, 0.92));
+  color: #f2fbff;
+  box-shadow: inset 0 0 0 1px var(--layer-soft), 0 0 16px rgba(0, 0, 0, 0.12);
+}
+.layer-btn.is-on kbd { border-color: var(--layer-line); background: rgba(4, 12, 20, 0.42); color: var(--layer-color); }
+.layer-btn.hold-btn.is-on { transform: translateY(1px); }
+.lc-sources { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; }
+.src-chip {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border: 1px solid rgba(132, 180, 205, 0.12);
+  border-radius: 999px;
+  color: var(--faint);
+  font-size: 9px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+}
+.src-chip.is-on { border-color: var(--layer-line); background: var(--layer-soft); color: var(--layer-color); }
+.insp-footnote { margin: 0 2px; color: var(--faint); font-size: 9.5px; letter-spacing: 0.01em; line-height: 1.45; }
+
+/* Event log */
+.log-panel { grid-area: log; display: flex; flex-direction: column; background: linear-gradient(180deg, rgba(10, 25, 42, 0.94), rgba(6, 16, 28, 0.97)); }
+.log-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 11px 8px 12px;
+  border-bottom: 1px solid rgba(132, 180, 205, 0.085);
+}
+.lh-left { display: flex; align-items: baseline; gap: 8px; min-width: 0; }
+.log-head h2 { margin: 0; color: #e7f3f8; font-size: 12.5px; font-weight: 700; letter-spacing: 0.04em; line-height: 1.25; white-space: nowrap; }
+.log-count { color: var(--faint); font-family: var(--mono); font-size: 9.5px; font-weight: 500; white-space: nowrap; }
+.lh-hint { overflow: hidden; color: var(--faint); font-size: 10px; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
+.btn-mini {
+  flex: none;
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 25px;
+  padding: 0 7px 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.022);
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+.btn-mini:hover { border-color: rgba(67, 224, 189, 0.36); background: rgba(67, 224, 189, 0.05); color: var(--text); }
+.btn-mini kbd { padding: 2px 4px; font-size: 9px; }
+.log-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  margin: 0;
+  padding: 4px 0 5px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+  scrollbar-color: rgba(132, 180, 205, 0.25) transparent;
+  scrollbar-width: thin;
+}
+.log-list::-webkit-scrollbar { width: 5px; }
+.log-list::-webkit-scrollbar-thumb { border-radius: 99px; background: rgba(132, 180, 205, 0.25); }
+.log-row {
+  display: grid;
+  grid-template-columns: 85px 42px minmax(0, 1fr);
+  gap: 7px;
+  align-items: start;
+  padding: 3.5px 11px 3.5px 10px;
+  border-left: 2px solid transparent;
+  line-height: 1.45;
+}
+.log-row:hover { background: rgba(255, 255, 255, 0.018); }
+.kind-discard { border-left-color: rgba(255, 120, 137, 0.35); }
+.kind-blur { border-left-color: rgba(255, 120, 137, 0.26); }
+.log-time { padding-top: 1px; color: var(--faint); font-family: var(--mono); font-size: 9.5px; font-weight: 500; line-height: 1.55; white-space: nowrap; }
+.log-kind {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 17px;
+  margin-top: 1px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  font-family: var(--sans);
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  white-space: nowrap;
+}
+.kind-down .log-kind { border-color: rgba(67, 224, 189, 0.22); background: rgba(67, 224, 189, 0.115); color: #a6f8e9; }
+.kind-up .log-kind { border-color: rgba(105, 204, 255, 0.2); background: rgba(105, 204, 255, 0.1); color: #a9dcff; }
+.kind-discard .log-kind { border-color: rgba(255, 120, 137, 0.25); background: rgba(255, 120, 137, 0.11); color: #ffa4b0; }
+.kind-layer .log-kind { border-color: rgba(167, 139, 250, 0.2); background: rgba(167, 139, 250, 0.1); color: #d4c2ff; }
+.kind-set .log-kind { border-color: rgba(255, 198, 107, 0.22); background: rgba(255, 198, 107, 0.1); color: #ffd28b; }
+.kind-edit .log-kind { border-color: rgba(120, 200, 225, 0.17); background: rgba(120, 200, 225, 0.08); color: #a9e3f4; }
+.kind-system .log-kind, .kind-blur .log-kind { border-color: rgba(155, 178, 195, 0.14); background: rgba(155, 178, 195, 0.07); color: var(--muted); }
+.log-content { min-width: 0; }
+.log-line { display: flex; flex-wrap: wrap; align-items: baseline; gap: 1px 5px; color: var(--text-2); font-size: 11.5px; line-height: 1.45; }
+.seg-strong { color: #e9f5fa; font-weight: 700; }
+.seg-verb { color: var(--muted); }
+.seg-act { color: var(--accent); font-weight: 700; }
+.seg-act.is-disabled { color: var(--danger); }
+.seg-token { color: var(--faint); font-family: var(--mono); font-size: 9.5px; font-weight: 500; }
+.log-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 5px; margin-top: 1px; color: var(--faint); font-size: 10.5px; line-height: 1.4; }
+.log-meta-label { color: var(--muted); font-weight: 600; }
+.log-path {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border: 1px solid rgba(132, 180, 205, 0.13);
+  border-radius: 4px;
+  background: rgba(4, 12, 21, 0.34);
+  color: #bdd3e0;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 500;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.log-note { color: var(--muted); }
+.log-note.is-accent { color: #9eeadf; }
+.log-note.is-warn { color: #ffb0ba; }
+.kind-manage .log-kind { border-color: rgba(67, 224, 189, 0.17); background: rgba(67, 224, 189, 0.07); color: #b9e9e0; }
+
+/* Management dialog */
+body.manager-open::before {
+  content: "";
+  position: fixed;
+  inset: 0;
+  z-index: 40;
+  background: rgba(3, 8, 14, 0.58);
+  pointer-events: none;
+}
+dialog.manager {
+  position: fixed;
+  z-index: 60;
+  top: var(--manager-top, 72px);
+  left: 50%;
+  width: min(720px, calc(100vw - 24px));
+  max-height: calc(100dvh - var(--manager-top, 72px) - 14px);
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  transform: translateX(-50%);
+  border: 1px solid var(--line-strong);
+  border-radius: 16px;
+  background: linear-gradient(180deg, rgba(13, 31, 51, 0.988), rgba(7, 18, 32, 0.994));
+  color: var(--text);
+  font-family: var(--sans);
+  box-shadow: 0 28px 90px rgba(0, 0, 0, 0.62), 0 0 0 1px rgba(0, 0, 0, 0.4), inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+dialog.manager:not([open]) { display: none; }
+dialog.manager:focus { outline: none; }
+.manager-shell { display: flex; flex-direction: column; max-height: inherit; }
+.manager-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 13px 10px 15px;
+  border-bottom: 1px solid rgba(132, 180, 205, 0.1);
+  background: linear-gradient(180deg, rgba(16, 38, 61, 0.7), rgba(10, 26, 44, 0.25));
+}
+.manager-head h2 { margin: 0; color: #f0f9fc; font-size: 14px; font-weight: 700; letter-spacing: 0.03em; line-height: 1.25; }
+.manager-head p { margin: 2px 0 0; color: var(--faint); font-size: 10px; line-height: 1.3; }
+.manager-close {
+  appearance: none;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.025);
+  color: var(--muted);
+  font-family: var(--sans);
+  font-size: 17px;
+  line-height: 1;
+  cursor: pointer;
+}
+.manager-close:hover { border-color: rgba(67, 224, 189, 0.36); color: var(--text); }
+.manager-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 11px 13px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: rgba(132, 180, 205, 0.28) transparent;
+  scrollbar-width: thin;
+}
+.manager-scroll::-webkit-scrollbar { width: 5px; }
+.manager-scroll::-webkit-scrollbar-thumb { border-radius: 99px; background: rgba(132, 180, 205, 0.28); }
+.manager-section { display: flex; flex-direction: column; gap: 8px; }
+.mgr-sec-head { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
+.mgr-sec-head h3 {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: #e7f3f8;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  line-height: 1.25;
+  white-space: nowrap;
+}
+.mgr-sec-head > span { overflow: hidden; color: var(--faint); font-size: 10px; line-height: 1.3; text-overflow: ellipsis; white-space: nowrap; }
+.mgr-sec-head code, .stable-id, .mgr-foot-id code {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 5px;
+  border: 1px solid rgba(67, 224, 189, 0.18);
+  border-radius: 5px;
+  background: rgba(67, 224, 189, 0.07);
+  color: #9edfd3;
+  font-family: var(--mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.45;
+  white-space: nowrap;
+}
+.mgr-scope {
+  display: inline-flex;
+  align-items: center;
+  max-width: 132px;
+  height: 18px;
+  padding: 0 6px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text-2);
+  font-size: 9.5px;
+  font-weight: 600;
+  letter-spacing: 0;
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mgr-create {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 9px 10px;
+  border: 1px solid var(--line);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.018);
+}
+.mgr-create-label { display: flex; align-items: center; justify-content: space-between; gap: 8px; color: var(--muted); font-size: 10px; font-weight: 600; letter-spacing: 0.02em; line-height: 1.2; }
+.mgr-create-label > span:last-child { display: inline-flex; align-items: center; gap: 5px; color: var(--faint); font-weight: 500; white-space: nowrap; }
+.mgr-inline-form { display: flex; align-items: center; gap: 7px; min-width: 0; }
+.text-input {
+  appearance: none;
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 31px;
+  padding: 0 9px;
+  border: 1px solid rgba(132, 180, 205, 0.25);
+  border-radius: 8px;
+  background: #091829;
+  color: var(--text);
+  font-family: var(--sans);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.2;
+  outline: none;
+  transition: border-color 0.12s ease, box-shadow 0.12s ease;
+}
+.text-input::placeholder { color: var(--faint); font-weight: 500; }
+.text-input:hover { border-color: rgba(67, 224, 189, 0.38); }
+.text-input:focus { border-color: rgba(67, 224, 189, 0.65); box-shadow: 0 0 0 2px rgba(67, 224, 189, 0.12); }
+.text-input[aria-invalid="true"] { border-color: var(--danger); box-shadow: 0 0 0 2px rgba(255, 120, 137, 0.1); }
+.btn-primary {
+  appearance: none;
+  flex: none;
+  height: 31px;
+  padding: 0 11px;
+  border: 1px solid var(--accent-line);
+  border-radius: 8px;
+  background: linear-gradient(180deg, rgba(67, 224, 189, 0.24), rgba(67, 224, 189, 0.1));
+  color: #eafffa;
+  font-family: var(--sans);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.12s ease, background 0.12s ease;
+}
+.btn-primary:hover { border-color: rgba(67, 224, 189, 0.62); background: linear-gradient(180deg, rgba(67, 224, 189, 0.32), rgba(67, 224, 189, 0.14)); }
+.mgr-hint { margin: 0; color: var(--faint); font-size: 10px; line-height: 1.45; }
+.form-msg { margin: 0; display: flex; align-items: center; gap: 6px; color: #ffb0ba; font-size: 10.5px; font-weight: 600; line-height: 1.4; }
+.form-msg::before { content: "!"; flex: none; display: inline-grid; place-items: center; width: 13px; height: 13px; border: 1px solid currentColor; border-radius: 50%; font: 700 9px var(--mono); line-height: 1; }
+.form-msg.is-ok { color: #a8eee1; }
+.form-msg.is-ok::before { content: "✓"; }
+.set-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
+.set-row { border: 1px solid var(--line); border-radius: 10px; background: rgba(255, 255, 255, 0.015); transition: border-color 0.12s ease, background 0.12s ease; }
+.set-row.is-current { border-color: rgba(67, 224, 189, 0.28); background: linear-gradient(90deg, rgba(67, 224, 189, 0.075), rgba(255, 255, 255, 0.012) 65%); }
+.set-row-inner { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; padding: 6px 8px 6px 9px; }
+.set-row-main { flex: 1 1 auto; display: flex; align-items: center; flex-wrap: wrap; gap: 5px 6px; min-width: 0; }
+.set-row .tab-dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: #567184; }
+.set-row.is-current .tab-dot { background: var(--accent); box-shadow: 0 0 8px rgba(67, 224, 189, 0.6); }
+.set-row-main strong { max-width: 190px; overflow: hidden; color: #eff8fb; font-size: 12px; font-weight: 700; line-height: 1.25; text-overflow: ellipsis; white-space: nowrap; }
+.set-tag {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid rgba(132, 180, 205, 0.14);
+  border-radius: 999px;
+  color: var(--faint);
+  font-size: 8.5px;
+  font-weight: 700;
+  line-height: 1;
+  white-space: nowrap;
+}
+.set-tag.is-current { border-color: var(--accent-line); background: var(--accent-soft); color: #a6f5e6; }
+.set-tag.is-default { border-color: rgba(255, 198, 107, 0.28); background: rgba(255, 198, 107, 0.08); color: #ffd38e; }
+.set-tag.is-fallback { border-color: rgba(105, 204, 255, 0.28); background: rgba(105, 204, 255, 0.08); color: #9fdfff; }
+.set-row-actions { flex: none; display: flex; align-items: center; gap: 5px; }
+.row-btn {
+  appearance: none;
+  flex: none;
+  height: 25px;
+  padding: 0 8px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.02);
+  color: var(--text-2);
+  font-family: var(--sans);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: border-color 0.12s ease, color 0.12s ease, background 0.12s ease;
+}
+.row-btn:hover:not(:disabled) { border-color: rgba(67, 224, 189, 0.4); background: rgba(67, 224, 189, 0.06); color: var(--text); }
+.row-btn.is-primary { border-color: rgba(67, 224, 189, 0.32); background: rgba(67, 224, 189, 0.08); color: #e6fbf7; }
+.row-btn.is-danger:hover:not(:disabled) { border-color: rgba(255, 120, 137, 0.5); background: rgba(255, 120, 137, 0.08); color: #ffd5da; }
+.row-btn:disabled { opacity: 0.36; cursor: not-allowed; }
+.set-rename-form { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; padding: 6px 8px; }
+.set-rename-form .text-input { flex: 1 1 160px; height: 29px; }
+.set-rename-form .form-msg { flex: 1 1 100%; padding-left: 2px; }
+.layer-manage-list { display: flex; flex-direction: column; gap: 5px; }
+.layer-manage-row {
+  --layer-color: var(--muted);
+  --layer-soft: rgba(255, 255, 255, 0.02);
+  --layer-line: var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 9px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.015);
+}
+.layer-manage-row[data-layer="aim"] { --layer-color: var(--aim); --layer-soft: var(--aim-soft); --layer-line: var(--aim-line); }
+.layer-manage-row[data-layer="skill"] { --layer-color: var(--skill); --layer-soft: var(--skill-soft); --layer-line: var(--skill-line); }
+.layer-manage-row.is-deleted { border-style: dashed; background: rgba(255, 255, 255, 0.008); }
+.lm-main { flex: 1 1 auto; display: flex; align-items: center; flex-wrap: wrap; gap: 5px 6px; min-width: 0; }
+.lm-main strong { color: #eff8fb; font-size: 12px; font-weight: 700; line-height: 1.25; white-space: nowrap; }
+.lm-main strong.is-off { color: var(--faint); }
+.lm-status {
+  display: inline-flex;
+  align-items: center;
+  height: 17px;
+  padding: 0 5px;
+  border: 1px solid rgba(132, 180, 205, 0.12);
+  border-radius: 5px;
+  color: var(--faint);
+  font-size: 8.5px;
+  font-weight: 600;
+  line-height: 1;
+  white-space: nowrap;
+}
+.layer-manage-row:not(.is-deleted) .lm-status { border-color: var(--layer-line); background: var(--layer-soft); color: var(--layer-color); }
+.manager-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 13px 9px 15px;
+  border-top: 1px solid rgba(132, 180, 205, 0.1);
+  background: rgba(5, 14, 25, 0.4);
+}
+.mgr-foot-id { display: flex; align-items: center; gap: 5px; min-width: 0; overflow: hidden; color: var(--faint); font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.manager-foot .btn-ghost { height: 28px; font-size: 11px; }
+
+/* Responsive */
+@media (max-width: 1180px) {
+  .canvas-body { gap: 18px; padding-left: 12px; padding-right: 12px; }
+  .mouse-zone { flex-basis: 194px; width: 194px; }
+  .brand-copy p { display: none; }
+}
+@media (max-width: 1040px) {
+  .lh-hint { display: none; }
+  .ph-right { font-size: 10px; }
+}
+@media (max-width: 980px) {
+  body { overflow-x: hidden; overflow-y: auto; }
+  .app { height: auto; min-height: 100dvh; padding: 10px 12px 16px; }
+  .topbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; padding: 8px 10px; }
+  .brand { flex: 1 1 auto; }
+  .brand-copy p { display: block; }
+  .top-actions { margin-left: auto; gap: 6px; }
+  .set-switch { order: 3; flex: 1 1 100%; max-width: none; justify-content: flex-start; }
+  .set-tab { flex: 1 0 auto; justify-content: center; height: 34px; }
+  .workspace { display: flex; flex-direction: column; gap: 10px; }
+  .canvas-panel { order: 1; }
+  .inspector { order: 2; }
+  .log-panel { order: 3; min-height: 220px; }
+  .canvas-body { --key-h: 80px; gap: clamp(16px, 4vw, 32px); padding: 12px 14px 14px; overflow: visible; flex-wrap: wrap; }
+  .keyboard-zone { max-width: none; }
+  .mouse-zone { flex-basis: 212px; width: 212px; }
+  .insp-scroll { overflow: visible; }
+  .log-list { min-height: 170px; max-height: 280px; }
+}
+@media (max-width: 760px) {
+  .canvas-head .ph-right { display: none; }
+}
+@media (max-width: 640px) {
+  .app { padding: 8px; gap: 8px; }
+  .brand-copy p { display: none; }
+  .brand-line h1 { font-size: 14px; }
+  .topbar { border-radius: 12px; }
+  .top-actions .btn-ghost { padding: 0 7px 0 8px; gap: 5px; font-size: 11px; }
+  .canvas-body { flex-direction: column; align-items: stretch; gap: 12px; padding: 10px 10px 12px; }
+  .keyboard-zone { flex: none; width: 100%; max-width: none; }
+  .mouse-zone { flex: none; align-self: center; width: 100%; max-width: 320px; }
+  .keyboard-grid { gap: 6px; }
+  .keycap { padding: 7px; border-radius: 9px; }
+  .key-name { font-size: 10.5px; }
+  .hit-badge { height: 15px; padding: 0 4px; font-size: 9px; }
+  .key-action { font-size: 18px; }
+  .canvas-foot { flex-wrap: wrap; align-items: flex-start; gap: 5px 10px; padding: 7px 10px; }
+  .order-wrap { margin-left: auto; }
+  .insp-scroll { padding: 10px 9px; }
+  .log-head { padding: 8px 9px; }
+  .lh-left { gap: 6px; }
+  .lh-hint { display: none; }
+  .log-row { grid-template-columns: 72px 38px minmax(0, 1fr); gap: 5px; padding: 4px 8px; }
+  .log-time { font-size: 8.5px; }
+  .log-line { font-size: 11px; }
+  .log-meta { font-size: 10px; }
+  .manager-head { padding: 10px 10px 9px 12px; }
+  .manager-scroll { padding: 10px 10px 11px; gap: 10px; }
+  .manager-foot { padding: 8px 10px 9px 12px; }
+  .mgr-sec-head { flex-wrap: wrap; gap: 3px 8px; }
+  .mgr-inline-form { flex-wrap: wrap; }
+  .mgr-inline-form .btn-primary { flex: 1 1 100%; height: 32px; }
+  .set-row-inner { flex-wrap: wrap; }
+  .set-row-actions { margin-left: auto; }
+}
+@media (max-width: 390px) {
+  .keyboard-grid { gap: 5px; }
+  .keycap { padding: 6px; }
+  .key-name { font-size: 10px; }
+  .hit-badge { padding: 0 3px; font-size: 8.5px; }
+  .key-action { font-size: 16px; }
+  .proto-tag { display: none; }
+}
+@media (max-height: 740px) and (min-width: 981px) {
+  .insp-scroll { gap: 5px; padding: 8px 10px; }
+  .selected-head h3 { font-size: 17px; }
+  .effective-card { padding: 7px 10px; }
+  .eff-left strong { font-size: 20px; }
+  .field select, .binding-row select { height: 27px; }
+  .layer-edit { gap: 5px; padding: 5px 8px 6px; }
+  .layer-card { gap: 5px; padding: 6px 8px; }
+  .layer-btn { height: 30px; }
+  .insp-footnote { line-height: 1.35; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+</style>
+</head>
+<body>
+<div class="app" id="app" data-set="walk" data-selected="space" data-active-layers="">
+  <header class="topbar">
+    <div class="brand">
+      <div class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3.6 3.8 8l8.2 4.4L20.2 8 12 3.6Z"/>
+          <path d="m3.8 12 8.2 4.4 8.2-4.4"/>
+          <path d="m3.8 16 8.2 4.1 8.2-4.1" opacity=".55"/>
+        </svg>
+      </div>
+      <div class="brand-copy">
+        <div class="brand-line">
+          <h1>动作上下文</h1>
+          <span class="proto-tag">交互原型</span>
+        </div>
+        <p>共享按键画布 · 本地内存演示 · 不写入配置</p>
+      </div>
+    </div>
+
+    <div class="set-switch" id="setTabs" role="group" aria-label="动作集切换"></div>
+
+    <div class="top-actions">
+      <button class="btn-ghost" id="manageBtn" type="button" title="管理动作集、快照与动作层（Alt M）">管理 <kbd>Alt M</kbd></button>
+      <button class="btn-ghost" id="resetBtn" type="button" title="恢复预置、释放输入并清空日志（Esc）">重置原型 <kbd>Esc</kbd></button>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <section class="panel canvas-panel" aria-labelledby="canvasTitle">
+      <div class="panel-head canvas-head">
+        <div class="ph-left">
+          <h2 id="canvasTitle">共享按键画布</h2>
+          <span class="chip" id="setChip">步行 · 11 键</span>
+        </div>
+        <div class="ph-right"><span class="live-dot" aria-hidden="true"></span>键盘 / 鼠标 / 触屏按住</div>
+      </div>
+
+      <div class="canvas-body">
+        <div class="keyboard-zone">
+          <div class="zone-label">键盘</div>
+          <div class="keyboard-grid" id="keyboardGrid">
+            <button class="keycap" type="button" data-control="q">
+              <span class="key-top"><span class="key-name">Q</span><span class="hit-badge hit-base" data-role="hit">基础</span></span>
+              <span class="key-action" data-role="action">技能</span>
+            </button>
+            <button class="keycap" type="button" data-control="w">
+              <span class="key-top"><span class="key-name">W</span><span class="hit-badge hit-base" data-role="hit">基础</span></span>
+              <span class="key-action" data-role="action">前进</span>
+            </button>
+            <button class="keycap" type="button" data-control="e">
+              <span class="key-top"><span class="key-name">E</span><span class="hit-badge hit-base" data-role="hit">基础</span></span>
+              <span class="key-action" data-role="action">互动</span>
+            </button>
+            <button class="keycap" type="button" data-control="r">
+              <span class="key-top"><span class="key-name">R</span><span class="hit-badge hit-base" data-role="hit">基础</span></span>
+              <span class="key-action" data-role="action">换弹</span>
+            </button>
+            <button class="keycap" type="button" data-control="a">
+              <span class="key-top"><span class="key-name">A</span><span class="hit-badge hit-base" data-role="hit">基础</span></span>
+              <span class="key-action" data-role="action">左移</span>
+            </button>
+            <button class="keycap" type="button" data-control="s">
+              <span class="key-top"><span class="key-name">S</span><span class="hit-badge hit-base" data-role="hit">基础</span></span>
+              <span class="key-action" data-role="action">后退</span>
+            </button>
+            <button class="keycap" type="button" data-control="d">
+              <span class="key-top"><span class="key-name">D</span><span class="hit-badge hit-base" data-role="hit">基础</span></span>
+              <span class="key-action" data-role="action">右移</span>
+            </button>
+            <button class="keycap" type="button" data-control="shift">
+              <span class="key-top"><span class="key-name">Shift</span><span class="hit-badge hit-base" data-role="hit">基础</span></span>
+              <span class="key-action" data-role="action">冲刺</span>
+            </button>
+            <button class="keycap" type="button" data-control="space">
+              <span class="key-top"><span class="key-name">Space</span><span class="hit-badge hit-base" data-role="hit">基础</span></span>
+              <span class="key-action" data-role="action">跳跃</span>
+            </button>
+          </div>
+        </div>
+
+        <div class="mouse-zone">
+          <div class="zone-label">鼠标</div>
+          <div class="mouse-shell">
+            <div class="mouse-buttons">
+              <button class="keycap mouse-key" type="button" data-control="mouseL">
+                <span class="key-top"><span class="key-name is-cn">左键</span><span class="hit-badge hit-base" data-role="hit">基础</span></span>
+                <span class="key-action" data-role="action">攻击</span>
+              </button>
+              <span class="mouse-wheel" aria-hidden="true"></span>
+              <button class="keycap mouse-key" type="button" data-control="mouseR">
+                <span class="key-top"><span class="key-name is-cn">右键</span><span class="hit-badge hit-base" data-role="hit">基础</span></span>
+                <span class="key-action" data-role="action">格挡</span>
+              </button>
+            </div>
+            <div class="mouse-palm" aria-hidden="true">MOUSE</div>
+          </div>
+        </div>
+      </div>
+
+      <div class="canvas-foot">
+        <div class="outputs-wrap">
+          <span class="foot-label">活动输出</span>
+          <div class="output-chips" id="outputChips"><span class="output-empty">无</span></div>
+        </div>
+        <div class="order-wrap">
+          <span class="foot-label">解析顺序</span>
+          <span class="order-text" id="footOrder">基础</span>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel inspector" aria-labelledby="inspTitle">
+      <div class="insp-scroll">
+        <div class="insp-head">
+          <h2 id="inspTitle">检查器</h2>
+          <span class="insp-hint">仅修改当前动作集</span>
+        </div>
+
+        <div class="selected-head">
+          <div>
+            <div class="eyebrow">当前按键</div>
+            <h3><span id="selName">空格</span><small id="selPhysical">Space</small></h3>
+          </div>
+          <span class="hit-pill tone-base" id="selHitPill">命中 · 基础</span>
+        </div>
+
+        <div class="effective-card tone-base" id="effectiveCard">
+          <div class="eff-left">
+            <span class="eyebrow">有效映射</span>
+            <strong id="selAction">跳跃</strong>
+          </div>
+          <div class="eff-right">
+            <span id="selLayerText">继承基础</span>
+            <small id="selPath">步行 › 基础</small>
+          </div>
+        </div>
+
+        <div class="section-caption">
+          <span>层内差异</span>
+          <span class="caption-note">继承 / 覆盖 / 禁用</span>
+        </div>
+
+        <div class="binding-row base-row">
+          <div class="binding-id">
+            <span class="layer-dot base" aria-hidden="true"></span>
+            <div><strong>基础</strong><small id="baseSetName">步行 · 完整绑定</small></div>
+          </div>
+          <span class="select-wrap" title="选择基础动作；层可覆盖或禁用">
+            <select id="baseActionSelect" aria-label="基础动作"></select>
+          </span>
+        </div>
+
+        <div class="layer-edit-list" id="layerEditList">
+          <div class="layer-edit" data-layer="aim">
+            <div class="le-head">
+              <span class="layer-dot aim" aria-hidden="true"></span>
+              <strong>瞄准</strong>
+              <span class="le-tag" data-role="active-tag">未激活</span>
+              <span class="le-hit" data-role="hit-tag" hidden>命中</span>
+            </div>
+            <div class="le-controls">
+              <label class="field">
+                <span>状态</span>
+                <span class="select-wrap">
+                  <select data-role="state-select" data-layer="aim" aria-label="瞄准层状态">
+                    <option value="inherit">继承</option>
+                    <option value="override">覆盖</option>
+                    <option value="disable">禁用</option>
+                  </select>
+                </span>
+              </label>
+              <label class="field">
+                <span>覆盖动作</span>
+                <span class="select-wrap">
+                  <select data-role="action-select" data-layer="aim" aria-label="瞄准层覆盖动作"></select>
+                </span>
+              </label>
+            </div>
+          </div>
+
+          <div class="layer-edit" data-layer="skill">
+            <div class="le-head">
+              <span class="layer-dot skill" aria-hidden="true"></span>
+              <strong>技能</strong>
+              <span class="le-tag" data-role="active-tag">未激活</span>
+              <span class="le-hit" data-role="hit-tag" hidden>命中</span>
+            </div>
+            <div class="le-controls">
+              <label class="field">
+                <span>状态</span>
+                <span class="select-wrap">
+                  <select data-role="state-select" data-layer="skill" aria-label="技能层状态">
+                    <option value="inherit">继承</option>
+                    <option value="override">覆盖</option>
+                    <option value="disable">禁用</option>
+                  </select>
+                </span>
+              </label>
+              <label class="field">
+                <span>覆盖动作</span>
+                <span class="select-wrap">
+                  <select data-role="action-select" data-layer="skill" aria-label="技能层覆盖动作"></select>
+                </span>
+              </label>
+            </div>
+          </div>
+          <p class="layer-empty-note" id="layerEditEmpty" hidden>当前集未启用动作层，可在「管理 → 动作层」恢复空白层</p>
+        </div>
+
+        <div class="section-caption layer-caption">
+          <span>动作层</span>
+          <span class="caption-note" id="orderText">解析：基础</span>
+        </div>
+
+        <div class="layer-cards" id="layerCards">
+          <div class="layer-card" data-layer="aim">
+            <div class="lc-head">
+              <div class="lc-title">
+                <span class="layer-dot aim" aria-hidden="true"></span>
+                <strong>瞄准</strong>
+                <span class="lc-status">未激活</span>
+              </div>
+              <span class="lc-rank">—</span>
+            </div>
+            <div class="lc-buttons">
+              <button class="layer-btn hold-btn" type="button" data-layer="aim" aria-pressed="false" title="按住保持瞄准层；也可按住键盘 1">按住 <kbd>1</kbd></button>
+              <button class="layer-btn lock-btn" type="button" data-layer="aim" aria-pressed="false" title="点击切换瞄准层锁定；也可按键盘 2">锁定 <kbd>2</kbd></button>
+            </div>
+            <div class="lc-sources">
+              <span class="src-chip" data-src="kb">键盘按住</span>
+              <span class="src-chip" data-src="ptr">指针按住</span>
+              <span class="src-chip" data-src="lock">锁定</span>
+            </div>
+          </div>
+
+          <div class="layer-card" data-layer="skill">
+            <div class="lc-head">
+              <div class="lc-title">
+                <span class="layer-dot skill" aria-hidden="true"></span>
+                <strong>技能</strong>
+                <span class="lc-status">未激活</span>
+              </div>
+              <span class="lc-rank">—</span>
+            </div>
+            <div class="lc-buttons">
+              <button class="layer-btn hold-btn" type="button" data-layer="skill" aria-pressed="false" title="按住保持技能层；也可按住键盘 3">按住 <kbd>3</kbd></button>
+              <button class="layer-btn lock-btn" type="button" data-layer="skill" aria-pressed="false" title="点击切换技能层锁定；也可按键盘 4">锁定 <kbd>4</kbd></button>
+            </div>
+            <div class="lc-sources">
+              <span class="src-chip" data-src="kb">键盘按住</span>
+              <span class="src-chip" data-src="ptr">指针按住</span>
+              <span class="src-chip" data-src="lock">锁定</span>
+            </div>
+          </div>
+          <p class="layer-empty-note" id="layerCardsEmpty" hidden>当前集未启用动作层，可在「管理 → 动作层」恢复空白层</p>
+        </div>
+
+        <p class="insp-footnote">后激活优先 · 禁用不向底层穿透 · 最后一个来源松开才撤销</p>
+      </div>
+    </aside>
+
+    <section class="panel log-panel" aria-labelledby="logTitle">
+      <div class="log-head">
+        <div class="lh-left">
+          <h2 id="logTitle">输入日志</h2>
+          <span class="log-count" id="logCount">0 条</span>
+          <span class="lh-hint">按下时捕获映射，抬起按原映射释放</span>
+        </div>
+        <button class="btn-mini" id="clearLogBtn" type="button" title="清空输入日志（Alt L）">清空 <kbd>Alt L</kbd></button>
+      </div>
+      <ol class="log-list" id="logList" role="log" aria-live="polite" aria-relevant="additions"></ol>
+    </section>
+  </main>
+</div>
+
+<dialog class="manager" id="managerDialog" tabindex="-1" aria-labelledby="managerTitle">
+  <div class="manager-shell">
+    <header class="manager-head">
+      <div>
+        <h2 id="managerTitle">管理与快照</h2>
+        <p>本地交互原型 · 稳定 ID · 不写入配置</p>
+      </div>
+      <button class="manager-close" id="managerCloseBtn" type="button" aria-label="关闭管理" title="关闭（Esc）">×</button>
+    </header>
+    <div class="manager-scroll">
+      <section class="manager-section" aria-labelledby="manageSetsTitle">
+        <div class="mgr-sec-head">
+          <h3 id="manageSetsTitle">动作集</h3>
+          <span id="setCountLabel">2 个 · 默认 walk</span>
+        </div>
+        <div class="mgr-create">
+          <div class="mgr-create-label">
+            <span>复制当前集新建</span>
+            <span>新 ID <code id="nextSetIdPreview">set-3</code></span>
+          </div>
+          <form class="mgr-inline-form" id="createSetForm" novalidate>
+            <input class="text-input" id="newSetName" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="新动作集名称" aria-label="新动作集名称">
+            <button class="btn-primary" id="createSetBtn" type="submit">复制并切换</button>
+          </form>
+          <p class="mgr-hint" id="createSetHint">快照包含当前集 11 键基础动作与现有层；先清理旧集再切换。</p>
+          <p class="form-msg" id="createSetMsg" role="alert" hidden></p>
+        </div>
+        <ul class="set-list" id="manageSetList" aria-label="动作集列表"></ul>
+      </section>
+
+      <section class="manager-section" aria-labelledby="manageLayersTitle">
+        <div class="mgr-sec-head">
+          <h3 id="manageLayersTitle">动作层 <span class="mgr-scope" id="layerManageScope">步行</span></h3>
+          <span>仅当前集</span>
+        </div>
+        <div class="layer-manage-list" id="manageLayerList"></div>
+        <p class="mgr-hint">删除只清除该层持有与映射，保留其他层与已按下输出；恢复后为无差异空白层。</p>
+        <p class="form-msg is-ok" id="layerManageMsg" role="status" hidden></p>
+      </section>
+    </div>
+    <footer class="manager-foot">
+      <span class="mgr-foot-id"><span>当前 ID</span><code id="managerCurrentId">walk</code></span>
+      <button class="btn-ghost" id="managerDoneBtn" type="button" title="关闭管理（Esc）">完成 <kbd>Esc</kbd></button>
+    </footer>
+  </div>
+</dialog>
+
+<script>
+(function () {
+  'use strict';
+
+  var ACTION_GROUPS = [
+    {
+      label: '移动与动作',
+      actions: [
+        ['forward', '前进'], ['strafeLeft', '左移'], ['back', '后退'], ['strafeRight', '右移'],
+        ['jump', '跳跃'], ['sprint', '冲刺'], ['slide', '滑铲'], ['interact', '互动'],
+        ['reload', '换弹'], ['skill', '技能']
+      ]
+    },
+    {
+      label: '战斗与瞄准',
+      actions: [
+        ['attack', '攻击'], ['guard', '格挡'], ['holdBreath', '屏息'], ['steady', '稳定'],
+        ['charge', '蓄力'], ['overload', '过载']
+      ]
+    },
+    {
+      label: '支援',
+      actions: [['mark', '标记'], ['supply', '补给']]
+    },
+    {
+      label: '载具',
+      actions: [
+        ['throttle', '油门'], ['turnLeft', '左转'], ['brake', '刹车'], ['turnRight', '右转'],
+        ['handbrake', '手刹'], ['boost', '加速'], ['downshift', '降档'], ['nitro', '氮气'],
+        ['drift', '漂移'], ['cruise', '定速'], ['horn', '鸣笛'], ['hazard', '双闪'],
+        ['reset', '复位'], ['repair', '维修'], ['fire', '开火'], ['observe', '观察'], ['peek', '探头']
+      ]
+    }
+  ];
+
+  var ACTION_MAP = new Map();
+  ACTION_GROUPS.forEach(function (group) {
+    group.actions.forEach(function (entry) {
+      ACTION_MAP.set(entry[0], { id: entry[0], label: entry[1], group: group.label });
+    });
+  });
+
+  var CONTROL_ORDER = ['q', 'w', 'e', 'r', 'a', 's', 'd', 'shift', 'space', 'mouseL', 'mouseR'];
+  var CONTROL_MAP = {
+    q: { name: 'Q 键', physical: 'KeyQ', codes: ['KeyQ'] },
+    w: { name: 'W 键', physical: 'KeyW', codes: ['KeyW'] },
+    e: { name: 'E 键', physical: 'KeyE', codes: ['KeyE'] },
+    r: { name: 'R 键', physical: 'KeyR', codes: ['KeyR'] },
+    a: { name: 'A 键', physical: 'KeyA', codes: ['KeyA'] },
+    s: { name: 'S 键', physical: 'KeyS', codes: ['KeyS'] },
+    d: { name: 'D 键', physical: 'KeyD', codes: ['KeyD'] },
+    shift: { name: 'Shift', physical: 'Shift 左 / 右', codes: ['ShiftLeft', 'ShiftRight'] },
+    space: { name: '空格', physical: 'Space', codes: ['Space'] },
+    mouseL: { name: '鼠标左键', physical: '鼠标左键', codes: [] },
+    mouseR: { name: '鼠标右键', physical: '鼠标右键', codes: [] }
+  };
+  var CODE_TO_CONTROL = {};
+  Object.keys(CONTROL_MAP).forEach(function (controlId) {
+    CONTROL_MAP[controlId].codes.forEach(function (code) { CODE_TO_CONTROL[code] = controlId; });
+  });
+
+  var LAYER_IDS = ['aim', 'skill'];
+  var LAYER_NAME = { aim: '瞄准', skill: '技能' };
+  var CODE_TO_LAYER_HOLD = { Digit1: 'aim', Digit3: 'skill' };
+  var CODE_TO_LAYER_LOCK = { Digit2: 'aim', Digit4: 'skill' };
+  var DEFAULT_SET_ID = 'walk';
+  var SET_SHORTCUTS = { walk: 'Alt 1', vehicle: 'Alt 2' };
+  var SET_NAME_MAX = 16;
+  var STATE_LABEL = { inherit: '继承', override: '覆盖', disable: '禁用' };
+  var KIND_LABEL = {
+    down: '按下', up: '抬起', discard: '丢弃', layer: '层',
+    set: '切集', edit: '编辑', manage: '管理', system: '系统', blur: '失焦'
+  };
+  var MAX_LOG_ROWS = 400;
+
+  function override(action) { return { state: 'override', action: action }; }
+  function disabled() { return { state: 'disable' }; }
+
+  function makeSets() {
+    return {
+      walk: {
+        id: 'walk',
+        name: '步行',
+        base: {
+          q: 'skill', w: 'forward', e: 'interact', r: 'reload',
+          a: 'strafeLeft', s: 'back', d: 'strafeRight', shift: 'sprint', space: 'jump',
+          mouseL: 'attack', mouseR: 'guard'
+        },
+        layers: {
+          aim: {
+            id: 'aim', name: '瞄准',
+            overrides: {
+              space: override('holdBreath'),
+              mouseR: override('holdBreath'),
+              shift: override('steady'),
+              q: disabled()
+            }
+          },
+          skill: {
+            id: 'skill', name: '技能',
+            overrides: {
+              space: override('slide'),
+              e: override('mark'),
+              r: override('supply'),
+              mouseL: override('charge')
+            }
+          }
+        }
+      },
+      vehicle: {
+        id: 'vehicle',
+        name: '载具',
+        base: {
+          q: 'downshift', w: 'throttle', e: 'horn', r: 'reset',
+          a: 'turnLeft', s: 'brake', d: 'turnRight', shift: 'boost', space: 'handbrake',
+          mouseL: 'fire', mouseR: 'observe'
+        },
+        layers: {
+          aim: {
+            id: 'aim', name: '瞄准',
+            overrides: {
+              space: override('drift'),
+              mouseR: override('peek'),
+              shift: override('cruise'),
+              q: disabled()
+            }
+          },
+          skill: {
+            id: 'skill', name: '技能',
+            overrides: {
+              space: override('nitro'),
+              w: override('nitro'),
+              e: override('hazard'),
+              r: override('repair')
+            }
+          }
+        }
+      }
+    };
+  }
+
+  function createLayerRuntime() {
+    var runtime = {};
+    LAYER_IDS.forEach(function (layerId) {
+      runtime[layerId] = { kbHold: null, ptrHolds: new Map(), locked: false };
+    });
+    return runtime;
+  }
+
+  function createEmptyState() {
+    return {
+      currentSetId: 'walk',
+      selectedControlId: 'space',
+      activeLayerIds: [],
+      layerRuntime: createLayerRuntime(),
+      activePresses: new Map(),
+      staleSources: new Map(),
+      outputs: new Map(),
+      tokenSeq: 0,
+      physicalDown: new Set()
+    };
+  }
+
+  var sets = makeSets();
+  var setOrder = Object.keys(sets);
+  var state = createEmptyState();
+  var dom = {};
+  var blurHandled = false;
+  var nextSetNumber = 3;
+  var renamingSetId = null;
+  var renameError = '';
+  var createError = '';
+  var layerManageNotice = '';
+
+  function $(selector, root) { return (root || document).querySelector(selector); }
+  function $$(selector, root) { return Array.prototype.slice.call((root || document).querySelectorAll(selector)); }
+  function seg(text, cls) { return { text: text, cls: cls || '' }; }
+  function pad2(value) { return String(value).padStart(2, '0'); }
+  function tokenLabel(token) { return '#' + String(token).padStart(2, '0'); }
+  function formatClock(date) {
+    return pad2(date.getHours()) + ':' + pad2(date.getMinutes()) + ':' + pad2(date.getSeconds()) + '.' + String(date.getMilliseconds()).padStart(3, '0');
+  }
+  function prettyCode(code) {
+    if (code === 'Space') return 'Space';
+    if (code === 'ShiftLeft') return '左 Shift';
+    if (code === 'ShiftRight') return '右 Shift';
+    if (code.indexOf('Key') === 0) return code.slice(3);
+    return code;
+  }
+  function pointerSourceLabel(pointerType) {
+    var name = pointerType === 'touch' ? '触屏' : pointerType === 'pen' ? '触控笔' : pointerType === 'mouse' ? '鼠标' : '指针';
+    return name + '按住';
+  }
+  function currentSet() { return sets[state.currentSetId]; }
+  function layerDef(layerId) { return currentSet().layers[layerId]; }
+  function isLayerActive(layerId) { return state.activeLayerIds.indexOf(layerId) !== -1; }
+  function hasLayerSource(rt) { return Boolean(rt.kbHold) || rt.ptrHolds.size > 0 || rt.locked; }
+  function isManagerOpen() { return Boolean(dom.managerDialog && dom.managerDialog.open); }
+  function layerCountOf(set) { return LAYER_IDS.filter(function (layerId) { return Boolean(set.layers[layerId]); }).length; }
+  function layerDiffCount(layer) {
+    return Object.keys(layer.overrides || {}).filter(function (controlId) {
+      return layer.overrides[controlId] && layer.overrides[controlId].state !== 'inherit';
+    }).length;
+  }
+  function setLabel(set) { return set.id === set.name ? set.name : set.name + '（' + set.id + '）'; }
+
+  function normalizeSetName(raw) {
+    return String(raw == null ? '' : raw).replace(/\s+/g, ' ').trim();
+  }
+  function validateSetName(raw, excludeId) {
+    var name = normalizeSetName(raw);
+    if (!name) return { ok: false, error: '名称不能为空' };
+    if (name.length > SET_NAME_MAX) return { ok: false, error: '名称最多 ' + SET_NAME_MAX + ' 个字符' };
+    var folded = name.toLocaleLowerCase();
+    var duplicate = setOrder.some(function (id) {
+      return id !== excludeId && sets[id].name.toLocaleLowerCase() === folded;
+    });
+    if (duplicate) return { ok: false, error: '名称已存在，请换一个' };
+    return { ok: true, name: name };
+  }
+  function nextCopyName(baseName) {
+    var stem = String(baseName || '').replace(/\s*副本(?:\s*\d+)?$/, '').trim() || '动作集';
+    if (stem.length > 9) stem = stem.slice(0, 9).trim();
+    var candidate = stem + ' 副本';
+    var suffix = 2;
+    while (setOrder.some(function (id) { return sets[id].name === candidate; })) {
+      candidate = stem + ' 副本 ' + suffix;
+      suffix += 1;
+    }
+    return candidate.slice(0, SET_NAME_MAX);
+  }
+  function peekNextSetId() {
+    var n = nextSetNumber;
+    while (Object.prototype.hasOwnProperty.call(sets, 'set-' + n)) n += 1;
+    return 'set-' + n;
+  }
+  function allocateSetId() {
+    var id = peekNextSetId();
+    nextSetNumber = parseInt(id.slice(4), 10) + 1;
+    return id;
+  }
+  function cloneLayer(layer) {
+    var overrides = {};
+    Object.keys(layer.overrides || {}).forEach(function (controlId) {
+      var entry = layer.overrides[controlId];
+      if (!entry) return;
+      var copy = { state: entry.state };
+      if (Object.prototype.hasOwnProperty.call(entry, 'action')) copy.action = entry.action;
+      overrides[controlId] = copy;
+    });
+    return { id: layer.id, name: layer.name, overrides: overrides };
+  }
+  function cloneSet(source, id, name) {
+    var base = {};
+    CONTROL_ORDER.forEach(function (controlId) { base[controlId] = source.base[controlId]; });
+    var layers = {};
+    LAYER_IDS.forEach(function (layerId) {
+      if (source.layers[layerId]) layers[layerId] = cloneLayer(source.layers[layerId]);
+    });
+    return { id: id, name: name, base: base, layers: layers };
+  }
+  function keyboardControlSourceId(code) { return 'ck:' + code; }
+  function canvasPointerSourceId(pointerId) { return 'cp:' + pointerId; }
+  function layerKbSourceId(layerId) { return 'lk:' + layerId; }
+  function layerPointerSourceId(layerId, pointerId) { return 'lp:' + layerId + ':' + pointerId; }
+
+  function sourceSummary(rt) {
+    var parts = [];
+    if (rt.kbHold) parts.push('键盘按住');
+    if (rt.ptrHolds.size > 0) {
+      var labels = {};
+      rt.ptrHolds.forEach(function (hold) { labels[hold.sourceLabel] = true; });
+      var keys = Object.keys(labels);
+      if (keys.length === 1) parts.push(keys[0]);
+      else parts.push('指针按住×' + rt.ptrHolds.size);
+    }
+    if (rt.locked) parts.push('锁定');
+    return parts;
+  }
+
+  function resolveControl(controlId) {
+    var set = currentSet();
+    var layerIds = state.activeLayerIds;
+    var hitLayerId = null;
+    var mode = 'base';
+    var actionId = set.base[controlId] || null;
+    var orderIndex = -1;
+
+    for (var i = layerIds.length - 1; i >= 0; i -= 1) {
+      var layerId = layerIds[i];
+      var layer = set.layers[layerId];
+      if (!layer) continue;
+      var entry = layer.overrides[controlId];
+      if (!entry || entry.state === 'inherit') continue;
+      if (entry.state === 'disable') {
+        hitLayerId = layerId;
+        mode = 'disable';
+        actionId = null;
+        orderIndex = i;
+        break;
+      }
+      if (entry.state === 'override' && ACTION_MAP.has(entry.action)) {
+        hitLayerId = layerId;
+        mode = 'override';
+        actionId = entry.action;
+        orderIndex = i;
+        break;
+      }
+    }
+
+    var isDisabled = mode === 'disable' || !actionId || !ACTION_MAP.has(actionId);
+    var hitLayerName = hitLayerId ? set.layers[hitLayerId].name : '基础';
+    var actionLabel = isDisabled ? '无输出' : ACTION_MAP.get(actionId).label;
+    var modeLabel = mode === 'override' ? '覆盖' : mode === 'disable' ? '禁用' : '基础';
+    var path = mode === 'base' ? set.name + ' › 基础' : set.name + ' › ' + hitLayerName + ' › ' + modeLabel;
+
+    return {
+      controlId: controlId,
+      setId: set.id,
+      setName: set.name,
+      actionId: isDisabled ? null : actionId,
+      actionLabel: actionLabel,
+      disabled: isDisabled,
+      hitLayerId: hitLayerId,
+      hitLayerName: hitLayerName,
+      mode: mode,
+      modeLabel: modeLabel,
+      path: path,
+      orderIndex: orderIndex
+    };
+  }
+
+  function orderLabel() {
+    var names = state.activeLayerIds.slice().reverse().map(function (layerId) {
+      var layer = sets[state.currentSetId].layers[layerId];
+      return layer ? layer.name : layerId;
+    });
+    names.push('基础');
+    return names.join(' → ');
+  }
+
+  function hitTone(result) {
+    if (result.disabled) return 'disabled';
+    return result.hitLayerId || 'base';
+  }
+
+  function pushActiveLayer(layerId) {
+    if (!isLayerActive(layerId)) state.activeLayerIds.push(layerId);
+  }
+  function removeActiveLayer(layerId) {
+    var index = state.activeLayerIds.indexOf(layerId);
+    if (index !== -1) state.activeLayerIds.splice(index, 1);
+  }
+
+  /* Logging */
+  function makeSegment(spec) {
+    var el = document.createElement('span');
+    el.className = spec.cls || '';
+    el.textContent = spec.text;
+    return el;
+  }
+
+  function appendLogRow(kind, spec) {
+    var row = document.createElement('li');
+    row.className = 'log-row kind-' + kind;
+
+    var time = document.createElement('span');
+    time.className = 'log-time';
+    time.textContent = formatClock(new Date());
+
+    var kindEl = document.createElement('span');
+    kindEl.className = 'log-kind';
+    kindEl.textContent = KIND_LABEL[kind] || kind;
+
+    var content = document.createElement('div');
+    content.className = 'log-content';
+
+    if (spec.line && spec.line.length) {
+      var lineEl = document.createElement('div');
+      lineEl.className = 'log-line';
+      spec.line.forEach(function (item) { lineEl.appendChild(makeSegment(item)); });
+      content.appendChild(lineEl);
+    }
+    if (spec.meta && spec.meta.length) {
+      var metaEl = document.createElement('div');
+      metaEl.className = 'log-meta';
+      spec.meta.forEach(function (item) { metaEl.appendChild(makeSegment(item)); });
+      content.appendChild(metaEl);
+    }
+
+    row.appendChild(time);
+    row.appendChild(kindEl);
+    row.appendChild(content);
+    dom.logList.appendChild(row);
+
+    while (dom.logList.children.length > MAX_LOG_ROWS) {
+      dom.logList.removeChild(dom.logList.firstElementChild);
+    }
+    dom.logCount.textContent = dom.logList.children.length + ' 条';
+    dom.logList.scrollTop = dom.logList.scrollHeight;
+  }
+
+  function clearLogDom() {
+    dom.logList.replaceChildren();
+    dom.logCount.textContent = '0 条';
+  }
+
+  function appendSystemLog(reset) {
+    if (reset) {
+      appendLogRow('system', {
+        line: [seg('已重置为预置状态', 'seg-strong'), seg('·', 'seg-verb'), seg('当前 ' + currentSet().name + ' · 未激活层', 'seg-verb')],
+        meta: [seg('预置', 'log-meta-label'), seg('2 个动作集 × 2 个动作层 · 选中 空格', 'seg-verb')]
+      });
+    } else {
+      appendLogRow('system', {
+        line: [seg('交互原型就绪', 'seg-strong'), seg('·', 'seg-verb'), seg('当前 ' + currentSet().name + ' · 未激活层', 'seg-verb')],
+        meta: [seg('说明', 'log-meta-label'), seg('本地内存演示，不写入配置；预置 2 个动作集 × 2 个动作层', 'seg-verb')]
+      });
+    }
+  }
+
+  function clearLog() {
+    clearLogDom();
+    appendLogRow('system', {
+      line: [seg('日志已清空', 'seg-strong')],
+      meta: [seg('快捷键', 'log-meta-label'), seg('Alt L', 'log-path')]
+    });
+  }
+
+  function logDown(press) {
+    var meta = [
+      seg('按下映射', 'log-meta-label'),
+      seg(press.path, 'log-path')
+    ];
+    if (press.disabled) meta.push(seg('禁用已阻断，不产生输出', 'log-note is-warn'));
+    else if (press.merged) meta.push(seg('同输出合并 ×' + press.outputCountAfter, 'log-note is-accent'));
+
+    appendLogRow('down', {
+      line: [
+        seg(press.sourceLabel, 'seg-strong'),
+        seg('按下', 'seg-verb'),
+        seg(press.controlName, 'seg-strong'),
+        seg('→', 'seg-verb'),
+        seg(press.actionLabel, press.disabled ? 'seg-act is-disabled' : 'seg-act'),
+        seg(tokenLabel(press.token), 'seg-token')
+      ],
+      meta: meta
+    });
+  }
+
+  function logUp(press, cause, countAfter, currentResult) {
+    var verb = cause === 'cleanup-set' ? '切集释放'
+      : cause === 'cleanup-delete' ? '删集释放'
+      : cause === 'cleanup-blur' ? '失焦释放'
+      : cause === 'cancel' ? '取消'
+      : cause === 'lost' ? '捕获丢失'
+      : '抬起';
+    var meta = [
+      seg('原按下映射', 'log-meta-label'),
+      seg(press.path, 'log-path')
+    ];
+
+    if (cause === 'cleanup-set') meta.push(seg('切集清理 · 按原按下映射释放', 'log-note'));
+    else if (cause === 'cleanup-delete') meta.push(seg('删除动作集清理 · 按原按下映射释放', 'log-note'));
+    else if (cause === 'cleanup-blur') meta.push(seg('失焦清理 · 按原按下映射释放', 'log-note'));
+    else if (cause === 'cancel') meta.push(seg('指针取消 · 按原按下映射释放', 'log-note'));
+    else if (cause === 'lost') meta.push(seg('指针捕获丢失 · 按原按下映射释放', 'log-note'));
+
+    if (currentResult && (currentResult.actionId !== press.actionId || currentResult.path !== press.path)) {
+      meta.push(seg('当前有效：' + currentResult.actionLabel + '（' + currentResult.path + '）', 'log-note'));
+    }
+    if (press.actionId) {
+      if (countAfter > 0) meta.push(seg('输出仍由 ' + countAfter + ' 源持有', 'log-note is-accent'));
+      else meta.push(seg('输出结束', 'log-note'));
+    } else if (press.disabled) {
+      meta.push(seg('禁用输入无输出', 'log-note'));
+    }
+
+    appendLogRow('up', {
+      line: [
+        seg(press.sourceLabel, 'seg-strong'),
+        seg(verb, 'seg-verb'),
+        seg(press.controlName, 'seg-strong'),
+        seg('→', 'seg-verb'),
+        seg('释放 ' + press.actionLabel, press.disabled ? 'seg-act is-disabled' : 'seg-act'),
+        seg(tokenLabel(press.token), 'seg-token')
+      ],
+      meta: meta
+    });
+  }
+
+  function logDiscard(stale, eventLabel) {
+    var label = eventLabel || '迟到抬起';
+    if (stale.kind === 'key') {
+      appendLogRow('discard', {
+        line: [
+          seg(stale.sourceLabel, 'seg-strong'),
+          seg(label, 'seg-verb'),
+          seg(stale.controlName, 'seg-strong'),
+          seg('事件已丢弃', 'seg-verb'),
+          seg(tokenLabel(stale.token), 'seg-token')
+        ],
+        meta: [
+          seg('原按下映射', 'log-meta-label'),
+          seg(stale.actionLabel, stale.disabled ? 'seg-act is-disabled' : 'seg-act'),
+          seg(stale.path, 'log-path'),
+          seg('令牌已失效 · 不释放任何输入', 'log-note is-warn')
+        ]
+      });
+      return;
+    }
+    appendLogRow('discard', {
+      line: [
+        seg(stale.sourceLabel, 'seg-strong'),
+        seg(label, 'seg-verb'),
+        seg(stale.layerName + ' · 按住', 'seg-strong'),
+        seg('事件已丢弃', 'seg-verb'),
+        seg(tokenLabel(stale.token), 'seg-token')
+      ],
+      meta: [
+        seg('原持有映射', 'log-meta-label'),
+        seg(stale.path, 'log-path'),
+        seg('令牌已失效 · 不改变当前层', 'log-note is-warn')
+      ]
+    });
+  }
+
+  function logLayerActivated(def, rt, sourceLabel) {
+    appendLogRow('layer', {
+      line: [
+        seg(def.name, 'seg-strong'), seg('激活', 'seg-verb'), seg('·', 'seg-verb'), seg(sourceLabel, 'seg-strong')
+      ],
+      meta: [
+        seg('解析顺序', 'log-meta-label'), seg(orderLabel(), 'log-path')
+      ]
+    });
+  }
+
+  function logLayerSourceAdded(def, rt, sourceLabel) {
+    appendLogRow('layer', {
+      line: [
+        seg(def.name, 'seg-strong'), seg('+', 'seg-verb'), seg(sourceLabel, 'seg-strong'), seg('保持激活', 'seg-verb')
+      ],
+      meta: [
+        seg('当前来源', 'log-meta-label'), seg(sourceSummary(rt).join(' + '), 'seg-verb'), seg('激活顺序不变', 'log-note')
+      ]
+    });
+  }
+
+  function logLayerSourceRemoved(def, rt, sourceLabel) {
+    appendLogRow('layer', {
+      line: [
+        seg(def.name, 'seg-strong'), seg('−', 'seg-verb'), seg(sourceLabel, 'seg-strong'), seg('仍激活', 'seg-verb')
+      ],
+      meta: [
+        seg('剩余来源', 'log-meta-label'), seg(sourceSummary(rt).join(' + '), 'seg-verb'), seg('激活顺序不变', 'log-note')
+      ]
+    });
+  }
+
+  function logLayerDeactivated(def, sourceLabel) {
+    appendLogRow('layer', {
+      line: [
+        seg(def.name, 'seg-strong'), seg('撤销', 'seg-verb'), seg('·', 'seg-verb'), seg('最后来源 ' + sourceLabel, 'seg-strong')
+      ],
+      meta: [
+        seg('解析顺序', 'log-meta-label'), seg(orderLabel(), 'log-path')
+      ]
+    });
+  }
+
+  function logLayerCleanup(def, rt, cause) {
+    var sources = sourceSummary(rt).join(' + ') || '无来源';
+    var causeLabel = cause === 'set-switch' ? '切集' : cause === 'delete-set' ? '删集' : '失焦';
+    var causeNote = cause === 'set-switch' ? '旧层不参与新集解析' : cause === 'delete-set' ? '旧层随被删动作集失效' : '临时层与锁定全部清空';
+    appendLogRow('layer', {
+      line: [
+        seg(def.name, 'seg-strong'), seg('撤销', 'seg-verb'), seg('·', 'seg-verb'), seg(sources, 'seg-strong')
+      ],
+      meta: [
+        seg('清理原因', 'log-meta-label'),
+        seg(causeLabel, 'log-path'),
+        seg(causeNote, 'log-note')
+      ]
+    });
+  }
+
+  function logLayerEdit(controlName, layerName, transition, valueLabel, result, setName) {
+    appendLogRow('edit', {
+      line: [
+        seg(controlName, 'seg-strong'), seg('·', 'seg-verb'), seg(layerName, 'seg-strong'),
+        seg(transition, 'seg-verb'), seg(valueLabel, 'seg-strong')
+      ],
+      meta: [
+        seg('有效映射', 'log-meta-label'),
+        seg(result.actionLabel, result.disabled ? 'seg-act is-disabled' : 'seg-act'),
+        seg('命中 ' + result.hitLayerName + (result.disabled ? '（禁用）' : ''), 'seg-verb'),
+        seg(setName, 'seg-verb')
+      ]
+    });
+  }
+
+  /* Press / release */
+  function pressControl(controlId, sourceId, origin, opts) {
+    if (state.activePresses.has(sourceId)) return null;
+    var meta = CONTROL_MAP[controlId];
+    if (!meta) return null;
+    state.staleSources.delete(sourceId);
+    opts = opts || {};
+
+    var result = resolveControl(controlId);
+    var token = ++state.tokenSeq;
+    var before = result.actionId ? (state.outputs.get(result.actionId) || 0) : 0;
+    if (result.actionId) state.outputs.set(result.actionId, before + 1);
+
+    var press = {
+      kind: 'key',
+      sourceId: sourceId,
+      token: token,
+      controlId: controlId,
+      origin: origin,
+      sourceLabel: opts.sourceLabel || (origin === 'kb' ? '键盘' : '指针按住'),
+      pointerType: opts.pointerType || '',
+      pointerId: opts.pointerId === undefined ? null : opts.pointerId,
+      pointerEl: opts.pointerEl || null,
+      setId: result.setId,
+      setName: result.setName,
+      hitLayerId: result.hitLayerId,
+      hitLayerName: result.hitLayerName,
+      mode: result.mode,
+      modeLabel: result.modeLabel,
+      actionId: result.actionId,
+      actionLabel: result.actionLabel,
+      disabled: result.disabled,
+      path: result.path,
+      controlName: meta.name,
+      outputCountAfter: before + 1,
+      merged: before > 0
+    };
+    state.activePresses.set(sourceId, press);
+    logDown(press);
+    return press;
+  }
+
+  function finalizePress(press, cause, currentResult) {
+    var countBefore = press.actionId ? (state.outputs.get(press.actionId) || 0) : 0;
+    var countAfter = press.actionId ? Math.max(0, countBefore - 1) : 0;
+    if (press.actionId) {
+      if (countAfter > 0) state.outputs.set(press.actionId, countAfter);
+      else state.outputs.delete(press.actionId);
+    }
+    logUp(press, cause, countAfter, currentResult || null);
+  }
+
+  function staleFromPress(press) {
+    return {
+      kind: 'key',
+      sourceId: press.sourceId,
+      token: press.token,
+      sourceLabel: press.sourceLabel,
+      controlId: press.controlId,
+      controlName: press.controlName,
+      actionLabel: press.actionLabel,
+      disabled: press.disabled,
+      setId: press.setId,
+      setName: press.setName,
+      path: press.path,
+      pointerEl: press.pointerEl,
+      pointerId: press.pointerId
+    };
+  }
+
+  function staleFromLayerHold(layerId, hold) {
+    return {
+      kind: 'layer-hold',
+      sourceId: hold.sourceId,
+      token: hold.token,
+      sourceLabel: hold.sourceLabel,
+      layerId: layerId,
+      layerName: layerDef(layerId).name,
+      setId: state.currentSetId,
+      setName: currentSet().name,
+      path: currentSet().name + ' › ' + layerDef(layerId).name + ' · 按住',
+      pointerEl: hold.pointerEl || null,
+      pointerId: hold.pointerId === undefined ? null : hold.pointerId
+    };
+  }
+
+  function safeReleaseCapture(el, pointerId) {
+    if (!el || pointerId === null || pointerId === undefined) return;
+    try {
+      if (el.hasPointerCapture && el.hasPointerCapture(pointerId)) el.releasePointerCapture(pointerId);
+    } catch (error) { /* capture may already be gone */ }
+  }
+
+  function endCanvasPointerSource(sourceId, cause) {
+    var press = state.activePresses.get(sourceId);
+    if (press) {
+      state.activePresses.delete(sourceId);
+      var currentResult = (cause === 'up' || cause === 'cancel' || cause === 'lost') ? resolveControl(press.controlId) : null;
+      finalizePress(press, cause, currentResult);
+      safeReleaseCapture(press.pointerEl, press.pointerId);
+      return true;
+    }
+    var stale = state.staleSources.get(sourceId);
+    if (stale && stale.kind === 'key') {
+      state.staleSources.delete(sourceId);
+      if (cause !== 'lost') logDiscard(stale, cause === 'cancel' ? '取消事件' : '迟到抬起');
+      safeReleaseCapture(stale.pointerEl, stale.pointerId);
+      return true;
+    }
+    return false;
+  }
+
+  /* Layers */
+  function startLayerKeyboardHold(layerId, code) {
+    var def = layerDef(layerId);
+    var rt = state.layerRuntime[layerId];
+    if (!def || !rt) return false;
+    var sourceId = layerKbSourceId(layerId);
+    if (rt.kbHold) return false;
+    state.staleSources.delete(sourceId);
+    var sourceLabel = '键盘按住';
+    rt.kbHold = { token: ++state.tokenSeq, sourceId: sourceId, sourceLabel: sourceLabel, code: code };
+    if (!isLayerActive(layerId)) {
+      pushActiveLayer(layerId);
+      logLayerActivated(def, rt, sourceLabel);
+    } else {
+      logLayerSourceAdded(def, rt, sourceLabel);
+    }
+    return true;
+  }
+
+  function startLayerPointerHold(layerId, pointerId, pointerEl, pointerType) {
+    var def = layerDef(layerId);
+    var rt = state.layerRuntime[layerId];
+    if (!def || !rt) return false;
+    var sourceId = layerPointerSourceId(layerId, pointerId);
+    if (rt.ptrHolds.has(sourceId)) return false;
+    state.staleSources.delete(sourceId);
+    var sourceLabel = pointerSourceLabel(pointerType);
+    var hold = {
+      token: ++state.tokenSeq,
+      sourceId: sourceId,
+      sourceLabel: sourceLabel,
+      pointerId: pointerId,
+      pointerEl: pointerEl
+    };
+    rt.ptrHolds.set(sourceId, hold);
+    if (!isLayerActive(layerId)) {
+      pushActiveLayer(layerId);
+      logLayerActivated(def, rt, sourceLabel);
+    } else {
+      logLayerSourceAdded(def, rt, sourceLabel);
+    }
+    return true;
+  }
+
+  function endLayerKeyboardHold(layerId) {
+    var def = layerDef(layerId);
+    var rt = state.layerRuntime[layerId];
+    if (!rt) return false;
+    var sourceId = layerKbSourceId(layerId);
+    if (rt.kbHold && def) {
+      var hold = rt.kbHold;
+      rt.kbHold = null;
+      if (!hasLayerSource(rt)) {
+        removeActiveLayer(layerId);
+        logLayerDeactivated(def, hold.sourceLabel);
+      } else {
+        logLayerSourceRemoved(def, rt, hold.sourceLabel);
+      }
+      return true;
+    }
+    var stale = state.staleSources.get(sourceId);
+    if (stale && stale.kind === 'layer-hold') {
+      state.staleSources.delete(sourceId);
+      logDiscard(stale, '迟到抬起');
+      return true;
+    }
+    return false;
+  }
+
+  function endLayerPointerHold(layerId, pointerId, cause) {
+    var def = layerDef(layerId);
+    var rt = state.layerRuntime[layerId];
+    if (!rt) return false;
+    var sourceId = layerPointerSourceId(layerId, pointerId);
+    var hold = rt.ptrHolds.get(sourceId);
+    if (hold && def) {
+      rt.ptrHolds.delete(sourceId);
+      if (!hasLayerSource(rt)) {
+        removeActiveLayer(layerId);
+        logLayerDeactivated(def, hold.sourceLabel);
+      } else {
+        logLayerSourceRemoved(def, rt, hold.sourceLabel);
+      }
+      safeReleaseCapture(hold.pointerEl, hold.pointerId);
+      return true;
+    }
+    var stale = state.staleSources.get(sourceId);
+    if (stale && stale.kind === 'layer-hold') {
+      state.staleSources.delete(sourceId);
+      if (cause === 'up' || cause === 'cancel') logDiscard(stale, cause === 'cancel' ? '取消事件' : '迟到抬起');
+      safeReleaseCapture(stale.pointerEl, stale.pointerId);
+      return true;
+    }
+    return false;
+  }
+
+  function toggleLayerLock(layerId) {
+    var def = layerDef(layerId);
+    var rt = state.layerRuntime[layerId];
+    if (!def || !rt) return false;
+    if (!rt.locked) {
+      rt.locked = true;
+      if (!isLayerActive(layerId)) {
+        pushActiveLayer(layerId);
+        logLayerActivated(def, rt, '锁定');
+      } else {
+        logLayerSourceAdded(def, rt, '锁定');
+      }
+    } else {
+      rt.locked = false;
+      if (!hasLayerSource(rt)) {
+        removeActiveLayer(layerId);
+        logLayerDeactivated(def, '锁定');
+      } else {
+        logLayerSourceRemoved(def, rt, '锁定');
+      }
+    }
+  }
+
+  /* Context cleanup */
+  function cleanupActive(cause) {
+    var keepStale = cause === 'set-switch' || cause === 'delete-set';
+    var pressList = Array.from(state.activePresses.values()).sort(function (a, b) { return a.token - b.token; });
+    var pressCount = 0;
+
+    pressList.forEach(function (press) {
+      if (!state.activePresses.has(press.sourceId)) return;
+      state.activePresses.delete(press.sourceId);
+      var pressCause = cause === 'set-switch' ? 'cleanup-set' : cause === 'delete-set' ? 'cleanup-delete' : 'cleanup-blur';
+      finalizePress(press, pressCause, null);
+      pressCount += 1;
+      if (keepStale) {
+        state.staleSources.set(press.sourceId, staleFromPress(press));
+      } else if (press.origin === 'kb') {
+        state.staleSources.set(press.sourceId, staleFromPress(press));
+      } else {
+        safeReleaseCapture(press.pointerEl, press.pointerId);
+      }
+    });
+
+    var layerList = state.activeLayerIds.slice().reverse();
+    var layerCount = 0;
+    var pendingCaptures = [];
+    layerList.forEach(function (layerId) {
+      var def = layerDef(layerId);
+      var rt = state.layerRuntime[layerId];
+      if (!def || !rt) return;
+      logLayerCleanup(def, rt, cause);
+      if (rt.kbHold) {
+        var kbSourceId = layerKbSourceId(layerId);
+        state.staleSources.set(kbSourceId, staleFromLayerHold(layerId, rt.kbHold));
+      }
+      rt.ptrHolds.forEach(function (hold, sourceId) {
+        if (keepStale) {
+          state.staleSources.set(sourceId, staleFromLayerHold(layerId, hold));
+        } else {
+          pendingCaptures.push({ el: hold.pointerEl, pointerId: hold.pointerId });
+        }
+      });
+      rt.kbHold = null;
+      rt.ptrHolds.clear();
+      rt.locked = false;
+      layerCount += 1;
+    });
+
+    state.activeLayerIds = [];
+    state.outputs.clear();
+    pendingCaptures.forEach(function (item) { safeReleaseCapture(item.el, item.pointerId); });
+    return {
+      pressCount: pressCount,
+      layerCount: layerCount,
+      hadActive: pressCount > 0 || layerCount > 0
+    };
+  }
+
+  function switchSet(targetId) {
+    var valid = Object.prototype.hasOwnProperty.call(sets, targetId) && setOrder.indexOf(targetId) !== -1;
+    if (!valid) {
+      appendLogRow('system', {
+        line: [seg('忽略无效目标', 'seg-strong'), seg('·', 'seg-verb'), seg(String(targetId), 'seg-strong')],
+        meta: [seg('动作集', 'log-meta-label'), seg('保持 ' + currentSet().name + '（' + currentSet().id + '）', 'log-path'), seg('目标不存在，当前状态未改变', 'log-note is-warn')]
+      });
+      return false;
+    }
+    if (targetId === state.currentSetId) return false;
+
+    var fromSet = currentSet();
+    var toSet = sets[targetId];
+    var info = cleanupActive('set-switch');
+
+    state.currentSetId = targetId;
+    state.layerRuntime = createLayerRuntime();
+    state.activeLayerIds = [];
+    renamingSetId = null;
+    renameError = '';
+    layerManageNotice = '';
+
+    var cleanText = info.hadActive
+      ? '释放 ' + info.pressCount + ' 个输入 · 撤销 ' + info.layerCount + ' 个激活层 · 清空锁定'
+      : '旧集无活动输入或临时层';
+    appendLogRow('set', {
+      line: [
+        seg(fromSet.name, 'seg-strong'), seg('→', 'seg-verb'), seg(toSet.name, 'seg-strong'), seg('已启用', 'seg-verb')
+      ],
+      meta: [
+        seg('先清理', 'log-meta-label'), seg(cleanText, 'seg-verb'),
+        seg(fromSet.id + ' → ' + toSet.id, 'log-path'), seg('再载入目标快照', 'log-note')
+      ]
+    });
+    render();
+    return true;
+  }
+
+  /* Action set & layer management */
+  function createSetFromCurrent(rawName) {
+    var validation = validateSetName(rawName, null);
+    if (!validation.ok) return validation;
+    var source = currentSet();
+    var sourceId = source.id;
+    var sourceName = source.name;
+    var sourceLayerCount = layerCountOf(source);
+    var newId = allocateSetId();
+    var copy = cloneSet(source, newId, validation.name);
+    sets[newId] = copy;
+    setOrder.push(newId);
+    renamingSetId = null;
+    renameError = '';
+    layerManageNotice = '';
+    switchSet(newId);
+    appendLogRow('manage', {
+      line: [seg('新建快照', 'seg-strong'), seg('·', 'seg-verb'), seg(copy.name, 'seg-strong'), seg(newId, 'seg-token')],
+      meta: [
+        seg('复制来源', 'log-meta-label'),
+        seg(sourceName + '（' + sourceId + '）', 'log-path'),
+        seg('独立复制 ' + CONTROL_ORDER.length + ' 键基础与 ' + sourceLayerCount + ' 个动作层 · 已切换', 'log-note')
+      ]
+    });
+    return { ok: true, id: newId, name: copy.name };
+  }
+
+  function renameSet(setId, rawName) {
+    var set = Object.prototype.hasOwnProperty.call(sets, setId) ? sets[setId] : null;
+    if (!set) return { ok: false, error: '动作集不存在' };
+    var validation = validateSetName(rawName, setId);
+    if (!validation.ok) return validation;
+    renamingSetId = null;
+    renameError = '';
+    layerManageNotice = '';
+    if (set.name === validation.name) {
+      if (isManagerOpen()) renderManager();
+      return { ok: true, name: set.name, unchanged: true };
+    }
+    var oldName = set.name;
+    set.name = validation.name;
+    appendLogRow('manage', {
+      line: [seg('重命名动作集', 'seg-strong'), seg('·', 'seg-verb'), seg(oldName + ' → ' + set.name, 'seg-verb')],
+      meta: [seg('稳定 ID', 'log-meta-label'), seg(setId, 'log-path'), seg('ID 不变 · 绑定与当前状态保留', 'log-note')]
+    });
+    render();
+    return { ok: true, name: set.name };
+  }
+
+  function deleteSet(setId) {
+    if (setOrder.length <= 1) return { ok: false, error: '至少保留一个动作集' };
+    var index = setOrder.indexOf(setId);
+    if (index === -1 || !Object.prototype.hasOwnProperty.call(sets, setId)) return { ok: false, error: '动作集不存在' };
+    var target = sets[setId];
+    var wasActive = setId === state.currentSetId;
+    var remaining = setOrder.filter(function (id) { return id !== setId; });
+    var fallbackId = null;
+    var fallbackReason = '';
+    if (wasActive) {
+      cleanupActive('delete-set');
+      if (remaining.indexOf(DEFAULT_SET_ID) !== -1) {
+        fallbackId = DEFAULT_SET_ID;
+        fallbackReason = '默认集';
+      } else {
+        fallbackId = remaining[0];
+        fallbackReason = '首个剩余集';
+      }
+    }
+    delete sets[setId];
+    setOrder.splice(index, 1);
+    if (renamingSetId === setId) {
+      renamingSetId = null;
+      renameError = '';
+    }
+    layerManageNotice = '';
+    if (wasActive) {
+      var fallback = sets[fallbackId];
+      state.currentSetId = fallbackId;
+      state.layerRuntime = createLayerRuntime();
+      state.activeLayerIds = [];
+      appendLogRow('manage', {
+        line: [seg('删除动作集', 'seg-strong'), seg('·', 'seg-verb'), seg(target.name, 'seg-strong'), seg(setId, 'seg-token')],
+        meta: [seg('清理', 'log-meta-label'), seg('先清理旧集输入、锁定与层 · 回退 ' + fallbackReason, 'seg-verb')]
+      });
+      appendLogRow('set', {
+        line: [seg(target.name, 'seg-strong'), seg('→', 'seg-verb'), seg(fallback.name, 'seg-strong'), seg('已启用', 'seg-verb')],
+        meta: [
+          seg('回退目标', 'log-meta-label'), seg(fallback.name + '（' + fallbackId + '）', 'log-path'),
+          seg(fallbackReason === '默认集' ? '默认集仍存在' : '默认集已删除，选择仍存在的首个', 'log-note')
+        ]
+      });
+    } else {
+      appendLogRow('manage', {
+        line: [seg('删除动作集', 'seg-strong'), seg('·', 'seg-verb'), seg(target.name, 'seg-strong'), seg(setId, 'seg-token')],
+        meta: [
+          seg('当前不受影响', 'log-meta-label'),
+          seg(currentSet().name + '（' + currentSet().id + '）', 'log-path'),
+          seg('引用已移除', 'log-note')
+        ]
+      });
+    }
+    render();
+    return { ok: true, wasActive: wasActive, fallbackId: fallbackId, fallbackReason: fallbackReason };
+  }
+
+  function deleteLayer(layerId) {
+    var set = currentSet();
+    var def = set.layers[layerId];
+    if (!def) return { ok: false, error: '动作层不存在' };
+    var rt = state.layerRuntime[layerId];
+    var sources = rt ? sourceSummary(rt) : [];
+    var diffCount = layerDiffCount(def);
+    if (rt) {
+      if (rt.kbHold) {
+        var kbSourceId = layerKbSourceId(layerId);
+        state.staleSources.set(kbSourceId, staleFromLayerHold(layerId, rt.kbHold));
+      }
+      rt.ptrHolds.forEach(function (hold, sourceId) {
+        state.staleSources.set(sourceId, staleFromLayerHold(layerId, hold));
+      });
+    }
+    removeActiveLayer(layerId);
+    if (rt) {
+      rt.kbHold = null;
+      rt.ptrHolds.clear();
+      rt.locked = false;
+    }
+    delete set.layers[layerId];
+    layerManageNotice = '已删除当前集的「' + def.name + '」层，其他层与已按下输出保留';
+    appendLogRow('manage', {
+      line: [seg('删除动作层', 'seg-strong'), seg('·', 'seg-verb'), seg(def.name, 'seg-strong'), seg(set.name, 'seg-verb')],
+      meta: [
+        seg('仅当前集', 'log-meta-label'),
+        seg('清除持有 ' + (sources.length ? sources.join(' + ') : '无活动持有') + ' · 清除 ' + diffCount + ' 项映射', 'seg-verb'),
+        seg('其他层与已按下输出保留', 'log-note')
+      ]
+    });
+    render();
+    return { ok: true };
+  }
+
+  function restoreLayer(layerId) {
+    var set = currentSet();
+    if (!LAYER_NAME[layerId] || set.layers[layerId]) return { ok: false, error: '动作层已存在' };
+    set.layers[layerId] = { id: layerId, name: LAYER_NAME[layerId], overrides: {} };
+    state.layerRuntime[layerId] = { kbHold: null, ptrHolds: new Map(), locked: false };
+    removeActiveLayer(layerId);
+    layerManageNotice = '已将「' + LAYER_NAME[layerId] + '」恢复为空白层';
+    appendLogRow('manage', {
+      line: [seg('恢复空白层', 'seg-strong'), seg('·', 'seg-verb'), seg(LAYER_NAME[layerId], 'seg-strong'), seg(set.name, 'seg-verb')],
+      meta: [
+        seg('仅当前集', 'log-meta-label'), seg('空白层 · 0 项差异 · 全部继承', 'log-path'),
+        seg('未激活 · 可用 1/3 按住或 2/4 锁定', 'log-note')
+      ]
+    });
+    render();
+    return { ok: true };
+  }
+
+  function appendManagerTag(parent, text, cls) {
+    var tag = document.createElement('span');
+    tag.className = 'set-tag ' + cls;
+    tag.textContent = text;
+    parent.appendChild(tag);
+  }
+
+  function renderManagerSets() {
+    if (!dom.manageSetList) return;
+    var list = dom.manageSetList;
+    list.replaceChildren();
+    var defaultExists = Boolean(sets[DEFAULT_SET_ID]);
+    setOrder.forEach(function (setId) {
+      var set = sets[setId];
+      var row = document.createElement('li');
+      row.className = 'set-row' + (setId === state.currentSetId ? ' is-current' : '');
+      row.dataset.setId = setId;
+
+      if (renamingSetId === setId) {
+        var form = document.createElement('form');
+        form.className = 'set-rename-form';
+        form.noValidate = true;
+        form.dataset.setId = setId;
+        var idCode = document.createElement('code');
+        idCode.className = 'stable-id';
+        idCode.textContent = setId;
+        var input = document.createElement('input');
+        input.className = 'text-input set-rename-input';
+        input.type = 'text';
+        input.maxLength = SET_NAME_MAX;
+        input.value = set.name;
+        input.autocomplete = 'off';
+        input.spellcheck = false;
+        input.setAttribute('aria-label', '动作集名称');
+        var saveBtn = document.createElement('button');
+        saveBtn.type = 'submit';
+        saveBtn.className = 'row-btn is-primary';
+        saveBtn.textContent = '保存';
+        var cancelBtn = document.createElement('button');
+        cancelBtn.type = 'button';
+        cancelBtn.className = 'row-btn';
+        cancelBtn.dataset.action = 'cancel-rename';
+        cancelBtn.dataset.setId = setId;
+        cancelBtn.textContent = '取消';
+        var msg = document.createElement('p');
+        msg.className = 'form-msg';
+        msg.setAttribute('role', 'alert');
+        msg.hidden = true;
+        if (renameError) {
+          msg.hidden = false;
+          msg.textContent = renameError;
+          input.setAttribute('aria-invalid', 'true');
+        }
+        form.append(idCode, input, saveBtn, cancelBtn, msg);
+        row.appendChild(form);
+        list.appendChild(row);
+        return;
+      }
+
+      var inner = document.createElement('div');
+      inner.className = 'set-row-inner';
+      var main = document.createElement('div');
+      main.className = 'set-row-main';
+      var dot = document.createElement('span');
+      dot.className = 'tab-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      main.appendChild(dot);
+      var nameEl = document.createElement('strong');
+      nameEl.textContent = set.name;
+      main.appendChild(nameEl);
+      var code = document.createElement('code');
+      code.className = 'stable-id';
+      code.textContent = setId;
+      code.title = '稳定 ID（重命名不变）';
+      main.appendChild(code);
+      if (setId === state.currentSetId) appendManagerTag(main, '当前', 'is-current');
+      if (setId === DEFAULT_SET_ID) appendManagerTag(main, '默认', 'is-default');
+      else if (!defaultExists && setId === setOrder[0]) appendManagerTag(main, '回退首位', 'is-fallback');
+      inner.appendChild(main);
+
+      var actions = document.createElement('div');
+      actions.className = 'set-row-actions';
+      var renameBtn = document.createElement('button');
+      renameBtn.type = 'button';
+      renameBtn.className = 'row-btn';
+      renameBtn.dataset.action = 'rename';
+      renameBtn.dataset.setId = setId;
+      renameBtn.textContent = '重命名';
+      renameBtn.title = '修改显示名称，稳定 ID 不变';
+      actions.appendChild(renameBtn);
+      var delBtn = document.createElement('button');
+      delBtn.type = 'button';
+      delBtn.className = 'row-btn is-danger';
+      delBtn.dataset.action = 'delete-set';
+      delBtn.dataset.setId = setId;
+      delBtn.textContent = '删除';
+      delBtn.disabled = setOrder.length <= 1;
+      delBtn.title = delBtn.disabled ? '至少保留一个动作集' : (setId === state.currentSetId ? '删除当前集，清理输入并回退' : '删除该动作集');
+      actions.appendChild(delBtn);
+      inner.appendChild(actions);
+      row.appendChild(inner);
+      list.appendChild(row);
+    });
+  }
+
+  function renderManagerLayers() {
+    if (!dom.manageLayerList) return;
+    var list = dom.manageLayerList;
+    var set = currentSet();
+    list.replaceChildren();
+    LAYER_IDS.forEach(function (layerId) {
+      var def = set.layers[layerId];
+      var row = document.createElement('div');
+      row.className = 'layer-manage-row' + (def ? '' : ' is-deleted');
+      row.dataset.layer = layerId;
+      var main = document.createElement('div');
+      main.className = 'lm-main';
+      var dot = document.createElement('span');
+      dot.className = 'layer-dot ' + layerId;
+      dot.setAttribute('aria-hidden', 'true');
+      main.appendChild(dot);
+      var nameEl = document.createElement('strong');
+      nameEl.textContent = LAYER_NAME[layerId];
+      if (!def) nameEl.classList.add('is-off');
+      main.appendChild(nameEl);
+      var status = document.createElement('span');
+      status.className = 'lm-status';
+      if (def) {
+        var diffCount = layerDiffCount(def);
+        status.textContent = diffCount > 0 ? '已启用 · ' + diffCount + ' 项差异' : '空白层 · 0 项差异';
+      } else {
+        status.textContent = '已删除';
+      }
+      main.appendChild(status);
+      if (def && isLayerActive(layerId)) appendManagerTag(main, '激活中', 'is-current');
+      row.appendChild(main);
+
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'row-btn ' + (def ? 'is-danger' : 'is-primary');
+      btn.dataset.layerAction = def ? 'delete-layer' : 'restore-layer';
+      btn.dataset.layerId = layerId;
+      btn.textContent = def ? '删除该层' : '恢复空白层';
+      btn.title = def
+        ? '删除当前集的' + LAYER_NAME[layerId] + '层，保留其他层与已按下输出'
+        : '在当前集恢复无差异的' + LAYER_NAME[layerId] + '空白层';
+      row.appendChild(btn);
+      list.appendChild(row);
+    });
+    if (dom.layerManageMsg) {
+      if (layerManageNotice) {
+        dom.layerManageMsg.hidden = false;
+        dom.layerManageMsg.textContent = layerManageNotice;
+      } else {
+        dom.layerManageMsg.hidden = true;
+        dom.layerManageMsg.textContent = '';
+      }
+    }
+  }
+
+  function renderManager() {
+    if (!isManagerOpen()) return;
+    var set = currentSet();
+    var defaultExists = Boolean(sets[DEFAULT_SET_ID]);
+    dom.setCountLabel.textContent = setOrder.length + ' 个 · ' + (
+      setOrder.length <= 1 ? '至少保留 1 个' : defaultExists ? '默认 ' + DEFAULT_SET_ID : '默认已删，回退首个'
+    );
+    dom.nextSetIdPreview.textContent = peekNextSetId();
+    dom.createSetHint.textContent = '快照来源 ' + set.name + '（' + set.id + '）：' + CONTROL_ORDER.length + ' 键基础 + ' + layerCountOf(set) + ' 个现有层；先清理旧集再切换。';
+    dom.layerManageScope.textContent = set.name;
+    dom.managerCurrentId.textContent = set.id;
+    renderManagerSets();
+    renderManagerLayers();
+  }
+
+  function positionManager() {
+    if (!dom.managerDialog || !dom.managerDialog.open) return;
+    var topbar = $('.topbar');
+    var rect = topbar ? topbar.getBoundingClientRect() : null;
+    var top = rect ? Math.max(10, Math.round(rect.bottom + 8)) : 72;
+    dom.managerDialog.style.setProperty('--manager-top', top + 'px');
+  }
+
+  function openManager() {
+    if (!dom.managerDialog) return;
+    if (dom.managerDialog.open) {
+      dom.newSetName.focus();
+      dom.newSetName.select();
+      return;
+    }
+    renamingSetId = null;
+    renameError = '';
+    createError = '';
+    layerManageNotice = '';
+    dom.createSetMsg.hidden = true;
+    dom.createSetMsg.textContent = '';
+    dom.newSetName.removeAttribute('aria-invalid');
+    dom.newSetName.value = nextCopyName(currentSet().name);
+    dom.managerDialog.show();
+    document.body.classList.add('manager-open');
+    renderManager();
+    positionManager();
+    dom.newSetName.focus();
+    dom.newSetName.select();
+  }
+
+  function closeManager(restoreFocus) {
+    if (!dom.managerDialog || !dom.managerDialog.open) return;
+    dom.managerDialog.close();
+    document.body.classList.remove('manager-open');
+    renamingSetId = null;
+    renameError = '';
+    createError = '';
+    layerManageNotice = '';
+    if (restoreFocus !== false && dom.manageBtn) dom.manageBtn.focus({ preventScroll: true });
+  }
+
+  function handleManagerEscape() {
+    if (renamingSetId !== null) cancelRenameSet(true);
+    else closeManager(true);
+  }
+
+  function focusManagerSetButton(setId, action) {
+    var btn = $('button[data-action="' + action + '"][data-set-id="' + setId + '"]', dom.manageSetList);
+    if (btn) btn.focus();
+    else dom.managerDialog.focus();
+  }
+
+  function focusManagerLayerButton(layerId) {
+    var btn = $('button[data-layer-id="' + layerId + '"]', dom.manageLayerList);
+    if (btn) btn.focus();
+    else dom.managerDialog.focus();
+  }
+
+  function handleDeleteSetFromManager(setId) {
+    var previousSuggestion = nextCopyName(currentSet().name);
+    var wasSuggestion = !dom.newSetName.value.trim() || dom.newSetName.value === previousSuggestion;
+    var result = deleteSet(setId);
+    if (!result.ok) {
+      renderManager();
+      return;
+    }
+    if (wasSuggestion) dom.newSetName.value = nextCopyName(currentSet().name);
+    clearCreateError();
+    dom.managerDialog.focus();
+  }
+
+  function startRenameSet(setId) {
+    if (setOrder.indexOf(setId) === -1) return;
+    renamingSetId = setId;
+    renameError = '';
+    layerManageNotice = '';
+    renderManagerLayers();
+    renderManagerSets();
+    var input = $('.set-rename-input', dom.manageSetList);
+    if (input) {
+      input.focus();
+      input.select();
+    }
+  }
+
+  function cancelRenameSet(restoreFocus) {
+    var setId = renamingSetId;
+    renamingSetId = null;
+    renameError = '';
+    renderManagerSets();
+    if (restoreFocus !== false && setId !== null) focusManagerSetButton(setId, 'rename');
+  }
+
+  function showCreateError(message) {
+    createError = message;
+    dom.createSetMsg.hidden = false;
+    dom.createSetMsg.textContent = message;
+    dom.newSetName.setAttribute('aria-invalid', 'true');
+    dom.newSetName.focus();
+  }
+
+  function clearCreateError() {
+    createError = '';
+    dom.createSetMsg.hidden = true;
+    dom.createSetMsg.textContent = '';
+    dom.newSetName.removeAttribute('aria-invalid');
+  }
+
+  function showRenameError(message) {
+    renameError = message;
+    var form = $('.set-rename-form', dom.manageSetList);
+    if (!form) return;
+    var input = $('.set-rename-input', form);
+    var msg = $('.form-msg', form);
+    input.setAttribute('aria-invalid', 'true');
+    msg.hidden = false;
+    msg.textContent = message;
+    input.focus();
+  }
+
+  function handleWindowBlur() {
+    if (blurHandled) return;
+    blurHandled = true;
+    state.physicalDown.clear();
+    var info = cleanupActive('blur');
+
+    if (info.hadActive) {
+      appendLogRow('blur', {
+        line: [seg('窗口失焦', 'seg-strong'), seg('已清空活动状态', 'seg-verb')],
+        meta: [
+          seg('清理结果', 'log-meta-label'),
+          seg('释放 ' + info.pressCount + ' 个输入', 'seg-verb'),
+          seg('·', 'seg-verb'),
+          seg('撤销 ' + info.layerCount + ' 个激活层', 'seg-verb'),
+          seg('· 输入、锁定与临时层全部清空', 'log-note')
+        ]
+      });
+    } else {
+      appendLogRow('blur', {
+        line: [seg('窗口失焦', 'seg-strong'), seg('无活动状态', 'seg-verb')],
+        meta: [seg('清理结果', 'log-meta-label'), seg('输入、层与锁定均为空', 'seg-verb')]
+      });
+    }
+    render();
+  }
+
+  function resetPrototype() {
+    closeManager(false);
+    var oldState = state;
+    var captures = [];
+    oldState.activePresses.forEach(function (press) {
+      if (press.pointerEl && press.pointerId !== null && press.pointerId !== undefined) {
+        captures.push({ el: press.pointerEl, pointerId: press.pointerId });
+      }
+    });
+    LAYER_IDS.forEach(function (layerId) {
+      var rt = oldState.layerRuntime[layerId];
+      if (!rt) return;
+      rt.ptrHolds.forEach(function (hold) {
+        if (hold.pointerEl && hold.pointerId !== null && hold.pointerId !== undefined) {
+          captures.push({ el: hold.pointerEl, pointerId: hold.pointerId });
+        }
+      });
+    });
+
+    oldState.activePresses.clear();
+    oldState.staleSources.clear();
+    oldState.outputs.clear();
+    oldState.activeLayerIds.length = 0;
+    oldState.layerRuntime = createLayerRuntime();
+    captures.forEach(function (item) { safeReleaseCapture(item.el, item.pointerId); });
+
+    sets = makeSets();
+    setOrder = Object.keys(sets);
+    nextSetNumber = 3;
+    renamingSetId = null;
+    renameError = '';
+    createError = '';
+    layerManageNotice = '';
+    state = createEmptyState();
+    clearLogDom();
+    appendSystemLog(true);
+    render();
+  }
+
+  /* Editing the selected control */
+  function selectControl(controlId) {
+    if (!CONTROL_MAP[controlId] || state.selectedControlId === controlId) return;
+    state.selectedControlId = controlId;
+    render();
+  }
+
+  function handleBaseActionChange(nextAction) {
+    if (!ACTION_MAP.has(nextAction)) { render(); return; }
+    var set = currentSet();
+    var controlId = state.selectedControlId;
+    var def = CONTROL_MAP[controlId];
+    var previousAction = set.base[controlId];
+    if (previousAction === nextAction) return;
+    set.base[controlId] = nextAction;
+    var after = resolveControl(controlId);
+    appendLogRow('edit', {
+      line: [
+        seg(def.name, 'seg-strong'), seg('·', 'seg-verb'), seg('基础', 'seg-strong'),
+        seg(ACTION_MAP.get(previousAction).label + ' →', 'seg-verb'), seg(ACTION_MAP.get(nextAction).label, 'seg-strong')
+      ],
+      meta: [
+        seg('有效映射', 'log-meta-label'),
+        seg(after.actionLabel, after.disabled ? 'seg-act is-disabled' : 'seg-act'),
+        seg('命中 ' + after.hitLayerName + (after.disabled ? '（禁用）' : ''), 'seg-verb'),
+        seg(set.name + '（' + set.id + '）', 'seg-verb')
+      ]
+    });
+    render();
+  }
+
+  function handleOverrideStateChange(layerId, nextState) {
+    if (!STATE_LABEL[nextState]) return;
+    var set = currentSet();
+    var controlId = state.selectedControlId;
+    var layer = set.layers[layerId];
+    var def = CONTROL_MAP[controlId];
+    if (!layer) { render(); return; }
+    var existing = layer.overrides[controlId];
+    var prevState = existing && STATE_LABEL[existing.state] ? existing.state : 'inherit';
+    var beforeResult = resolveControl(controlId);
+    var action = existing && ACTION_MAP.has(existing.action) ? existing.action : null;
+    if (!action) action = beforeResult.actionId || set.base[controlId];
+    if (!ACTION_MAP.has(action)) action = set.base[controlId];
+
+    layer.overrides[controlId] = { state: nextState, action: action };
+    if (prevState === nextState) { render(); return; }
+
+    var after = resolveControl(controlId);
+    logLayerEdit(def.name, layer.name, STATE_LABEL[prevState] + ' →', STATE_LABEL[nextState], after, set.name);
+    render();
+  }
+
+  function handleOverrideActionChange(layerId, nextAction) {
+    if (!ACTION_MAP.has(nextAction)) { render(); return; }
+    var set = currentSet();
+    var controlId = state.selectedControlId;
+    var layer = set.layers[layerId];
+    var def = CONTROL_MAP[controlId];
+    if (!layer) { render(); return; }
+    var existing = layer.overrides[controlId];
+    var prevState = existing && STATE_LABEL[existing.state] ? existing.state : 'inherit';
+    if (prevState === 'override' && existing.action === nextAction) return;
+
+    layer.overrides[controlId] = { state: 'override', action: nextAction };
+    var after = resolveControl(controlId);
+    var transition = (prevState === 'override' ? '覆盖' : STATE_LABEL[prevState]) + ' →';
+    logLayerEdit(def.name, layer.name, transition, ACTION_MAP.get(nextAction).label, after, set.name);
+    render();
+  }
+
+  /* Rendering */
+  function renderTabs() {
+    dom.setTabs.replaceChildren();
+    setOrder.forEach(function (setId) {
+      var set = sets[setId];
+      var active = setId === state.currentSetId;
+      var tab = document.createElement('button');
+      tab.type = 'button';
+      tab.className = 'set-tab' + (active ? ' is-active' : '');
+      tab.id = 'tab-' + setId;
+      tab.dataset.set = setId;
+      tab.dataset.setId = setId;
+      tab.setAttribute('aria-pressed', active ? 'true' : 'false');
+      var dot = document.createElement('span');
+      dot.className = 'tab-dot';
+      dot.setAttribute('aria-hidden', 'true');
+      tab.appendChild(dot);
+      tab.appendChild(document.createTextNode(set.name));
+      var shortcut = SET_SHORTCUTS[setId];
+      if (shortcut) {
+        var kbd = document.createElement('kbd');
+        kbd.textContent = shortcut;
+        tab.appendChild(kbd);
+      }
+      tab.title = '切换到 ' + set.name + '（ID ' + setId + '）' + (shortcut ? '（' + shortcut + '）' : '');
+      tab.addEventListener('click', function (event) {
+        switchSet(setId);
+        if (event.detail > 0) tab.blur();
+      });
+      dom.setTabs.appendChild(tab);
+    });
+    var activeTab = $('.set-tab.is-active', dom.setTabs);
+    if (activeTab && dom.setTabs.scrollWidth > dom.setTabs.clientWidth) {
+      var tabRect = activeTab.getBoundingClientRect();
+      var boxRect = dom.setTabs.getBoundingClientRect();
+      if (tabRect.left < boxRect.left + 4) dom.setTabs.scrollLeft += tabRect.left - boxRect.left - 4;
+      else if (tabRect.right > boxRect.right - 4) dom.setTabs.scrollLeft += tabRect.right - boxRect.right + 4;
+    }
+  }
+
+  function renderKeys() {
+    var pressedCounts = new Map();
+    state.activePresses.forEach(function (press) {
+      pressedCounts.set(press.controlId, (pressedCounts.get(press.controlId) || 0) + 1);
+    });
+
+    dom.keycaps.forEach(function (ref) {
+      var controlId = ref.controlId;
+      var meta = CONTROL_MAP[controlId];
+      var result = resolveControl(controlId);
+      var actionText = result.disabled ? '无输出' : result.actionLabel;
+      var isSelected = state.selectedControlId === controlId;
+      var isPressed = (pressedCounts.get(controlId) || 0) > 0;
+      var badgeTone = result.disabled ? 'disabled' : (result.hitLayerId || 'base');
+
+      ref.action.textContent = actionText;
+      ref.action.classList.toggle('is-disabled', result.disabled);
+      ref.hit.textContent = result.hitLayerName;
+      ref.hit.className = 'hit-badge hit-' + badgeTone;
+      ref.btn.classList.toggle('is-selected', isSelected);
+      ref.btn.classList.toggle('is-pressed', isPressed);
+      ref.btn.classList.toggle('is-disabled', result.disabled);
+      ref.btn.setAttribute('aria-pressed', isPressed ? 'true' : 'false');
+      ref.btn.setAttribute('aria-label', meta.name + '，有效映射 ' + actionText + '，命中 ' + result.hitLayerName);
+      ref.btn.title = meta.name + ' · 有效映射 ' + actionText + ' · 命中 ' + result.hitLayerName +
+        (result.mode === 'override' ? '（覆盖）' : result.mode === 'disable' ? '（禁用）' : '');
+    });
+  }
+
+  function renderOutputs() {
+    dom.outputChips.replaceChildren();
+    var entries = Array.from(state.outputs.entries()).filter(function (entry) { return entry[1] > 0; });
+    if (!entries.length) {
+      var empty = document.createElement('span');
+      empty.className = 'output-empty';
+      empty.textContent = '无';
+      dom.outputChips.appendChild(empty);
+    } else {
+      entries.forEach(function (entry) {
+        var actionMeta = ACTION_MAP.get(entry[0]);
+        var chip = document.createElement('span');
+        chip.className = 'output-chip';
+        chip.appendChild(document.createTextNode(actionMeta ? actionMeta.label : entry[0]));
+        if (entry[1] > 1) {
+          var count = document.createElement('b');
+          count.textContent = '×' + entry[1];
+          chip.appendChild(count);
+        }
+        dom.outputChips.appendChild(chip);
+      });
+    }
+    dom.footOrder.textContent = orderLabel();
+  }
+
+  function renderInspector() {
+    var controlId = state.selectedControlId;
+    var meta = CONTROL_MAP[controlId];
+    var result = resolveControl(controlId);
+    var tone = hitTone(result);
+    var actionText = result.disabled ? '无输出' : result.actionLabel;
+
+    dom.selName.textContent = meta.name;
+    dom.selPhysical.textContent = meta.physical;
+    dom.selHitPill.className = 'hit-pill tone-' + tone;
+    dom.selHitPill.textContent = '命中 · ' + result.hitLayerName + (result.disabled ? ' · 禁用' : '');
+    dom.effectiveCard.className = 'effective-card tone-' + tone;
+    dom.selAction.textContent = actionText;
+    dom.selLayerText.textContent = result.mode === 'base'
+      ? '继承基础'
+      : result.mode === 'override'
+        ? '来自 ' + result.hitLayerName + ' · 覆盖'
+        : '来自 ' + result.hitLayerName + ' · 禁用阻断';
+    dom.selPath.textContent = result.path;
+
+    dom.baseSetName.textContent = currentSet().name + ' · 完整绑定';
+    var baseActionId = currentSet().base[controlId];
+    dom.baseActionSelect.value = baseActionId;
+    dom.baseActionSelect.title = '基础动作：' + (ACTION_MAP.get(baseActionId) ? ACTION_MAP.get(baseActionId).label : baseActionId);
+
+    var existingLayerCount = 0;
+    dom.layerEdits.forEach(function (edit) {
+      var layerId = edit.layerId;
+      var layer = layerDef(layerId);
+      if (!layer) {
+        edit.row.hidden = true;
+        edit.row.classList.remove('is-hit');
+        edit.hitTag.hidden = true;
+        edit.activeTag.textContent = '未启用';
+        edit.activeTag.classList.remove('is-active');
+        edit.actionSelect.disabled = true;
+        edit.actionSelect.value = '';
+        edit.actionWrap.classList.add('is-disabled');
+        return;
+      }
+      existingLayerCount += 1;
+      edit.row.hidden = false;
+      var existing = layer.overrides[controlId];
+      var ovState = existing && STATE_LABEL[existing.state] ? existing.state : 'inherit';
+      var layerActive = isLayerActive(layerId);
+      var isHit = result.hitLayerId === layerId;
+
+      edit.stateSelect.value = ovState;
+      if (ovState === 'override') {
+        var actionValue = existing && ACTION_MAP.has(existing.action) ? existing.action : currentSet().base[controlId];
+        edit.actionSelect.disabled = false;
+        edit.actionSelect.value = actionValue;
+        edit.actionWrap.classList.remove('is-disabled');
+      } else {
+        edit.actionSelect.disabled = true;
+        edit.actionSelect.value = '';
+        edit.actionWrap.classList.add('is-disabled');
+      }
+      edit.row.classList.toggle('is-hit', isHit);
+      edit.activeTag.textContent = layerActive ? '已激活' : '未激活';
+      edit.activeTag.classList.toggle('is-active', layerActive);
+      edit.hitTag.hidden = !isHit;
+    });
+    dom.layerEditEmpty.hidden = existingLayerCount > 0;
+
+    var existingCardCount = 0;
+    dom.layerCards.forEach(function (card) {
+      var layerId = card.layerId;
+      var def = layerDef(layerId);
+      if (!def) {
+        card.el.hidden = true;
+        card.el.classList.remove('is-active');
+        card.status.textContent = '已删除';
+        card.rank.textContent = '—';
+        card.holdBtn.classList.remove('is-on');
+        card.holdBtn.setAttribute('aria-pressed', 'false');
+        card.lockBtn.classList.remove('is-on');
+        card.lockBtn.setAttribute('aria-pressed', 'false');
+        card.srcKb.classList.remove('is-on');
+        card.srcPtr.classList.remove('is-on');
+        card.srcPtr.textContent = '指针按住';
+        card.srcLock.classList.remove('is-on');
+        return;
+      }
+      existingCardCount += 1;
+      card.el.hidden = false;
+      var rt = state.layerRuntime[layerId];
+      var active = isLayerActive(layerId);
+      var position = state.activeLayerIds.indexOf(layerId);
+      var isTop = active && position === state.activeLayerIds.length - 1;
+      var holdOn = Boolean(rt.kbHold) || rt.ptrHolds.size > 0;
+      var ptrCount = rt.ptrHolds.size;
+
+      card.el.classList.toggle('is-active', active);
+      card.status.textContent = active ? '已激活' : '未激活';
+      card.rank.textContent = active ? (isTop ? '顶层' : '下层') : '—';
+      card.holdBtn.classList.toggle('is-on', holdOn);
+      card.holdBtn.setAttribute('aria-pressed', holdOn ? 'true' : 'false');
+      card.lockBtn.classList.toggle('is-on', rt.locked);
+      card.lockBtn.setAttribute('aria-pressed', rt.locked ? 'true' : 'false');
+
+      card.srcKb.classList.toggle('is-on', Boolean(rt.kbHold));
+      card.srcPtr.classList.toggle('is-on', ptrCount > 0);
+      card.srcPtr.textContent = ptrCount > 1 ? '指针按住×' + ptrCount : '指针按住';
+      card.srcLock.classList.toggle('is-on', rt.locked);
+    });
+    dom.layerCardsEmpty.hidden = existingCardCount > 0;
+
+    dom.orderText.textContent = '解析：' + orderLabel();
+  }
+
+  function render() {
+    dom.app.dataset.set = state.currentSetId;
+    dom.app.dataset.selected = state.selectedControlId;
+    dom.app.dataset.activeLayers = state.activeLayerIds.join(' ');
+    dom.setChip.textContent = currentSet().name + ' · ' + CONTROL_ORDER.length + ' 键';
+    renderTabs();
+    renderKeys();
+    renderOutputs();
+    renderInspector();
+    if (isManagerOpen()) {
+      renderManager();
+      positionManager();
+    }
+  }
+
+  /* DOM setup & events */
+  function cacheDom() {
+    dom.app = $('#app');
+    dom.setTabs = $('#setTabs');
+    dom.manageBtn = $('#manageBtn');
+    dom.resetBtn = $('#resetBtn');
+    dom.clearLogBtn = $('#clearLogBtn');
+    dom.setChip = $('#setChip');
+    dom.footOrder = $('#footOrder');
+    dom.outputChips = $('#outputChips');
+    dom.keycaps = $$('.keycap[data-control]').map(function (btn) {
+      return {
+        btn: btn,
+        controlId: btn.dataset.control,
+        hit: $('[data-role="hit"]', btn),
+        action: $('[data-role="action"]', btn)
+      };
+    });
+    dom.selName = $('#selName');
+    dom.selPhysical = $('#selPhysical');
+    dom.selHitPill = $('#selHitPill');
+    dom.effectiveCard = $('#effectiveCard');
+    dom.selAction = $('#selAction');
+    dom.selLayerText = $('#selLayerText');
+    dom.selPath = $('#selPath');
+    dom.baseSetName = $('#baseSetName');
+    dom.baseActionSelect = $('#baseActionSelect');
+    dom.layerEditEmpty = $('#layerEditEmpty');
+    dom.layerCardsEmpty = $('#layerCardsEmpty');
+    dom.orderText = $('#orderText');
+    dom.layerEdits = $$('.layer-edit[data-layer]').map(function (row) {
+      var actionSelect = $('select[data-role="action-select"]', row);
+      return {
+        row: row,
+        layerId: row.dataset.layer,
+        stateSelect: $('select[data-role="state-select"]', row),
+        actionSelect: actionSelect,
+        actionWrap: actionSelect.closest('.select-wrap'),
+        activeTag: $('[data-role="active-tag"]', row),
+        hitTag: $('[data-role="hit-tag"]', row)
+      };
+    });
+    dom.layerCards = $$('.layer-card[data-layer]').map(function (card) {
+      return {
+        el: card,
+        layerId: card.dataset.layer,
+        status: $('.lc-status', card),
+        rank: $('.lc-rank', card),
+        holdBtn: $('.hold-btn', card),
+        lockBtn: $('.lock-btn', card),
+        srcKb: $('[data-src="kb"]', card),
+        srcPtr: $('[data-src="ptr"]', card),
+        srcLock: $('[data-src="lock"]', card)
+      };
+    });
+    dom.logList = $('#logList');
+    dom.logCount = $('#logCount');
+    dom.managerDialog = $('#managerDialog');
+    dom.manageBtn = $('#manageBtn');
+    dom.managerCloseBtn = $('#managerCloseBtn');
+    dom.managerDoneBtn = $('#managerDoneBtn');
+    dom.createSetForm = $('#createSetForm');
+    dom.newSetName = $('#newSetName');
+    dom.createSetHint = $('#createSetHint');
+    dom.createSetMsg = $('#createSetMsg');
+    dom.nextSetIdPreview = $('#nextSetIdPreview');
+    dom.setCountLabel = $('#setCountLabel');
+    dom.manageSetList = $('#manageSetList');
+    dom.manageLayerList = $('#manageLayerList');
+    dom.layerManageScope = $('#layerManageScope');
+    dom.layerManageMsg = $('#layerManageMsg');
+    dom.managerCurrentId = $('#managerCurrentId');
+  }
+
+  function appendActionOptions(select, includePlaceholder) {
+    select.replaceChildren();
+    if (includePlaceholder) {
+      var placeholder = document.createElement('option');
+      placeholder.value = '';
+      placeholder.textContent = '—';
+      placeholder.disabled = true;
+      select.appendChild(placeholder);
+    }
+    ACTION_GROUPS.forEach(function (group) {
+      var optgroup = document.createElement('optgroup');
+      optgroup.label = group.label;
+      group.actions.forEach(function (entry) {
+        var option = document.createElement('option');
+        option.value = entry[0];
+        option.textContent = entry[1];
+        optgroup.appendChild(option);
+      });
+      select.appendChild(optgroup);
+    });
+  }
+
+  function fillActionSelects() {
+    dom.layerEdits.forEach(function (edit) {
+      appendActionOptions(edit.actionSelect, true);
+    });
+    appendActionOptions(dom.baseActionSelect, false);
+  }
+
+  function isEditableTarget(target) {
+    return target instanceof Element && Boolean(target.closest('select, input, textarea, [contenteditable="true"], [contenteditable=""]'));
+  }
+
+  function blurFocusedField() {
+    var active = document.activeElement;
+    if (!active || active === document.body) return;
+    if (dom.managerDialog && dom.managerDialog.contains(active)) {
+      active.blur();
+      return;
+    }
+    if (active.matches && active.matches('select, input, textarea')) active.blur();
+  }
+
+  function onKeyDown(event) {
+    if (event.code === 'Escape' && isManagerOpen() && !event.altKey && !event.ctrlKey && !event.metaKey) {
+      event.preventDefault();
+      if (!event.repeat) handleManagerEscape();
+      return;
+    }
+    if (event.isComposing) return;
+    if (isEditableTarget(event.target)) return;
+
+    if (event.altKey && !event.ctrlKey && !event.metaKey) {
+      if (event.code === 'Digit1' || event.code === 'Digit2') {
+        event.preventDefault();
+        if (event.repeat) return;
+        switchSet(event.code === 'Digit1' ? 'walk' : 'vehicle');
+        return;
+      }
+      if (event.code === 'KeyL') {
+        event.preventDefault();
+        if (event.repeat) return;
+        clearLog();
+        return;
+      }
+      if (event.code === 'KeyM') {
+        event.preventDefault();
+        if (event.repeat) return;
+        if (isManagerOpen()) closeManager(true);
+        else openManager();
+        return;
+      }
+      return;
+    }
+    if (event.ctrlKey || event.metaKey) return;
+
+    if (event.code === 'Escape') {
+      event.preventDefault();
+      if (event.repeat) return;
+      resetPrototype();
+      return;
+    }
+
+    if (isManagerOpen() && event.target instanceof Element && dom.managerDialog.contains(event.target)) {
+      return;
+    }
+
+    var isControlKey = Object.prototype.hasOwnProperty.call(CODE_TO_CONTROL, event.code);
+    var holdLayerId = CODE_TO_LAYER_HOLD[event.code];
+    var lockLayerId = CODE_TO_LAYER_LOCK[event.code];
+    if (!isControlKey && !holdLayerId && !lockLayerId) return;
+
+    event.preventDefault();
+    if (event.repeat || state.physicalDown.has(event.code)) return;
+    state.physicalDown.add(event.code);
+
+    if (isControlKey) {
+      var controlId = CODE_TO_CONTROL[event.code];
+      pressControl(controlId, keyboardControlSourceId(event.code), 'kb', {
+        sourceLabel: '键盘 ' + prettyCode(event.code),
+        pointerId: null,
+        pointerEl: null
+      });
+      render();
+    } else if (holdLayerId) {
+      startLayerKeyboardHold(holdLayerId, event.code);
+      render();
+    } else if (lockLayerId) {
+      toggleLayerLock(lockLayerId);
+      render();
+    }
+  }
+
+  function onKeyUp(event) {
+    var code = event.code;
+
+    if (Object.prototype.hasOwnProperty.call(CODE_TO_CONTROL, code)) {
+      state.physicalDown.delete(code);
+      var sourceId = keyboardControlSourceId(code);
+      var press = state.activePresses.get(sourceId);
+      if (press) {
+        state.activePresses.delete(sourceId);
+        finalizePress(press, 'up', resolveControl(press.controlId));
+        render();
+        return;
+      }
+      var stale = state.staleSources.get(sourceId);
+      if (stale && stale.kind === 'key') {
+        state.staleSources.delete(sourceId);
+        logDiscard(stale, '迟到抬起');
+      }
+      return;
+    }
+
+    if (CODE_TO_LAYER_HOLD[code]) {
+      state.physicalDown.delete(code);
+      if (endLayerKeyboardHold(CODE_TO_LAYER_HOLD[code])) render();
+      return;
+    }
+
+    if (CODE_TO_LAYER_LOCK[code]) {
+      state.physicalDown.delete(code);
+    }
+  }
+
+  function onKeycapPointerDown(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    var btn = event.currentTarget;
+    var controlId = btn.dataset.control;
+    if (!CONTROL_MAP[controlId]) return;
+    var sourceId = canvasPointerSourceId(event.pointerId);
+    if (state.activePresses.has(sourceId)) return;
+
+    blurFocusedField();
+    event.preventDefault();
+    try { btn.setPointerCapture(event.pointerId); } catch (error) { /* capture is best effort */ }
+    selectControl(controlId);
+    pressControl(controlId, sourceId, 'ptr', {
+      sourceLabel: pointerSourceLabel(event.pointerType),
+      pointerType: event.pointerType,
+      pointerId: event.pointerId,
+      pointerEl: btn
+    });
+    render();
+  }
+
+  function onHoldPointerDown(event) {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    var btn = event.currentTarget;
+    var layerId = btn.dataset.layer;
+    if (!layerId || !state.layerRuntime[layerId] || !layerDef(layerId)) return;
+    var sourceId = layerPointerSourceId(layerId, event.pointerId);
+    if (state.layerRuntime[layerId].ptrHolds.has(sourceId)) return;
+
+    blurFocusedField();
+    event.preventDefault();
+    try { btn.setPointerCapture(event.pointerId); } catch (error) { /* capture is best effort */ }
+    startLayerPointerHold(layerId, event.pointerId, btn, event.pointerType);
+    render();
+  }
+
+  function onWindowPointerUp(event) {
+    var handled = false;
+    handled = endCanvasPointerSource(canvasPointerSourceId(event.pointerId), 'up') || handled;
+    LAYER_IDS.forEach(function (layerId) {
+      handled = endLayerPointerHold(layerId, event.pointerId, 'up') || handled;
+    });
+    if (handled) render();
+  }
+
+  function onWindowPointerCancel(event) {
+    var handled = false;
+    handled = endCanvasPointerSource(canvasPointerSourceId(event.pointerId), 'cancel') || handled;
+    LAYER_IDS.forEach(function (layerId) {
+      handled = endLayerPointerHold(layerId, event.pointerId, 'cancel') || handled;
+    });
+    if (handled) render();
+  }
+
+  function bindEvents() {
+    dom.manageBtn.addEventListener('click', function (event) {
+      if (isManagerOpen()) closeManager(false);
+      else openManager();
+      if (event.detail > 0) dom.manageBtn.blur();
+    });
+
+    dom.resetBtn.addEventListener('click', function (event) {
+      resetPrototype();
+      if (event.detail > 0) dom.resetBtn.blur();
+    });
+
+    dom.clearLogBtn.addEventListener('click', function (event) {
+      clearLog();
+      if (event.detail > 0) dom.clearLogBtn.blur();
+    });
+
+    dom.managerCloseBtn.addEventListener('click', function (event) {
+      closeManager(event.detail === 0);
+    });
+    dom.managerDoneBtn.addEventListener('click', function (event) {
+      closeManager(event.detail === 0);
+    });
+    dom.managerDialog.addEventListener('close', function () {
+      document.body.classList.remove('manager-open');
+    });
+
+    dom.createSetForm.addEventListener('submit', function (event) {
+      event.preventDefault();
+      var result = createSetFromCurrent(dom.newSetName.value);
+      if (!result.ok) {
+        showCreateError(result.error);
+        return;
+      }
+      clearCreateError();
+      dom.newSetName.value = nextCopyName(currentSet().name);
+      dom.newSetName.focus();
+      dom.newSetName.select();
+    });
+    dom.newSetName.addEventListener('input', function () {
+      if (createError) clearCreateError();
+    });
+
+    dom.manageSetList.addEventListener('click', function (event) {
+      var btn = event.target instanceof Element ? event.target.closest('button[data-action]') : null;
+      if (!btn || !dom.manageSetList.contains(btn)) return;
+      var action = btn.dataset.action;
+      var setId = btn.dataset.setId;
+      if (action === 'rename') startRenameSet(setId);
+      else if (action === 'cancel-rename') cancelRenameSet(true);
+      else if (action === 'delete-set') handleDeleteSetFromManager(setId);
+    });
+    dom.manageSetList.addEventListener('submit', function (event) {
+      var form = event.target;
+      if (!(form instanceof HTMLFormElement) || !form.classList.contains('set-rename-form')) return;
+      event.preventDefault();
+      var input = $('.set-rename-input', form);
+      var setId = form.dataset.setId;
+      var result = renameSet(setId, input.value);
+      if (!result.ok) {
+        showRenameError(result.error);
+        return;
+      }
+      focusManagerSetButton(setId, 'rename');
+    });
+    dom.manageSetList.addEventListener('input', function (event) {
+      var input = event.target;
+      if (!(input instanceof Element) || !input.classList.contains('set-rename-input') || !renameError) return;
+      renameError = '';
+      input.removeAttribute('aria-invalid');
+      var form = input.closest('form');
+      var msg = form ? $('.form-msg', form) : null;
+      if (msg) {
+        msg.hidden = true;
+        msg.textContent = '';
+      }
+    });
+
+    dom.manageLayerList.addEventListener('click', function (event) {
+      var btn = event.target instanceof Element ? event.target.closest('button[data-layer-action]') : null;
+      if (!btn || !dom.manageLayerList.contains(btn)) return;
+      var action = btn.dataset.layerAction;
+      var layerId = btn.dataset.layerId;
+      var result = null;
+      if (action === 'delete-layer') result = deleteLayer(layerId);
+      else if (action === 'restore-layer') result = restoreLayer(layerId);
+      if (result && result.ok) focusManagerLayerButton(layerId);
+    });
+
+    dom.keycaps.forEach(function (ref) {
+      var btn = ref.btn;
+      btn.addEventListener('pointerdown', onKeycapPointerDown);
+      btn.addEventListener('click', function (event) {
+        if (event.detail === 0) selectControl(btn.dataset.control);
+      });
+      btn.addEventListener('lostpointercapture', function (event) {
+        var sourceId = canvasPointerSourceId(event.pointerId);
+        if (state.activePresses.has(sourceId)) {
+          endCanvasPointerSource(sourceId, 'lost');
+          render();
+        } else if (state.staleSources.has(sourceId)) {
+          state.staleSources.delete(sourceId);
+        }
+      });
+    });
+
+    dom.layerCards.forEach(function (card) {
+      var layerId = card.layerId;
+      card.holdBtn.addEventListener('pointerdown', onHoldPointerDown);
+      card.holdBtn.addEventListener('lostpointercapture', function (event) {
+        var sourceId = layerPointerSourceId(layerId, event.pointerId);
+        if (state.layerRuntime[layerId].ptrHolds.has(sourceId)) {
+          endLayerPointerHold(layerId, event.pointerId, 'lost');
+          render();
+        } else if (state.staleSources.has(sourceId)) {
+          state.staleSources.delete(sourceId);
+        }
+      });
+      card.lockBtn.addEventListener('click', function (event) {
+        toggleLayerLock(layerId);
+        render();
+        if (event.detail > 0) card.lockBtn.blur();
+      });
+    });
+
+    dom.layerEdits.forEach(function (edit) {
+      edit.stateSelect.addEventListener('change', function () {
+        handleOverrideStateChange(edit.layerId, edit.stateSelect.value);
+        edit.stateSelect.blur();
+      });
+      edit.actionSelect.addEventListener('change', function () {
+        handleOverrideActionChange(edit.layerId, edit.actionSelect.value);
+        edit.actionSelect.blur();
+      });
+    });
+
+    dom.baseActionSelect.addEventListener('change', function () {
+      handleBaseActionChange(dom.baseActionSelect.value);
+      dom.baseActionSelect.blur();
+    });
+
+    var canvasBody = $('.canvas-body');
+    if (canvasBody) {
+      canvasBody.addEventListener('contextmenu', function (event) { event.preventDefault(); });
+      canvasBody.addEventListener('dragstart', function (event) { event.preventDefault(); });
+    }
+
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('keyup', onKeyUp, true);
+    window.addEventListener('keydown', function () { blurHandled = false; }, true);
+    window.addEventListener('pointerdown', function () { blurHandled = false; }, true);
+    window.addEventListener('pointerup', onWindowPointerUp, true);
+    window.addEventListener('pointercancel', onWindowPointerCancel, true);
+    window.addEventListener('blur', function (event) {
+      if (event.target === window) handleWindowBlur();
+    });
+    window.addEventListener('focus', function () { blurHandled = false; });
+    window.addEventListener('resize', positionManager);
+    document.addEventListener('visibilitychange', function () {
+      if (document.visibilityState === 'hidden') handleWindowBlur();
+    });
+    window.addEventListener('pagehide', handleWindowBlur);
+  }
+
+  function init() {
+    cacheDom();
+    fillActionSelects();
+    bindEvents();
+    render();
+    appendSystemLog(false);
+  }
+
+  init();
+})();
+</script>
+</body>
+</html>

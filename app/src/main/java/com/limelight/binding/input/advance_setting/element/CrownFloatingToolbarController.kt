@@ -11,9 +11,7 @@ import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
-import android.view.MotionEvent
 import android.view.View
-import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.widget.FrameLayout
@@ -28,7 +26,6 @@ import androidx.core.view.doOnLayout
 import com.limelight.R
 import com.limelight.ui.UiDismissKeyHandler
 import com.limelight.utils.AppSwitchStyle
-import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 /**
@@ -44,7 +41,18 @@ class CrownFloatingToolbarController(
     private val context: Context,
     private val elementController: ElementController
 ) {
-    private data class QuickKeyChip(val label: String, val tag: String)
+    private data class QuickBindPositionSignature(
+        val elementId: Long?,
+        val elementX: Float,
+        val elementY: Float,
+        val elementWidth: Int,
+        val elementHeight: Int,
+        val hostWidth: Int,
+        val hostHeight: Int,
+        val barWidth: Int,
+        val barHeight: Int
+    )
+
     private data class ElementEdit(
         val element: Element,
         val before: ContentValues?,
@@ -122,71 +130,59 @@ class CrownFloatingToolbarController(
     private val iconModeChips = LinkedHashMap<Int, TextView>()
     private var iconPopoverVisible = false
 
-    // Multi-select batch bar
-    private lateinit var multiSelectBar: LinearLayout
-    private lateinit var multiSelectScroller: HorizontalScrollView
-    private lateinit var multiCountChip: TextView
-    private lateinit var multiOpacitySeek: SeekBar
-    private lateinit var multiOpacityLabel: TextView
-    private lateinit var multiAlignPopup: LinearLayout
-    private lateinit var multiSizePopup: LinearLayout
-    private lateinit var multiAppearancePopup: LinearLayout
-    private lateinit var multiFillPopup: LinearLayout
-
-    // Bottom tap-to-bind bar
-    private lateinit var tapBindBar: LinearLayout
-    private val quickKeyChips = listOf(
-        QuickKeyChip("W", "k${KeyEvent.KEYCODE_W}"),
-        QuickKeyChip("A", "k${KeyEvent.KEYCODE_A}"),
-        QuickKeyChip("S", "k${KeyEvent.KEYCODE_S}"),
-        QuickKeyChip("D", "k${KeyEvent.KEYCODE_D}"),
-        QuickKeyChip("Space", "k${KeyEvent.KEYCODE_SPACE}"),
-        QuickKeyChip("Shift", "k${KeyEvent.KEYCODE_SHIFT_LEFT}"),
-        QuickKeyChip("Ctrl", "k${KeyEvent.KEYCODE_CTRL_LEFT}"),
-        QuickKeyChip("Alt", "k${KeyEvent.KEYCODE_ALT_LEFT}"),
-        QuickKeyChip("E", "k${KeyEvent.KEYCODE_E}"),
-        QuickKeyChip("F", "k${KeyEvent.KEYCODE_F}"),
-        QuickKeyChip("R", "k${KeyEvent.KEYCODE_R}"),
-        QuickKeyChip("Q", "k${KeyEvent.KEYCODE_Q}"),
-        QuickKeyChip("C", "k${KeyEvent.KEYCODE_C}"),
-        QuickKeyChip("Tab", "k${KeyEvent.KEYCODE_TAB}"),
-        QuickKeyChip("Esc", "k${KeyEvent.KEYCODE_ESCAPE}"),
-        QuickKeyChip("LMB", "m1"),
-        QuickKeyChip("RMB", "m3"),
-        QuickKeyChip("MMB", "m2"),
-        QuickKeyChip("Wheel↑", "SU"),
-        QuickKeyChip("Wheel↓", "SD"),
-        QuickKeyChip("GP A", "g4096"),
-        QuickKeyChip("GP B", "g8192"),
-        QuickKeyChip("GP X", "g16384"),
-        QuickKeyChip("GP Y", "g32768"),
-        QuickKeyChip("LB", "g256"),
-        QuickKeyChip("RB", "g512"),
-        QuickKeyChip("LT", "lt"),
-        QuickKeyChip("RT", "rt"),
-        QuickKeyChip("↑", "g1"),
-        QuickKeyChip("↓", "g2"),
-        QuickKeyChip("←", "g4"),
-        QuickKeyChip("→", "g8"),
-        QuickKeyChip("Start", "g16"),
-        QuickKeyChip("Back", "g32"),
-        QuickKeyChip("LS", "g64"),
-        QuickKeyChip("RS", "g128"),
-        QuickKeyChip("KB", "PKS")
+    // Multi-select batch bar & popups
+    private val multiPopups = CrownMultiSelectPopups(
+        context = context,
+        elementController = elementController,
+        overlayRoot = overlayRoot,
+        onFocusPopover = { popup, opener ->
+            clearPopoverFocus()
+            popoverElement = null
+            if (sizePopoverVisible) {
+                sizePopoverVisible = false
+                sizePopover.visibility = View.GONE
+            }
+            if (themePopoverVisible) {
+                themePopoverVisible = false
+                themePopoverScroll.visibility = View.GONE
+            }
+            if (iconPopoverVisible) {
+                iconPopoverVisible = false
+                iconPopover.visibility = View.GONE
+            }
+            focusPopover(popup, opener)
+            updateTopBarStates()
+        },
+        onClearPopoverFocus = { clearPopoverFocus() },
+        onRestorePopoverFocus = { restorePopoverFocus(it) },
+        createTextChip = { label, onClick -> createTextChip(label, onClick) },
+        createIconTextChip = { icon, label, accent, onClick -> createIconTextChip(icon, label, accent, onClick) },
+        chipMarginParams = { chipMarginParams() }
     )
+
+    // Compact quick-bind bar
+    private val quickBindBar = CrownQuickBindBar(
+        context = context,
+        onBind = { tag, label -> elementController.applyQuickKeyToSelected(tag, label) },
+        onAll = { showUnifiedActionPicker() },
+        onExit = { if (elementController.isTapToBindMode()) elementController.toggleTapToBindMode() }
+    )
+    private var quickBindPositionScheduled = false
+    private var quickBindPositionForce = false
+    private var quickBindPositioning = false
+    private var lastQuickBindPositionSignature: QuickBindPositionSignature? = null
 
     private var isDraggingElement = false
     private var updatingSliderProgrammatically = false
-    private var contextualOffsetX = 0f
-    private var contextualOffsetY = 0f
-    private var tapBindBottomDp = 12f
-    private lateinit var tapBindParams: FrameLayout.LayoutParams
     private lateinit var topBarScroller: HorizontalScrollView
     private lateinit var topDoneButton: TextView
-    private lateinit var topHandle: TextView
+    private lateinit var topHandle: ImageView
+    private lateinit var topPeek: FrameLayout
     private var topBarCollapsed = false
-    private var topBarOffsetX = 0f
-    private var topBarOffsetY = 0f
+
+    // Playtest HUD (Stage 6)
+    private lateinit var playtestOverlay: FrameLayout
+
 
     init {
         buildTopMiniBar()
@@ -194,8 +190,9 @@ class CrownFloatingToolbarController(
         buildSizePopover()
         buildThemePopover()
         buildIconPopover()
-        buildMultiSelectBar()
-        buildTapBindBar()
+        multiPopups.build()
+        buildQuickBindBar()
+        buildPlaytestHud()
     }
 
     fun attachTo(hostContainer: ViewGroup, insertIndex: Int) {
@@ -212,20 +209,12 @@ class CrownFloatingToolbarController(
 
     fun onModeChanged(mode: ElementController.Mode) {
         if (mode == ElementController.Mode.Edit) {
+            CrownUnifiedActionPicker.dismiss()
             overlayRoot.visibility = View.VISIBLE
+            if (::playtestOverlay.isInitialized) playtestOverlay.visibility = View.GONE
             isDraggingElement = false
-            contextualOffsetX = 0f
-            contextualOffsetY = 0f
-            tapBindBottomDp = 12f
-            topBarOffsetX = 0f
-            topBarOffsetY = 0f
             if (::topBarScroller.isInitialized) {
                 topBarScroller.translationX = 0f
-                topBarScroller.translationY = 0f
-            }
-            if (::tapBindParams.isInitialized) {
-                tapBindParams.bottomMargin = dp(12)
-                tapBindBar.layoutParams = tapBindParams
             }
             setTopBarCollapsed(false)
             refresh()
@@ -235,37 +224,40 @@ class CrownFloatingToolbarController(
                     addChip.requestFocus()
                 }
             }
+        } else if (mode == ElementController.Mode.Normal && elementController.isPlaytestMode()) {
+            CrownUnifiedActionPicker.dismiss()
+            dismissPopovers()
+            overlayRoot.visibility = View.VISIBLE
+            setTopBarCollapsed(false)
+            if (::topBarScroller.isInitialized) topBarScroller.visibility = View.GONE
+            if (::topPeek.isInitialized) topPeek.visibility = View.GONE
+            if (::contextualBar.isInitialized) contextualBar.visibility = View.GONE
+            if (multiPopups.isBuilt) multiPopups.multiSelectScroller.visibility = View.GONE
+            quickBindBar.view.visibility = View.GONE
+            if (::playtestOverlay.isInitialized) {
+                playtestOverlay.visibility = View.VISIBLE
+            }
         } else {
+            CrownUnifiedActionPicker.dismiss()
             dismissPopovers()
             setTopBarCollapsed(false)
             overlayRoot.visibility = View.GONE
+            quickBindBar.view.visibility = View.GONE
+            if (::playtestOverlay.isInitialized) playtestOverlay.visibility = View.GONE
         }
     }
 
     fun onElementDragStarted() {
         if (isDraggingElement) return
         isDraggingElement = true
-        dismissPopovers()
-        contextualBar.animate().cancel()
-        contextualBar.alpha = 1f
-        contextualBar.visibility = View.GONE
-        fadeOutForDrag(multiSelectScroller)
-        fadeOutForDrag(tapBindBar)
-    }
-
-    private fun fadeOutForDrag(view: View) {
-        if (view.visibility != View.VISIBLE) return
-        view.animate().cancel()
-        view.animate().alpha(0f).setDuration(120).withEndAction {
-            if (isDraggingElement) {
-                view.visibility = View.GONE
-                view.alpha = 1f
-            }
-        }.start()
+        // Hide the entire chrome, including top peek and open popovers. Retain their
+        // state so finishing/cancelling a gesture restores exactly the previous UI.
+        overlayRoot.visibility = View.INVISIBLE
     }
 
     fun onElementDragFinished() {
         isDraggingElement = false
+        if (elementController.getMode() == ElementController.Mode.Edit) overlayRoot.visibility = View.VISIBLE
         refresh()
     }
 
@@ -288,8 +280,8 @@ class CrownFloatingToolbarController(
             iconPopover.visibility = View.GONE
             changed = true
         }
-        if (::multiAlignPopup.isInitialized && isAnyMultiPopupVisible()) {
-            hideMultiPopups()
+        if (multiPopups.isAnyVisible()) {
+            multiPopups.hideAll()
             changed = true
         }
         if (changed) {
@@ -348,35 +340,69 @@ class CrownFloatingToolbarController(
     }
 
     fun hasOpenPopovers(): Boolean = sizePopoverVisible || themePopoverVisible || iconPopoverVisible ||
-        (::multiAlignPopup.isInitialized && isAnyMultiPopupVisible())
+        multiPopups.isAnyVisible()
 
     fun refresh() {
+        if (isDraggingElement) {
+            overlayRoot.visibility = View.INVISIBLE
+            return
+        }
+        if (elementController.isPlaytestMode()) {
+            CrownUnifiedActionPicker.dismiss()
+            quickBindBar.view.visibility = View.GONE
+            if (::playtestOverlay.isInitialized) {
+                playtestOverlay.visibility = View.VISIBLE
+                overlayRoot.visibility = View.VISIBLE
+            }
+            return
+        }
         if (elementController.getMode() != ElementController.Mode.Edit) return
+        if (::playtestOverlay.isInitialized) playtestOverlay.visibility = View.GONE
         val inspectorOpen = elementController.isInfoPageVisible()
         if (::topBarScroller.isInitialized) {
-            topBarScroller.visibility = if (inspectorOpen) View.GONE else View.VISIBLE
+            val showTop = CrownWorkbenchLayout.topBarVisible(inspectorOpen)
+            topBarScroller.visibility = if (showTop) View.VISIBLE else View.GONE
+            if (showTop) {
+                topBarScroller.animate().cancel()
+                topBarScroller.translationX = 0f
+                topBarScroller.translationY = CrownWorkbenchLayout.collapsedTranslationY(
+                    topBarCollapsed, topBarScroller.height
+                )
+            }
+            if (::topPeek.isInitialized) {
+                topPeek.visibility = if (CrownWorkbenchLayout.peekVisible(topBarCollapsed, inspectorOpen)) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
+            }
         }
         contextualBar.animate().cancel()
-        multiSelectScroller.animate().cancel()
-        tapBindBar.animate().cancel()
+        multiPopups.multiSelectScroller.animate().cancel()
+        quickBindBar.view.animate().cancel()
         contextualBar.alpha = 1f
-        multiSelectScroller.alpha = 1f
-        tapBindBar.alpha = 1f
+        multiPopups.multiSelectScroller.alpha = 1f
+        quickBindBar.view.alpha = 1f
         updateTopBarStates()
 
         val multi = elementController.isMultiSelectMode()
         val tapBind = elementController.isTapToBindMode()
         val selected = elementController.getSelectedElement()
 
-        multiSelectScroller.visibility = if (multi && !inspectorOpen) View.VISIBLE else View.GONE
+        multiPopups.multiSelectScroller.visibility = if (multi && !inspectorOpen) View.VISIBLE else View.GONE
         if (multi) {
             val count = elementController.getMultiSelectionCount()
-            multiCountChip.text = context.getString(R.string.crown_multi_count, count)
+            multiPopups.multiCountChip.text = context.getString(R.string.crown_multi_count, count)
         } else {
-            hideMultiPopups()
+            multiPopups.hideAll()
         }
 
-        tapBindBar.visibility = if (tapBind && !multi && !inspectorOpen) View.VISIBLE else View.GONE
+        val showQuickBind = tapBind && !multi && !inspectorOpen
+        quickBindBar.view.visibility = if (showQuickBind) View.VISIBLE else View.GONE
+        if (showQuickBind) {
+            quickBindPositionForce = true
+            scheduleQuickBindBarPosition()
+        }
 
         if (selected != null && !multi && !tapBind && !isDraggingElement && !inspectorOpen &&
             !sizePopoverVisible && !iconPopoverVisible) {
@@ -441,40 +467,20 @@ class CrownFloatingToolbarController(
         if (hostW <= 0 || hostH <= 0) return
 
         contextualBar.measure(
-            View.MeasureSpec.makeMeasureSpec(hostW - dp(24), View.MeasureSpec.AT_MOST),
+            View.MeasureSpec.makeMeasureSpec(hostW, View.MeasureSpec.AT_MOST),
             View.MeasureSpec.makeMeasureSpec(hostH, View.MeasureSpec.AT_MOST)
         )
         val barW = contextualBar.measuredWidth
         val barH = contextualBar.measuredHeight
-        val gap = dp(10)
-        val topSafe = topMiniBar.height.coerceAtLeast(dp(44)) + dp(16)
-        val bottomReserve = if (tapBindBar.visibility == View.VISIBLE || multiSelectScroller.visibility == View.VISIBLE) {
-            dp(86)
-        } else {
-            dp(14)
-        }
-
-        val elLeft = selected.x
-        val elTop = selected.y
-        val elRight = elLeft + selected.width
-        val elBottom = elTop + selected.height
-        val elCenterX = (elLeft + elRight) * 0.5f
-
-        val targetLeft = (elCenterX - barW * 0.5f + contextualOffsetX)
-            .roundToInt()
-            .coerceIn(dp(12), (hostW - barW - dp(12)).coerceAtLeast(dp(12)))
-
-        val aboveY = (elTop - barH - gap + contextualOffsetY).roundToInt()
-        val belowY = (elBottom + gap + contextualOffsetY).roundToInt()
-        val targetTop = when {
-            aboveY >= topSafe -> aboveY
-            belowY + barH <= hostH - bottomReserve -> belowY
-            else -> (hostH - bottomReserve - barH).coerceAtLeast(topSafe)
-        }
-
+        val elCenterX = selected.x + selected.width * 0.5f
+        val dockRight = CrownWorkbenchLayout.shouldDockRight(elCenterX, hostW)
+        contextualBar.setBackgroundResource(
+            if (dockRight) R.drawable.crown_dock_bar_right_bg else R.drawable.crown_dock_bar_left_bg
+        )
+        contextualBar.background?.mutate()?.alpha = SIDE_BAR_BG_ALPHA
         val lp = contextualBar.layoutParams as FrameLayout.LayoutParams
-        lp.leftMargin = targetLeft
-        lp.topMargin = targetTop
+        lp.leftMargin = CrownWorkbenchLayout.dockedLeft(hostW, barW, dockRight)
+        lp.topMargin = CrownWorkbenchLayout.centeredTop(hostH, barH)
         contextualBar.layoutParams = lp
     }
 
@@ -515,9 +521,11 @@ class CrownFloatingToolbarController(
         topMiniBar = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setBackgroundResource(R.drawable.crown_floating_bar_bg)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            elevation = dp(8).toFloat()
+            setBackgroundResource(R.drawable.crown_docked_top_bar_bg)
+            background?.mutate()?.alpha = TOP_BAR_BG_ALPHA
+            setPadding(dp(5), dp(3), dp(5), dp(3))
+            minimumHeight = dp(38)
+            elevation = dp(5).toFloat()
         }
 
         addChip = createIconTextChip(R.drawable.phc_action_plus, context.getString(R.string.crown_toolbar_add), true) {
@@ -563,22 +571,43 @@ class CrownFloatingToolbarController(
             }
         }
 
-        topHandle = createDragHandle().apply {
-            isFocusable = true
+        topHandle = ImageView(context).apply {
+            setImageResource(R.drawable.crown_ic_chevron_up)
+            setColorFilter(color(R.color.crown_text_secondary))
+            scaleType = ImageView.ScaleType.CENTER_INSIDE
+            setPadding(dp(5), dp(5), dp(5), dp(5))
             contentDescription = context.getString(R.string.crown_collapse_toolbar)
+            isClickable = true
+            isFocusable = true
             setOnClickListener { setTopBarCollapsed(!topBarCollapsed) }
         }
-        topMiniBar.addView(topHandle, chipMarginParams())
-        topMiniBar.addView(addChip, chipMarginParams())
-        topMiniBar.addView(multiChip, chipMarginParams())
-        topMiniBar.addView(tapBindChip, chipMarginParams())
-        topMiniBar.addView(gridChip, chipMarginParams())
-        topMiniBar.addView(themeChip, chipMarginParams())
-        topMiniBar.addView(undoButton, iconBtnParams())
-        topMiniBar.addView(redoButton, iconBtnParams())
-        topMiniBar.addView(topDoneButton, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginStart = dp(4) })
+        compactTopChip(addChip)
+        compactTopChip(multiChip)
+        compactTopChip(tapBindChip)
+        compactTopChip(gridChip)
+        compactTopChip(themeChip)
+        compactTopChip(undoButton)
+        compactTopChip(redoButton)
+        compactTopChip(topDoneButton)
+        topDoneButton.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        topMiniBar.addView(topHandle, LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(4) })
+        topMiniBar.addView(addChip, compactTopChipParams())
+        topMiniBar.addView(multiChip, compactTopChipParams())
+        topMiniBar.addView(tapBindChip, compactTopChipParams())
+        topMiniBar.addView(gridChip, compactTopChipParams())
+        topMiniBar.addView(themeChip, compactTopChipParams())
+        topMiniBar.addView(undoButton, compactTopIconParams())
+        topMiniBar.addView(redoButton, compactTopIconParams())
+        val playChip = createTextChip(context.getString(R.string.crown_toolbar_playtest)) {
+            dismissPopovers()
+            elementController.enterPlaytest()
+        }.apply {
+            gravity = Gravity.CENTER
+            setBackgroundResource(R.drawable.crown_chip_selected_bg)
+        }
+        compactTopChip(playChip)
+        topMiniBar.addView(playChip, compactTopChipParams())
+        topMiniBar.addView(topDoneButton, compactTopChipParams())
 
         topBarScroller = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
@@ -589,48 +618,54 @@ class CrownFloatingToolbarController(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             Gravity.TOP or Gravity.CENTER_HORIZONTAL
         ).apply {
-            topMargin = dp(10)
-            leftMargin = dp(10)
-            rightMargin = dp(10)
+            topMargin = 0
+            leftMargin = dp(8)
+            rightMargin = dp(8)
         }
         overlayRoot.addView(topBarScroller, params)
-        attachBarDrag(
-            topHandle,
-            onTap = { topHandle.performClick() }
-        ) { dx, dy ->
-            topBarOffsetX += dx
-            topBarOffsetY += dy
-            clampTopBarPosition()
+        topBarScroller.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (::topBarScroller.isInitialized) {
+                topBarScroller.translationY = CrownWorkbenchLayout.collapsedTranslationY(
+                    topBarCollapsed, topBarScroller.height
+                )
+            }
         }
-        topBarScroller.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> clampTopBarPosition() }
-    }
 
-    private fun clampTopBarPosition() {
-        if (overlayRoot.width <= 0 || overlayRoot.height <= 0) return
-        topBarOffsetX = topBarOffsetX.coerceIn(
-            -topBarScroller.left.toFloat(), (overlayRoot.width - topBarScroller.right).coerceAtLeast(0).toFloat()
-        )
-        topBarOffsetY = topBarOffsetY.coerceIn(
-            -topBarScroller.top.toFloat(), (overlayRoot.height - topBarScroller.bottom).coerceAtLeast(0).toFloat()
-        )
-        topBarScroller.translationX = topBarOffsetX
-        topBarScroller.translationY = topBarOffsetY
+        topPeek = FrameLayout(context).apply {
+            setBackgroundResource(R.drawable.crown_top_peek_bg)
+            isClickable = true
+            isFocusable = true
+            contentDescription = context.getString(R.string.crown_expand_toolbar)
+            visibility = View.GONE
+            val icon = ImageView(context).apply {
+                setImageResource(R.drawable.crown_ic_chevron_down)
+                setColorFilter(color(R.color.crown_text_secondary))
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+            }
+            addView(icon, FrameLayout.LayoutParams(dp(14), dp(14), Gravity.CENTER))
+            setOnClickListener { setTopBarCollapsed(false) }
+        }
+        overlayRoot.addView(topPeek, FrameLayout.LayoutParams(
+            dp(76), dp(22), Gravity.TOP or Gravity.CENTER_HORIZONTAL
+        ))
     }
 
     private fun buildContextualBar() {
         contextualBar = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundResource(R.drawable.crown_floating_bar_bg)
-            setPadding(dp(8), dp(6), dp(8), dp(6))
-            elevation = dp(10).toFloat()
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setBackgroundResource(R.drawable.crown_dock_bar_left_bg)
+            background?.mutate()?.alpha = SIDE_BAR_BG_ALPHA
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            elevation = dp(6).toFloat()
             visibility = View.GONE
         }
 
         ctxKeyBtn = createTextChip(context.getString(R.string.crown_ctx_bind)) {
             val selected = elementController.getSelectedElement() ?: return@createTextChip
             dismissPopovers()
-            elementController.openQuickKeyPicker(selected)
+            showUnifiedActionPicker()
         }
         ctxSizeBtn = createTextChip(context.getString(R.string.crown_ctx_size)) {
             toggleSizePopover()
@@ -661,22 +696,18 @@ class CrownFloatingToolbarController(
             elementController.toggleInfoPage(selected.getInfoPage())
         }
 
-        val contextDragHandle = createDragHandle()
-        attachBarDrag(contextDragHandle) { dx, dy ->
-            contextualOffsetX += dx
-            contextualOffsetY += dy
-            repositionContextualBar()
+        listOf(ctxKeyBtn, ctxSizeBtn, ctxIconBtn, ctxBrushBtn, ctxCopyBtn, ctxDeleteBtn, ctxMoreBtn).forEach { item ->
+            item.gravity = Gravity.CENTER
+            item.minimumWidth = dp(62)
+            item.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            item.setPadding(dp(8), dp(5), dp(8), dp(5))
+            contextualBar.addView(item, LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(3)
+                bottomMargin = dp(3)
+            })
         }
-        contextualBar.addView(contextDragHandle, chipMarginParams())
-        contextualBar.addView(ctxKeyBtn, chipMarginParams())
-        contextualBar.addView(ctxSizeBtn, chipMarginParams())
-        contextualBar.addView(ctxIconBtn, chipMarginParams())
-        contextualBar.addView(ctxBrushBtn, chipMarginParams())
-        contextualBar.addView(ctxCopyBtn, chipMarginParams())
-        contextualBar.addView(ctxDeleteBtn, chipMarginParams())
-        contextualBar.addView(ctxMoreBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
 
         val params = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -891,14 +922,14 @@ class CrownFloatingToolbarController(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         ).apply { bottomMargin = dp(6) })
 
-        // 2x2 grid of 4 material theme chips
+        // Let the last row use the available width for longer preset names.
         val themes = CrownMaterialTheme.values()
-        for (rowIdx in 0 until 2) {
+        val columns = 3
+        for (rowStart in themes.indices step columns) {
             val row = LinearLayout(context).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
-            for (colIdx in 0 until 2) {
-                val idx = rowIdx * 2 + colIdx
+            for (idx in rowStart until minOf(rowStart + columns, themes.size)) {
                 val theme = themes[idx]
                 val chip = createTextChip(context.getString(theme.labelRes)) {
                     elementController.applyMaterialThemeToAll(theme)
@@ -910,7 +941,8 @@ class CrownFloatingToolbarController(
                 }
                 themeChipMap[theme] = chip
                 val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (colIdx == 0) marginEnd = dp(4) else marginStart = dp(4)
+                    marginStart = dp(2)
+                    marginEnd = dp(2)
                 }
                 row.addView(chip, lp)
             }
@@ -1196,431 +1228,167 @@ class CrownFloatingToolbarController(
         upgradeClassicChip.visibility = if (elementController.hasClassicElements()) View.VISIBLE else View.GONE
     }
 
-    private fun buildMultiSelectBar() {
-        multiCountChip = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(Typeface.MONOSPACE, Typeface.BOLD)
-            setTextColor(color(R.color.ui_shell_accent))
-            setPadding(dp(8), dp(5), dp(8), dp(5))
+    private fun buildQuickBindBar() {
+        val barView = quickBindBar.view
+        barView.visibility = View.GONE
+        barView.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val sizeChanged = (right - left) != (oldRight - oldLeft) ||
+                (bottom - top) != (oldBottom - oldTop)
+            if (sizeChanged) scheduleQuickBindBarPosition()
         }
-
-        multiSelectBar = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setBackgroundResource(R.drawable.crown_floating_bar_bg)
-            setPadding(dp(8), dp(3), dp(8), dp(3))
-            elevation = dp(10).toFloat()
+        overlayRoot.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val sizeChanged = (right - left) != (oldRight - oldLeft) ||
+                (bottom - top) != (oldBottom - oldTop)
+            if (sizeChanged) scheduleQuickBindBarPosition()
         }
-        multiSelectBar.addView(multiCountChip)
-        multiSelectBar.addView(createTextChip(context.getString(R.string.crown_multi_layout_row)) {
-            elementController.layoutMultiSelectionAsRow()
-        }, chipMarginParams())
-        multiSelectBar.addView(createTextChip(context.getString(R.string.crown_multi_layout_col)) {
-            elementController.layoutMultiSelectionAsColumn()
-        }, chipMarginParams())
-        multiSelectBar.addView(createTextChip(context.getString(R.string.crown_multi_layout_grid)) {
-            elementController.layoutMultiSelectionAsGrid()
-        }, chipMarginParams())
-
-        multiAlignPopup = createMultiPopup()
-        multiSizePopup = createMultiPopup()
-        multiAppearancePopup = createMultiPopup()
-        multiFillPopup = createMultiPopup()
-
-        multiSelectBar.addView(createTextChip(context.getString(R.string.crown_multi_popup_align) + " ▴") {
-            toggleMultiPopup(multiAlignPopup, multiSelectBar.findFocus())
-        }, chipMarginParams())
-        multiSelectBar.addView(createTextChip(context.getString(R.string.crown_multi_popup_size) + " ▴") {
-            toggleMultiPopup(multiSizePopup, multiSelectBar.findFocus())
-        }, chipMarginParams())
-        multiSelectBar.addView(createTextChip(context.getString(R.string.crown_multi_popup_appearance) + " ▴") {
-            toggleMultiPopup(multiAppearancePopup, multiSelectBar.findFocus())
-        }, chipMarginParams())
-        multiSelectBar.addView(createTextChip(context.getString(R.string.crown_multi_fill_short) + " ▴") {
-            toggleMultiPopup(multiFillPopup, multiSelectBar.findFocus())
-        }, chipMarginParams())
-        multiSelectBar.addView(createTextChip(context.getString(R.string.crown_multi_copy)) {
-            elementController.duplicateMultiSelection()
-        }, chipMarginParams())
-        multiSelectBar.addView(createTextChip(context.getString(R.string.crown_multi_delete)) {
-            elementController.deleteMultiSelection()
-        }, chipMarginParams())
-        multiSelectBar.addView(createTextChip(context.getString(R.string.crown_multi_exit)) {
-            hideMultiPopups()
-            elementController.toggleMultiSelectMode()
-        }, chipMarginParams())
-
-        buildAlignPopup()
-        buildSizePopup()
-        buildAppearancePopup()
-        buildFillPopup()
-
-        val barParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply {
-            bottomMargin = dp(4)
-            marginStart = dp(8)
-            marginEnd = dp(8)
-        }
-        multiSelectScroller = HorizontalScrollView(context).apply {
-            visibility = View.GONE
-            isHorizontalScrollBarEnabled = false
-            addView(multiSelectBar)
-        }
-        overlayRoot.addView(multiSelectScroller, barParams)
-
-        val popupParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply { bottomMargin = dp(52) }
-        overlayRoot.addView(multiAlignPopup, popupParams)
-        overlayRoot.addView(multiSizePopup, FrameLayout.LayoutParams(popupParams))
-        overlayRoot.addView(multiAppearancePopup, FrameLayout.LayoutParams(dp(300), ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(52) })
-        overlayRoot.addView(multiFillPopup, FrameLayout.LayoutParams(dp(180), ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dp(52) })
-    }
-
-    private fun createMultiPopup(): LinearLayout {
-        return LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.crown_floating_bar_bg)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            elevation = dp(14).toFloat()
-            visibility = View.GONE
-            isClickable = true
-        }
-    }
-
-    private fun isAnyMultiPopupVisible(): Boolean {
-        return multiAlignPopup.visibility == View.VISIBLE ||
-            multiSizePopup.visibility == View.VISIBLE ||
-            multiAppearancePopup.visibility == View.VISIBLE ||
-            multiFillPopup.visibility == View.VISIBLE
-    }
-
-    private fun hideMultiPopups() {
-        if (!::multiAlignPopup.isInitialized) return
-        val restore = if (activePopover === multiAlignPopup || activePopover === multiSizePopup ||
-            activePopover === multiAppearancePopup || activePopover === multiFillPopup) clearPopoverFocus() else null
-        multiAlignPopup.visibility = View.GONE
-        multiSizePopup.visibility = View.GONE
-        multiAppearancePopup.visibility = View.GONE
-        multiFillPopup.visibility = View.GONE
-        restorePopoverFocus(restore)
-    }
-
-    private fun toggleMultiPopup(target: LinearLayout, opener: View?) {
-        val show = target.visibility != View.VISIBLE
-        dismissPopovers()
-        if (show) {
-            if (target === multiAppearancePopup) {
-                val percent = elementController.multiSelectionOpacityPercent()
-                multiOpacitySeek.progress = (percent - 10).coerceIn(0, multiOpacitySeek.max)
-                multiOpacityLabel.text = context.getString(R.string.crown_popover_opacity) + ": $percent%"
-            }
-            target.visibility = View.VISIBLE
-            focusPopover(target, opener)
-        }
-    }
-
-    private fun addPopupRow(parent: LinearLayout, chips: List<View>) {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        for (chip in chips) row.addView(chip, chipMarginParams())
-        parent.addView(row)
-    }
-
-    private fun buildAlignPopup() {
-        val left = createTextChip(context.getString(R.string.crown_multi_align_left)) {
-            hideMultiPopups(); elementController.alignMultiSelectionLeft()
-        }
-        val top = createTextChip(context.getString(R.string.crown_multi_align_top)) {
-            hideMultiPopups(); elementController.alignMultiSelectionTop()
-        }
-        val centerH = createTextChip(context.getString(R.string.crown_multi_center_h)) {
-            hideMultiPopups(); elementController.alignMultiSelectionCenterH()
-        }
-        val centerV = createTextChip(context.getString(R.string.crown_multi_center_v)) {
-            hideMultiPopups(); elementController.alignMultiSelectionCenterV()
-        }
-        val right = createTextChip(context.getString(R.string.crown_multi_align_right)) {
-            hideMultiPopups(); elementController.alignMultiSelectionRight()
-        }
-        val bottom = createTextChip(context.getString(R.string.crown_multi_align_bottom)) {
-            hideMultiPopups(); elementController.alignMultiSelectionBottom()
-        }
-        val distH = createTextChip(context.getString(R.string.crown_multi_distribute_h)) {
-            hideMultiPopups(); elementController.distributeMultiSelectionHorizontally()
-        }
-        val distV = createTextChip(context.getString(R.string.crown_multi_distribute_v)) {
-            hideMultiPopups(); elementController.distributeMultiSelectionVertically()
-        }
-        addPopupRow(multiAlignPopup, listOf(left, top, centerH, centerV))
-        addPopupRow(multiAlignPopup, listOf(right, bottom, distH, distV))
-    }
-
-    private fun buildSizePopup() {
-        val sameSize = createTextChip(context.getString(R.string.crown_multi_same_size)) {
-            hideMultiPopups(); elementController.unifyMultiSelectionSize()
-        }
-        val mirror = createTextChip(context.getString(R.string.crown_multi_mirror)) {
-            hideMultiPopups(); elementController.mirrorMultiSelectionHorizontally()
-        }
-        val shrink = createTextChip(context.getString(R.string.crown_multi_scale_down)) {
-            hideMultiPopups(); elementController.scaleMultiSelectionBy(0.90f)
-        }
-        val grow = createTextChip(context.getString(R.string.crown_multi_scale_up)) {
-            hideMultiPopups(); elementController.scaleMultiSelectionBy(1.10f)
-        }
-        addPopupRow(multiSizePopup, listOf(sameSize, mirror))
-        addPopupRow(multiSizePopup, listOf(shrink, grow))
-    }
-
-    private fun buildAppearancePopup() {
-        multiOpacityLabel = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(color(R.color.crown_text_primary))
-        }
-        var opacityBefore: List<ContentValues>? = null
-        multiOpacitySeek = SeekBar(context).apply {
-            max = 90
-            progress = 75
-            multiOpacityLabel.text = context.getString(R.string.crown_popover_opacity)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onStartTrackingTouch(seekBar: SeekBar) {
-                    opacityBefore = elementController.beginMultiBatch()
-                }
-
-                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    val immediate = opacityBefore == null
-                    val before = if (immediate) elementController.beginMultiBatch() else null
-                    val percent = (progress + 10).coerceIn(10, 100)
-                    elementController.previewMultiSelectionOpacity(percent)
-                    multiOpacityLabel.text = context.getString(R.string.crown_popover_opacity) + ": $percent%"
-                    if (immediate) elementController.commitMultiBatch(before)
-                }
-
-                override fun onStopTrackingTouch(seekBar: SeekBar) {
-                    elementController.commitMultiBatch(opacityBefore)
-                    opacityBefore = null
-                }
-            })
-        }
-        multiAppearancePopup.addView(multiOpacityLabel)
-        multiAppearancePopup.addView(multiOpacitySeek, LinearLayout.LayoutParams(dp(240), ViewGroup.LayoutParams.WRAP_CONTENT))
-
-        val radiusRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        radiusRow.addView(createTextChip(context.getString(R.string.crown_radius_sharp)) {
-            elementController.applyRadiusPresetToMultiSelection(0)
-        }, chipMarginParams())
-        radiusRow.addView(createTextChip(context.getString(R.string.crown_radius_pill)) {
-            elementController.applyRadiusPresetToMultiSelection(1)
-        }, chipMarginParams())
-        radiusRow.addView(createTextChip(context.getString(R.string.crown_radius_round)) {
-            elementController.applyRadiusPresetToMultiSelection(2)
-        }, chipMarginParams())
-        multiAppearancePopup.addView(radiusRow)
-
-        val modeRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        modeRow.addView(createTextChip(context.getString(R.string.crown_content_mode_text)) {
-            elementController.applyContentModeToMultiSelection(Element.CROWN_CONTENT_MODE_TEXT)
-        }, chipMarginParams())
-        modeRow.addView(createTextChip(context.getString(R.string.crown_content_mode_icon)) {
-            elementController.applyContentModeToMultiSelection(Element.CROWN_CONTENT_MODE_ICON)
-        }, chipMarginParams())
-        modeRow.addView(createTextChip(context.getString(R.string.crown_content_mode_icon_text)) {
-            elementController.applyContentModeToMultiSelection(Element.CROWN_CONTENT_MODE_ICON_TEXT)
-        }, chipMarginParams())
-        multiAppearancePopup.addView(modeRow)
-
-        val materialRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        materialRow.addView(createTextChip(context.getString(R.string.crown_multi_sync_style)) {
-            hideMultiPopups()
-            elementController.applyAnchorStyleToMultiSelection()
-        }, chipMarginParams())
-        for (theme in CrownMaterialTheme.values()) {
-            materialRow.addView(createTextChip(context.getString(theme.labelRes)) {
-                hideMultiPopups()
-                elementController.applyMaterialThemeToSelection(theme)
-            }, chipMarginParams())
-        }
-        multiAppearancePopup.addView(HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(materialRow)
-        })
-    }
-
-    private fun buildFillPopup() {
-        val sequences = listOf(
-            "1-6" to listOf("k8" to "1", "k9" to "2", "k10" to "3", "k11" to "4", "k12" to "5", "k13" to "6"),
-            context.getString(R.string.crown_fill_qwer) to listOf(
-                "k45" to "Q", "k51" to "W", "k33" to "E", "k46" to "R"
-            ),
-            context.getString(R.string.crown_fill_f1f4) to listOf(
-                "k131" to "F1", "k132" to "F2", "k133" to "F3", "k134" to "F4"
-            ),
-            context.getString(R.string.crown_fill_abxy) to listOf(
-                "g4096" to "A", "g8192" to "B", "g16384" to "X", "g32768" to "Y"
-            ),
-            "Z-X-C-V" to listOf("k54" to "Z", "k52" to "X", "k31" to "C", "k50" to "V")
+        overlayRoot.addView(
+            barView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                Gravity.TOP or Gravity.START
+            )
         )
-        for ((label, entries) in sequences) {
-            multiFillPopup.addView(createTextChip(label) {
-                hideMultiPopups()
-                elementController.applyQuickFillToSelection(entries)
-            })
+    }
+
+    private fun scheduleQuickBindBarPosition() {
+        if (quickBindPositionScheduled) return
+        quickBindPositionScheduled = true
+        overlayRoot.post {
+            quickBindPositionScheduled = false
+            positionQuickBindBar()
         }
     }
 
-    private fun buildTapBindBar() {
-        tapBindBar = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.crown_floating_bar_bg)
-            setPadding(dp(10), dp(6), dp(10), dp(8))
-            elevation = dp(10).toFloat()
+    private fun positionQuickBindBar() {
+        if (quickBindPositioning) return
+        val barView = quickBindBar.view
+        if (barView.visibility != View.VISIBLE) return
+        if (elementController.getMode() != ElementController.Mode.Edit || isDraggingElement) return
+        if (elementController.isPlaytestMode()) return
+        val hostWidth = overlayRoot.width
+        val hostHeight = overlayRoot.height
+        if (hostWidth <= 0 || hostHeight <= 0) return
+        val selected = elementController.getSelectedElement()
+        val signature = QuickBindPositionSignature(
+            elementId = selected?.elementId,
+            elementX = selected?.x ?: 0f,
+            elementY = selected?.y ?: 0f,
+            elementWidth = selected?.width ?: 0,
+            elementHeight = selected?.height ?: 0,
+            hostWidth = hostWidth,
+            hostHeight = hostHeight,
+            barWidth = barView.width,
+            barHeight = barView.height
+        )
+        if (!quickBindPositionForce && signature == lastQuickBindPositionSignature) return
+        quickBindPositionForce = false
+        lastQuickBindPositionSignature = signature
+        quickBindPositioning = true
+        try {
+            quickBindBar.position(overlayRoot, selected)
+        } finally {
+            quickBindPositioning = false
+        }
+    }
+
+    private fun showUnifiedActionPicker() {
+        val selected = elementController.getSelectedElement() ?: run {
+            elementController.showToast(context.getString(R.string.crown_bind_hint))
+            return
+        }
+        if (!selected.supportsPrimaryKeyBinding()) {
+            elementController.showToast(context.getString(R.string.crown_bind_unsupported))
+            return
+        }
+        dismissPopovers()
+        elementController.openQuickKeyPicker(selected)
+    }
+
+    private fun buildPlaytestHud() {
+        playtestOverlay = FrameLayout(context).apply {
             visibility = View.GONE
+            isClickable = false
         }
 
-        val topRow = LinearLayout(context).apply {
+        val topLeft = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            setBackgroundResource(R.drawable.crown_floating_bar_bg)
+            setPadding(dp(10), dp(5), dp(8), dp(5))
+            elevation = dp(8).toFloat()
         }
-        val bindDragHandle = createDragHandle()
-        attachBarDrag(bindDragHandle) { _, dy ->
-            tapBindBottomDp = (tapBindBottomDp - dy / context.resources.displayMetrics.density)
-                .coerceIn(4f, 320f)
-            tapBindParams.bottomMargin = dp(tapBindBottomDp.roundToInt())
-            tapBindBar.layoutParams = tapBindParams
+        val liveDot = TextView(context).apply {
+            text = "●"
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextColor(color(R.color.ui_shell_accent))
         }
-        topRow.addView(bindDragHandle, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-        val hint = TextView(context).apply {
-            text = context.getString(R.string.crown_bind_hint)
+        val liveLabel = TextView(context).apply {
+            text = context.getString(R.string.crown_playtest_active)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(color(R.color.crown_text_primary))
+            setPadding(dp(4), 0, dp(10), 0)
+        }
+        val exitButton = createTextChip(context.getString(R.string.crown_playtest_exit)) {
+            elementController.exitPlaytest()
+        }
+        topLeft.addView(liveDot)
+        topLeft.addView(liveLabel)
+        topLeft.addView(exitButton)
+        playtestOverlay.addView(topLeft, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.START
+        ).apply {
+            leftMargin = dp(12)
+            topMargin = dp(12)
+        })
+
+        val noWriteChip = TextView(context).apply {
+            text = context.getString(R.string.crown_playtest_no_write)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             setTextColor(color(R.color.crown_text_secondary))
-        }
-        val allKeysChip = createTextChip(context.getString(R.string.crown_bind_full_keyboard)) {
-            val target = elementController.getSelectedElement()
-            if (target != null) {
-                elementController.openQuickKeyPicker(target)
-            } else {
-                elementController.showToast(context.getString(R.string.crown_bind_hint))
-            }
-        }
-        topRow.addView(hint, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        topRow.addView(allKeysChip)
-        tapBindBar.addView(topRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(6) })
-
-        val keyStrip = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        for (chipSpec in quickKeyChips) {
-            val chip = createTextChip(chipSpec.label) {
-                elementController.applyQuickKeyToSelected(chipSpec.tag, chipSpec.label)
-            }
-            keyStrip.addView(chip, chipMarginParams())
-        }
-        val scroller = HorizontalScrollView(context).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(keyStrip)
-        }
-        tapBindBar.addView(scroller, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-
-        tapBindParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
-        ).apply {
-            bottomMargin = dp(12)
-            leftMargin = dp(16)
-            rightMargin = dp(16)
-        }
-        overlayRoot.addView(tapBindBar, tapBindParams)
-    }
-
-    private fun createDragHandle(): TextView {
-        return TextView(context).apply {
-            text = "⋮⋮"
-            gravity = Gravity.CENTER
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
-            setTextColor(color(R.color.crown_text_secondary))
+            setBackgroundResource(R.drawable.crown_floating_bar_bg)
             setPadding(dp(10), dp(6), dp(10), dp(6))
-            minimumWidth = dp(44)
-            minimumHeight = dp(40)
-            isClickable = true
         }
-    }
+        playtestOverlay.addView(noWriteChip, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.TOP or Gravity.END
+        ).apply {
+            topMargin = dp(12)
+            rightMargin = dp(12)
+        })
 
-    private fun attachBarDrag(
-        handle: View,
-        onTap: (() -> Unit)? = null,
-        onDelta: (Float, Float) -> Unit
-    ) {
-        var lastRawX = 0f
-        var lastRawY = 0f
-        var downX = 0f
-        var downY = 0f
-        val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
-        handle.setOnTouchListener { _, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    lastRawX = event.rawX
-                    lastRawY = event.rawY
-                    downX = event.rawX
-                    downY = event.rawY
-                    true
-                }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = event.rawX - lastRawX
-                    val dy = event.rawY - lastRawY
-                    lastRawX = event.rawX
-                    lastRawY = event.rawY
-                    onDelta(dx, dy)
-                    true
-                }
-                MotionEvent.ACTION_UP -> {
-                    val moved = hypot((event.rawX - downX).toDouble(), (event.rawY - downY).toDouble())
-                    if (moved <= slop) onTap?.invoke()
-                    true
-                }
-                MotionEvent.ACTION_CANCEL -> true
-                else -> false
-            }
-        }
+        overlayRoot.addView(playtestOverlay, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ))
     }
 
     private fun setTopBarCollapsed(collapsed: Boolean) {
-        topHandle.contentDescription = context.getString(
-            if (collapsed) R.string.crown_expand_toolbar else R.string.crown_collapse_toolbar
-        )
         topBarCollapsed = collapsed
-        if (!::topMiniBar.isInitialized || !::topDoneButton.isInitialized) return
-        for (i in 0 until topMiniBar.childCount) {
-            val child = topMiniBar.getChildAt(i)
-            val keep = i == 0 || child === topDoneButton
-            child.visibility = if (collapsed && !keep) View.GONE else View.VISIBLE
+        if (::topHandle.isInitialized) {
+            topHandle.contentDescription = context.getString(
+                if (collapsed) R.string.crown_expand_toolbar else R.string.crown_collapse_toolbar
+            )
+        }
+        if (!::topBarScroller.isInitialized || !::topMiniBar.isInitialized) return
+        val inspectorOpen = elementController.isInfoPageVisible()
+        val showTop = CrownWorkbenchLayout.topBarVisible(inspectorOpen)
+        topBarScroller.visibility = if (showTop) View.VISIBLE else View.GONE
+        if (showTop) {
+            val target = CrownWorkbenchLayout.collapsedTranslationY(collapsed, topBarScroller.height)
+            topBarScroller.animate().cancel()
+            topBarScroller.animate().translationY(target).setDuration(180).start()
+        }
+        if (::topPeek.isInitialized) {
+            topPeek.visibility = if (CrownWorkbenchLayout.peekVisible(collapsed, inspectorOpen)) {
+                View.VISIBLE
+            } else {
+                View.GONE
+            }
         }
     }
 
@@ -1698,6 +1466,35 @@ class CrownFloatingToolbarController(
         }
     }
 
+    private fun compactTopChip(view: View) {
+        if (view is TextView) {
+            view.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            view.setPadding(dp(8), dp(5), dp(8), dp(5))
+        } else if (view is ViewGroup) {
+            view.setPadding(dp(8), dp(5), dp(8), dp(5))
+            for (i in 0 until view.childCount) {
+                val child = view.getChildAt(i)
+                if (child is TextView) {
+                    child.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                } else if (child is ImageView) {
+                    child.layoutParams = child.layoutParams.apply {
+                        width = dp(13)
+                        height = dp(13)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun compactTopChipParams(): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { marginEnd = dp(4) }
+
+    private fun compactTopIconParams(): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(dp(30), dp(30)).apply { marginEnd = dp(4) }
+
     private fun chipMarginParams(): LinearLayout.LayoutParams {
         return LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1715,5 +1512,10 @@ class CrownFloatingToolbarController(
 
     private fun dp(value: Int): Int {
         return (value * context.resources.displayMetrics.density).roundToInt()
+    }
+
+    private companion object {
+        const val TOP_BAR_BG_ALPHA = 202
+        const val SIDE_BAR_BG_ALPHA = 202
     }
 }

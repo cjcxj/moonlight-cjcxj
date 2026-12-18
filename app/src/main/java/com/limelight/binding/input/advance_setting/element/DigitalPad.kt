@@ -13,7 +13,6 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
-import android.widget.SeekBar
 import android.widget.TextView
 
 import com.limelight.R
@@ -126,19 +125,23 @@ class DigitalPad(attributesMap: Map<String, Any>,
         listener = object : DigitalPadListener {
             override fun onDirectionChange(direction: Int) {
                 val directionChange = lastDirection xor direction
+                // A direction may enter edit mode synchronously, clearing the whole pad.
+                lastDirection = direction
                 if ((directionChange and DIGITAL_PAD_DIRECTION_LEFT) != 0) {
                     leftValueSenderHandler!!.sendEvent((direction and DIGITAL_PAD_DIRECTION_LEFT) != 0)
+                    if (lastDirection != direction) return
                 }
                 if ((directionChange and DIGITAL_PAD_DIRECTION_RIGHT) != 0) {
                     rightValueSenderHandler!!.sendEvent((direction and DIGITAL_PAD_DIRECTION_RIGHT) != 0)
+                    if (lastDirection != direction) return
                 }
                 if ((directionChange and DIGITAL_PAD_DIRECTION_UP) != 0) {
                     upValueSenderHandler!!.sendEvent((direction and DIGITAL_PAD_DIRECTION_UP) != 0)
+                    if (lastDirection != direction) return
                 }
                 if ((directionChange and DIGITAL_PAD_DIRECTION_DOWN) != 0) {
                     downValueSenderHandler!!.sendEvent((direction and DIGITAL_PAD_DIRECTION_DOWN) != 0)
                 }
-                lastDirection = direction
             }
         }
     }
@@ -150,15 +153,18 @@ class DigitalPad(attributesMap: Map<String, Any>,
 
         surfaceRenderer.drawModernDpad(
             canvas, w, h, thick.toFloat(), density,
-            direction,
+            if (isInspectorPreviewDrawing) {
+                if (getPressVisualProgress() > 0.05f) DIGITAL_PAD_DIRECTION_UP else DIGITAL_PAD_DIRECTION_NO_DIRECTION
+            } else direction,
             DIGITAL_PAD_DIRECTION_LEFT,
             DIGITAL_PAD_DIRECTION_UP,
             DIGITAL_PAD_DIRECTION_RIGHT,
             DIGITAL_PAD_DIRECTION_DOWN,
-            normalColor, pressedColor, backgroundColor, currentMaterialTheme
+            normalColor, pressedColor, backgroundColor, currentMaterialTheme,
+            pressProgress = getPressVisualProgress(), material = getMaterialParams()
         )
 
-        val mode = elementController.getMode()
+        val mode = drawMode()
         if (mode === ElementController.Mode.Select ||
             (mode === ElementController.Mode.Edit &&
                 !elementController.isSelectedElement(this) &&
@@ -168,6 +174,12 @@ class DigitalPad(attributesMap: Map<String, Any>,
             paintEdit.color = if (mode === ElementController.Mode.Edit) 0x55FFFFFF else editColor
             canvas.drawRoundRect(rect, 18f * density, 18f * density, paintEdit)
         }
+    }
+
+    override fun releaseLatchedInput() {
+        direction = DIGITAL_PAD_DIRECTION_NO_DIRECTION
+        lastDirection = direction
+        invalidate()
     }
 
     private fun newDirectionCallback(direction: Int) {
@@ -214,7 +226,7 @@ class DigitalPad(attributesMap: Map<String, Any>,
                     setElementUpValue(key.tag.toString())
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, upValue)
             }
         })
 
@@ -227,7 +239,7 @@ class DigitalPad(attributesMap: Map<String, Any>,
                     (v as TextView).text = key.text
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, downValue)
             }
         })
 
@@ -240,7 +252,7 @@ class DigitalPad(attributesMap: Map<String, Any>,
                     (v as TextView).text = key.text
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, leftValue)
             }
         })
 
@@ -253,99 +265,46 @@ class DigitalPad(attributesMap: Map<String, Any>,
                     (v as TextView).text = key.text
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, rightValue)
             }
         })
 
         centralXNumberSeekbar!!.setProgressMin(centralXMin)
         centralXNumberSeekbar!!.setProgressMax(centralXMax)
         centralXNumberSeekbar!!.setValueWithNoCallBack(getElementCentralX())
-        centralXNumberSeekbar!!.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementCentralX(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(centralXNumberSeekbar!!, { progress ->
+            setElementCentralX(progress)
+        }, { save() })
         centralYNumberSeekbar!!.setProgressMin(centralYMin)
         centralYNumberSeekbar!!.setProgressMax(centralYMax)
         centralYNumberSeekbar!!.setValueWithNoCallBack(getElementCentralY())
-        centralYNumberSeekbar!!.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementCentralY(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(centralYNumberSeekbar!!, { progress ->
+            setElementCentralY(progress)
+        }, { save() })
 
         widthNumberSeekbar.setProgressMax(widthMax)
         widthNumberSeekbar.setProgressMin(widthMin)
         widthNumberSeekbar.setValueWithNoCallBack(getElementWidth())
-        widthNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementWidth(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(widthNumberSeekbar, { progress ->
+            setElementWidth(progress)
+        }, { save() })
 
         heightNumberSeekbar.setProgressMax(heightMax)
         heightNumberSeekbar.setProgressMin(heightMin)
         heightNumberSeekbar.setValueWithNoCallBack(getElementHeight())
-        heightNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementHeight(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(heightNumberSeekbar, { progress ->
+            setElementHeight(progress)
+        }, { save() })
 
         thickNumberSeekbar.setValueWithNoCallBack(thick)
-        thickNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementThick(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(thickNumberSeekbar, { progress ->
+            setElementThick(progress)
+        }, { save() })
 
         layerNumberSeekbar.setValueWithNoCallBack(layer)
-        layerNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                setElementLayer(layerNumberSeekbar.value)
-                save()
-            }
+        CrownInspectorSeekbarBinder.bind(layerNumberSeekbar, { }, {
+            setElementLayer(layerNumberSeekbar.value)
+            save()
         })
 
         CrownColorPickerBinder.bind(this, normalColorElementEditText, { this.normalColor }, this::setElementNormalColor)

@@ -14,7 +14,6 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
-import android.widget.SeekBar
 import android.widget.TextView
 import androidx.appcompat.widget.SwitchCompat
 
@@ -144,6 +143,13 @@ class DigitalMovableButton(attributesMap: Map<String, Any>,
     private var originalTouchY = 0f
     private var confirmedMove = false
     private var confirmedDrag = false
+    private var tapPending = false
+    private val finishTap = Runnable {
+        if (tapPending) {
+            tapPending = false
+            listener?.onRelease()
+        }
+    }
     private val dragTimerRunnable: Runnable
 
     private var timerLongClickTimeout = 3000L
@@ -256,11 +262,13 @@ class DigitalMovableButton(attributesMap: Map<String, Any>,
 
         dragTimerRunnable = Runnable {
             if (confirmedMove) return@Runnable
-            confirmedDrag = true
-            listener!!.onClick()
-            elementController.buttonVibrator()
-            isPressed = true
-            invalidate()
+            elementController.runForActiveTouch(this) {
+                confirmedDrag = true
+                isPressed = true
+                elementController.buttonVibrator()
+                listener!!.onClick()
+                invalidate()
+            }
         }
     }
 
@@ -270,16 +278,22 @@ class DigitalMovableButton(attributesMap: Map<String, Any>,
         val h = height.toFloat()
         val pressProgress = getPressVisualProgress()
 
+        val material = getMaterialParams()
         surfaceRenderer.drawButtonSurface(
             canvas, w, h, radius.toFloat(), thick.toFloat(), density,
-            normalColor, pressedColor, backgroundColor, pressProgress, currentMaterialTheme
+            normalColor, pressedColor, backgroundColor, pressProgress, currentMaterialTheme,
+            pressScale = material.pressScale,
+            pressSinkDp = material.pressSinkDp,
+            topHighlight = material.topHighlight,
+            glowRadiusDp = material.glowRadiusDp,
+            glowStrength = material.glowStrength
         )
         drawCrownButtonContent(
             canvas, w, h, density, text, if (isTrackpadMode) LEFT_MOUSE_VALUE else value,
             textSizePercent, normalTextColor, pressedTextColor, pressProgress
         )
 
-        val mode = elementController.getMode()
+        val mode = drawMode()
         if (mode === ElementController.Mode.Select ||
             (mode === ElementController.Mode.Edit &&
                 !elementController.isSelectedElement(this) &&
@@ -296,6 +310,7 @@ class DigitalMovableButton(attributesMap: Map<String, Any>,
         // notify listenersbuttonListener.onClick();
         println("onClickCallback")
         listener!!.onClick()
+        if (!isPressed || elementController.getMode() !== ElementController.Mode.Normal) return
         elementController.getHandler().removeCallbacks(longClickRunnable)
         elementController.getHandler().postDelayed(longClickRunnable, timerLongClickTimeout)
     }
@@ -324,10 +339,24 @@ class DigitalMovableButton(attributesMap: Map<String, Any>,
         }
     }
 
+    override fun releaseLatchedInput() {
+        handler.removeCallbacks(dragTimerRunnable)
+        handler.removeCallbacks(finishTap)
+        elementController.getHandler().removeCallbacks(longClickRunnable)
+        tapPending = false
+        confirmedMove = true
+        confirmedDrag = false
+        isFirstTouch = true
+        isPressed = false
+        invalidate()
+    }
+
     private fun handleTrackpadTouchEvent(event: MotionEvent): Boolean {
         val action = event.actionMasked
         when (action) {
             MotionEvent.ACTION_DOWN -> {
+                handler.removeCallbacks(finishTap)
+                finishTap.run()
                 lastX = event.x
                 lastY = event.y
                 originalTouchX = event.x
@@ -358,10 +387,11 @@ class DigitalMovableButton(attributesMap: Map<String, Any>,
                 handler.removeCallbacks(dragTimerRunnable)
                 if (confirmedDrag) {
                     listener!!.onRelease()
-                } else if (!confirmedMove) {
+                } else if (!confirmedMove && action == MotionEvent.ACTION_UP) {
                     elementController.buttonVibrator()
+                    tapPending = true
                     listener!!.onClick()
-                    handler.postDelayed({ listener!!.onRelease() }, 50)
+                    if (tapPending) handler.postDelayed(finishTap, 50)
                 }
                 isPressed = false
                 invalidate()
@@ -409,6 +439,7 @@ class DigitalMovableButton(attributesMap: Map<String, Any>,
                 elementController.buttonVibrator()
                 isPressed = true
                 onClickCallback()
+                if (!isPressed) return true
                 invalidate()
             }
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
@@ -436,6 +467,8 @@ class DigitalMovableButton(attributesMap: Map<String, Any>,
             activeGame.getHandleMotionEvent(activeGame.streamView, EventTemp)
         } catch (e: NullPointerException) {
             println("NullPointerException")
+        } finally {
+            EventTemp.recycle()
         }
         if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
             FirstTouchX = 0f
@@ -602,148 +635,72 @@ class DigitalMovableButton(attributesMap: Map<String, Any>,
                 valueBeforeTrackpad = null
                 save()
             }
-            pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+            pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, value)
         }
 
         centralXNumberSeekbar!!.setProgressMin(centralXMin)
         centralXNumberSeekbar!!.setProgressMax(centralXMax)
         centralXNumberSeekbar!!.setValueWithNoCallBack(getElementCentralX())
-        centralXNumberSeekbar!!.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementCentralX(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(centralXNumberSeekbar!!, { progress ->
+            setElementCentralX(progress)
+        }, { save() })
 
         centralYNumberSeekbar!!.setProgressMin(centralYMin)
         centralYNumberSeekbar!!.setProgressMax(centralYMax)
         centralYNumberSeekbar!!.setValueWithNoCallBack(getElementCentralY())
-        centralYNumberSeekbar!!.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementCentralY(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(centralYNumberSeekbar!!, { progress ->
+            setElementCentralY(progress)
+        }, { save() })
 
         widthNumberSeekbar.setProgressMax(widthMax)
         widthNumberSeekbar.setProgressMin(widthMin)
         widthNumberSeekbar.setValueWithNoCallBack(getElementWidth())
-        widthNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementWidth(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
-                save()
-            }
+        CrownInspectorSeekbarBinder.bind(widthNumberSeekbar, { progress ->
+            setElementWidth(progress)
+        }, {
+            radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
+            save()
         })
 
         heightNumberSeekbar.setProgressMax(heightMax)
         heightNumberSeekbar.setProgressMin(heightMin)
         heightNumberSeekbar.setValueWithNoCallBack(getElementHeight())
-        heightNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementHeight(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
-                save()
-            }
+        CrownInspectorSeekbarBinder.bind(heightNumberSeekbar, { progress ->
+            setElementHeight(progress)
+        }, {
+            radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
+            save()
         })
 
         senseNumberSeekbar.setValueWithNoCallBack(sense)
-        senseNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementSense(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(senseNumberSeekbar, { progress ->
+            setElementSense(progress)
+        }, { save() })
 
         radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
         radiusNumberSeekbar.setValueWithNoCallBack(radius)
-        radiusNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementRadius(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(radiusNumberSeekbar, { progress ->
+            setElementRadius(progress)
+        }, { save() })
 
         thickNumberSeekbar.setValueWithNoCallBack(thick)
-        thickNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementThick(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(thickNumberSeekbar, { progress ->
+            setElementThick(progress)
+        }, { save() })
 
         layerNumberSeekbar.setValueWithNoCallBack(layer)
-        layerNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                setElementLayer(layerNumberSeekbar.value)
-                save()
-            }
+        CrownInspectorSeekbarBinder.bind(layerNumberSeekbar, { }, {
+            setElementLayer(layerNumberSeekbar.value)
+            save()
         })
 
         // Setup for new text size seekbar
         textSizeNumberSeekbar.setProgressMin(10) // 10%
         textSizeNumberSeekbar.setProgressMax(150) // 150%
         textSizeNumberSeekbar.setValueWithNoCallBack(textSizePercent)
-        textSizeNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementTextSizePercent(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(textSizeNumberSeekbar, { progress ->
+            setElementTextSizePercent(progress)
+        }, { save() })
 
         // Setup for all color pickers
         CrownColorPickerBinder.bind(this, normalColorElementEditText, { this.normalColor }, this::setElementNormalColor)

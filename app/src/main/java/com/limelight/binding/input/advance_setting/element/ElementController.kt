@@ -1,5 +1,6 @@
 package com.limelight.binding.input.advance_setting.element
 
+import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
 import android.content.SharedPreferences
@@ -15,6 +16,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import android.text.TextUtils
+import android.view.DragEvent
+import android.view.ViewConfiguration
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
@@ -63,20 +66,13 @@ class ElementController(private val controllerManager: ControllerManager, layout
     private val game: Game? = context as? Game
     private val handler: Handler = Handler(Looper.getMainLooper())
     private var currentToast: Toast? = null
-    private val directConfigSwitch = DirectConfigSwitchState()
-    private var dispatchingElement: Element? = null
-
     private val pageDeviceController: PageDeviceController = controllerManager.pageDeviceController!!
-
-    private var gamepadInputContext = GamepadInputContext()
 
     private val elementList = ArrayList<Element>()
 
     val elements: List<Element>
         get() = elementList
     private var elementIds: List<Long>? = null
-    private var keyEventRunnableMap: MutableMap<Short, Runnable> = HashMap()
-    private var mouseEventRunnableMap: MutableMap<Int, Runnable> = HashMap()
     private var elementsLayout: FrameLayout = layout
     private var mode: Mode = Mode.Normal
     private var returnToGameMenuAfterEdit: (() -> Unit)? = null
@@ -89,9 +85,6 @@ class ElementController(private val controllerManager: ControllerManager, layout
     private var selectedElement: Element? = null
     private var gameVibrator = false
     private var buttonVibrator = false
-
-    // 滚轮按住事件管理
-    private var mouseScrollRunnableMap: MutableMap<Int, Runnable> = HashMap()
     private var alignmentSnapEnabled = true
 
     // 拖动编辑开关变量（默认直接拖动）
@@ -102,6 +95,76 @@ class ElementController(private val controllerManager: ControllerManager, layout
     private val historyManager = CrownEditHistoryManager()
     private val multiSelection = LinkedHashSet<Element>()
     private val floatingToolbarController = CrownFloatingToolbarController(context, this)
+    private var playtestActive = false
+
+    private val actionRouter: CrownActionRouter by lazy {
+        CrownActionRouter(
+            context = context,
+            controllerManager = controllerManager,
+            handler = handler,
+            isPlaytestMode = { playtestActive },
+            isNormalMode = { mode === Mode.Normal },
+            enterEditModeFromAction = {
+                if (playtestActive) {
+                    exitPlaytest()
+                } else {
+                    buttonVibrator()
+                    game?.toggleBackKeyMenuType()
+                    enterEditMode()
+                }
+            },
+            showToast = { showToast(it) },
+            currentConfigId = { currentConfigId },
+            findElementById = { findElementById(it) },
+            isElementsAttachedToWindow = { elementsLayout.isAttachedToWindow }
+        )
+    }
+
+    private val inspectorAssembler: CrownInspectorAssembler by lazy {
+        CrownInspectorAssembler(
+            context = context,
+            controllerManager = controllerManager,
+            elementController = this,
+            elementsLayout = elementsLayout,
+            elementListProvider = { elementList },
+            floatingToolbarRefresh = { floatingToolbarController.refresh() },
+            openIconPickerFor = { floatingToolbarController.showIconPicker() },
+            deleteInspectorElement = { deleteInspectorElement(it) }
+        )
+    }
+
+    private val multiSelectOps: CrownMultiSelectOps by lazy {
+        CrownMultiSelectOps(
+            context = context,
+            controllerManager = controllerManager,
+            elementController = this,
+            elementsLayout = elementsLayout,
+            historyManager = historyManager,
+            currentConfigIdProvider = { currentConfigId },
+            multiSelectionProvider = { multiSelection },
+            selectedElementProvider = { selectedElement },
+            setSelectedElement = { selectedElement = it },
+            applySmartBindIcon = { el, tag, label -> applySmartBindIcon(el, tag, label) },
+            refreshToolbar = { floatingToolbarController.refresh() }
+        )
+    }
+    private val activeEditorGestures = mutableSetOf<String>()
+    private var pagesAlphaBeforeGesture = 1f
+
+    fun setEditorGestureActive(source: String, active: Boolean) {
+        if (mode !== Mode.Edit) return
+        val wasActive = activeEditorGestures.isNotEmpty()
+        if (active) activeEditorGestures.add(source) else activeEditorGestures.remove(source)
+        val nowActive = activeEditorGestures.isNotEmpty()
+        if (!wasActive && nowActive) {
+            controllerManager.superPagesController?.let { pagesAlphaBeforeGesture = it.chromeAlpha }
+            controllerManager.superPagesController?.chromeAlpha = 0f
+            floatingToolbarController.onElementDragStarted()
+        } else if (wasActive && !nowActive) {
+            controllerManager.superPagesController?.chromeAlpha = pagesAlphaBeforeGesture
+            floatingToolbarController.onElementDragFinished()
+        }
+    }
 
     private var safeAreaEnabled: Boolean = CrownMaterialTheme.isSafeAreaEnabled(context)
     private var idleFadeEnabled: Boolean = CrownMaterialTheme.isIdleFadeEnabled(context)
@@ -128,6 +191,10 @@ class ElementController(private val controllerManager: ControllerManager, layout
 
     init {
         this.pageEdit = LayoutInflater.from(context).inflate(R.layout.page_edit, null) as SuperPageLayout
+        this.pageEdit.edgeDocked = true
+        this.pageEdit.preferLeftEdge = true
+        this.pageEdit.fillWidth = false
+        this.pageEdit.edgeTopInsetDp = 0
         (pageEdit.findViewById<View>(R.id.crown_page_title_text) as TextView)
             .setText(R.string.game_menu_edit_mode)
         (pageEdit.findViewById<View>(R.id.crown_page_subtitle) as TextView)
@@ -138,6 +205,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
         this.editGridView.setMarqueeListener { left, top, right, bottom ->
             handleMarqueeFinished(left, top, right, bottom)
         }
+        this.editGridView.setMarqueeActivityListener { active -> setEditorGestureActive("marquee", active) }
         this.bottomViewAmount = elementsLayout.childCount
         val preferences = PreferenceManager.getDefaultSharedPreferences(context)
         this.alignmentSnapEnabled = preferences.getBoolean(PREF_CROWN_ALIGNMENT_SNAP_ENABLED, true)
@@ -259,6 +327,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
         @JvmStatic
         fun setMouseScrollRepeatInterval(interval: Int) {
             MOUSE_SCROLL_REPEAT_INTERVAL = interval
+            CrownActionRouter.setMouseScrollRepeatInterval(interval)
         }
     }
 
@@ -357,7 +426,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
         for (el in elementList) {
             if (el.visibility != View.VISIBLE) continue
             el.animate().cancel()
-            if (fade) {
+            if (fade && el.crownMaterialPresetId() != CrownMaterialTheme.PLAIN_TEXT.id) {
                 el.animate().alpha(IDLE_FADE_ALPHA).setDuration(240L).start()
             } else {
                 if (el.alpha != 1f) {
@@ -394,7 +463,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
         })
         pageEdit.findViewById<View>(R.id.page_edit_auto_color_all).setOnClickListener(object : View.OnClickListener {
             override fun onClick(v: View) {
-                applyCrownAutoColorsToAll()
+                inspectorAssembler.applyCrownAutoColorsToAll()
             }
         })
         (pageEdit.findViewById<View>(R.id.page_edit_edit_grid_width) as NumberSeekbar).setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
@@ -570,44 +639,143 @@ class ElementController(private val controllerManager: ControllerManager, layout
         view.setOnClickListener {
             if (bundleType != null) {
                 applyTemplateBundle(bundleType)
-                return@setOnClickListener
+            } else {
+                createElementFromTemplate(template, null)
             }
-            if (template == null) return@setOnClickListener
-            val dbHelper = controllerManager.superConfigDatabaseHelper!!
-            val before = historyManager.captureConfigSnapshot(dbHelper, currentConfigId)
-            val cv = ContentValues(template)
-            val elType = cv.getAsInteger(Element.COLUMN_INT_ELEMENT_TYPE)
-            if (elType != Element.ELEMENT_TYPE_SIMPLIFY_PERFORMANCE) {
-                materialTheme.applyColorsToContentValues(cv)
-                if (cv.getAsInteger(Element.COLUMN_INT_ELEMENT_RADIUS) == 24) {
-                    cv.put(Element.COLUMN_INT_ELEMENT_RADIUS, dp(14))
-                }
-            }
-            val mergedExtras = HashMap<String, Any>()
-            val rawExtras = cv.getAsString(Element.COLUMN_STRING_EXTRA_ATTRIBUTES)
-            if (!rawExtras.isNullOrBlank()) {
-                runCatching {
-                    val type = object : TypeToken<Map<String, Any>>() {}.type
-                    Gson().fromJson<Map<String, Any>>(rawExtras, type)
-                }.getOrNull()?.let { mergedExtras.putAll(it) }
-            }
-            mergedExtras[Element.CROWN_EXTRA_MATERIAL_PRESET] = materialTheme.id
-            cv.put(Element.COLUMN_STRING_EXTRA_ATTRIBUTES, Gson().toJson(mergedExtras))
-            val w = cv.getAsInteger(Element.COLUMN_INT_ELEMENT_WIDTH) ?: dp(56)
-            val h = cv.getAsInteger(Element.COLUMN_INT_ELEMENT_HEIGHT) ?: dp(56)
-            val (spawnX, spawnY) = findSmartSpawnCenter(w, h)
-            cv.put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, spawnX)
-            cv.put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, spawnY)
-            val created = addElement(cv)
-            val after = historyManager.captureConfigSnapshot(dbHelper, currentConfigId)
-            historyManager.commitFullConfig(before, after, created.elementId)
-            setSelectedElement(created)
-            controllerManager.superPagesController?.let { pages ->
-                pages.openNewPage(pages.pageNull)
-            }
-            floatingToolbarController.refresh()
+        }
+        if (template != null) {
+            bindDirectAddDrag(view, template)
         }
     }
+
+    @android.annotation.SuppressLint("ClickableViewAccessibility")
+    private fun bindDirectAddDrag(view: View, template: ContentValues) {
+        val slop = ViewConfiguration.get(context).scaledTouchSlop
+        var startX = 0f
+        var startY = 0f
+        var tracking = false
+        view.setOnTouchListener { row, event ->
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = event.rawX
+                    startY = event.rawY
+                    tracking = true
+                    // Decide the axis before ScrollView intercepts a diagonal movement.
+                    row.parent.requestDisallowInterceptTouchEvent(true)
+                }
+                MotionEvent.ACTION_MOVE -> if (tracking) {
+                    val dx = kotlin.math.abs(event.rawX - startX)
+                    val dy = kotlin.math.abs(event.rawY - startY)
+                    if (maxOf(dx, dy) > slop) {
+                        tracking = false
+                        row.parent.requestDisallowInterceptTouchEvent(false)
+                        val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
+                        try { row.onTouchEvent(cancel) } finally { cancel.recycle() }
+                        if (dx > dy) startAddCardDrag(row, template)
+                        return@setOnTouchListener true
+                    }
+                }
+                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    tracking = false
+                    row.parent.requestDisallowInterceptTouchEvent(false)
+                }
+            }
+            // Keep native click, accessibility and keyboard handling for normal taps.
+            false
+        }
+    }
+
+    private fun createElementFromTemplate(template: ContentValues?, dropCenter: Pair<Int, Int>?) {
+        if (template == null) return
+        val dbHelper = controllerManager.superConfigDatabaseHelper!!
+        val before = historyManager.captureConfigSnapshot(dbHelper, currentConfigId)
+        val cv = ContentValues(template)
+        val elType = cv.getAsInteger(Element.COLUMN_INT_ELEMENT_TYPE)
+        if (elType != Element.ELEMENT_TYPE_SIMPLIFY_PERFORMANCE) {
+            materialTheme.applyColorsToContentValues(cv)
+            if (cv.getAsInteger(Element.COLUMN_INT_ELEMENT_RADIUS) == 24) {
+                cv.put(Element.COLUMN_INT_ELEMENT_RADIUS, dp(14))
+            }
+        }
+        val mergedExtras = HashMap<String, Any>()
+        val rawExtras = cv.getAsString(Element.COLUMN_STRING_EXTRA_ATTRIBUTES)
+        if (!rawExtras.isNullOrBlank()) {
+            runCatching {
+                val type = object : TypeToken<Map<String, Any>>() {}.type
+                Gson().fromJson<Map<String, Any>>(rawExtras, type)
+            }.getOrNull()?.let { mergedExtras.putAll(it) }
+        }
+        mergedExtras[Element.CROWN_EXTRA_MATERIAL_PRESET] = themeForNewElement(elType).id
+        cv.put(Element.COLUMN_STRING_EXTRA_ATTRIBUTES, Gson().toJson(mergedExtras))
+        val w = cv.getAsInteger(Element.COLUMN_INT_ELEMENT_WIDTH) ?: dp(56)
+        val h = cv.getAsInteger(Element.COLUMN_INT_ELEMENT_HEIGHT) ?: dp(56)
+        val (spawnX, spawnY) = if (dropCenter != null) {
+            val canvasW = elementsLayout.width.takeIf { it > 0 } ?: context.resources.displayMetrics.widthPixels
+            val canvasH = elementsLayout.height.takeIf { it > 0 } ?: context.resources.displayMetrics.heightPixels
+            val halfW = w / 2
+            val halfH = h / 2
+            val x = dropCenter.first.coerceIn(halfW, (canvasW - halfW).coerceAtLeast(halfW))
+            val y = dropCenter.second.coerceIn(halfH, (canvasH - halfH).coerceAtLeast(halfH))
+            Pair(x, y)
+        } else {
+            findSmartSpawnCenter(w, h)
+        }
+        cv.put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, spawnX)
+        cv.put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, spawnY)
+        val created = addElement(cv)
+        val after = historyManager.captureConfigSnapshot(dbHelper, currentConfigId)
+        historyManager.commitFullConfig(before, after, created.elementId)
+        setSelectedElement(created)
+        if (dropCenter == null) controllerManager.superPagesController?.let { pages ->
+            pages.openNewPage(pages.pageNull)
+        }
+        floatingToolbarController.refresh()
+    }
+
+    private fun startAddCardDrag(view: View, template: ContentValues): Boolean {
+        val label = view.contentDescription?.toString().orEmpty()
+        val dragData = ClipData.newPlainText("crown_add_card", label)
+        val shadow = View.DragShadowBuilder(view)
+        val listener = View.OnDragListener { _, event ->
+            when (event.action) {
+                DragEvent.ACTION_DRAG_STARTED,
+                DragEvent.ACTION_DRAG_ENTERED,
+                DragEvent.ACTION_DRAG_LOCATION,
+                DragEvent.ACTION_DRAG_EXITED -> true
+                DragEvent.ACTION_DROP -> {
+                    if (mode === Mode.Edit) {
+                        createElementFromTemplate(
+                            template,
+                            Pair(event.x.roundToInt(), event.y.roundToInt())
+                        )
+                    }
+                    true
+                }
+                DragEvent.ACTION_DRAG_ENDED -> {
+                    elementsLayout.setOnDragListener(null)
+                    setEditorGestureActive("add", false)
+                    true
+                }
+                else -> true
+            }
+        }
+        elementsLayout.setOnDragListener(listener)
+        val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+            view.startDragAndDrop(dragData, shadow, null, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            view.startDrag(dragData, shadow, null, 0)
+        }
+        if (!started) {
+            elementsLayout.setOnDragListener(null)
+        } else {
+            setEditorGestureActive("add", true)
+        }
+        return true
+    }
+
+    private fun themeForNewElement(type: Int): CrownMaterialTheme =
+        if (materialTheme.supports(type)) materialTheme else CrownMaterialTheme.FROSTED_GLASS
 
     private fun applyTemplateBundle(bundleType: CrownTemplateBundles.BundleType) {
         val dbHelper = controllerManager.superConfigDatabaseHelper!!
@@ -627,7 +795,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
             return
         }
         for (element in created) {
-            element.setCrownExtra(Element.CROWN_EXTRA_MATERIAL_PRESET, materialTheme.id)
+            element.setCrownExtra(Element.CROWN_EXTRA_MATERIAL_PRESET, themeForNewElement(element.elementType).id)
             element.persistCrownExtras()
             element.persistCrownLayoutExtras()
         }
@@ -722,6 +890,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
     }
 
     fun dispose() {
+        cancelActiveInput()
         handler.removeCallbacksAndMessages(null)
         removeAllElementsOnScreen()
     }
@@ -730,37 +899,19 @@ class ElementController(private val controllerManager: ControllerManager, layout
         return handler
     }
 
-    fun beginElementEvent(element: Element, action: Int) {
-        dispatchingElement = element
-        if (action == MotionEvent.ACTION_DOWN) directConfigSwitch.begin(element)
-    }
+    fun beginElementEvent(element: Element, event: MotionEvent) = actionRouter.beginElementEvent(element, event)
 
-    fun endElementEvent(element: Element, action: Int) {
-        dispatchingElement = null
-        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
-            directConfigSwitch.finish(element, action == MotionEvent.ACTION_CANCEL)
-        }
-    }
+    fun endElementEvent(element: Element, action: Int) = actionRouter.endElementEvent(element, action)
 
-    fun cancelDirectConfigSwitch() {
-        directConfigSwitch.reset()
-    }
+    internal fun runForActiveTouch(element: Element, press: () -> Unit) = actionRouter.runForActiveTouch(element, press)
 
-    fun finishStreamTouch(action: Int) {
-        if (action == MotionEvent.ACTION_CANCEL) {
-            directConfigSwitch.reset()
-        } else if (action == MotionEvent.ACTION_UP) {
-            val target = directConfigSwitch.takeCompletedTarget()
-            val activeGame = game
-            if (target != null && activeGame != null && !activeGame.isFinishing && !activeGame.isDestroyed
-                && mode === Mode.Normal && elementsLayout.isAttachedToWindow) {
-                controllerManager.pageConfigController!!.switchDirectlyToConfig(target)
-            }
-        }
-    }
+    fun cancelDirectConfigSwitch() = actionRouter.cancelDirectConfigSwitch()
+
+    fun finishStreamTouch(action: Int) = actionRouter.finishStreamTouch(action)
 
     fun loadAllElement(configId: Long) {
-        directConfigSwitch.reset()
+        cancelActiveInput()
+        actionRouter.cancelDirectConfigSwitch()
         val profileChanged = currentConfigId != configId
         if (profileChanged) {
             historyManager.clear()
@@ -804,10 +955,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
 
         // --- 阶段二：链接 GroupButton 的子元素 ---
         // 此时，`elementList` 列表已经包含了当前配置下的所有 Element 对象
-        for (gb in groupButtonsToLink) {
-            // 调用我们将在 GroupButton 类中添加的新方法
-            gb.linkChildElements(elementList)
-        }
+        CrownGroupChildManager.linkAll(groupButtonsToLink, elementList)
 
         applyIdleFadeToElements(false)
         if (mode === Mode.Normal && idleFadeEnabled) {
@@ -871,19 +1019,23 @@ class ElementController(private val controllerManager: ControllerManager, layout
         controllerManager.superConfigDatabaseHelper!!.insertElement(contentValues)
 
         val element = loadElement(elementId)
+        if (element is GroupButton) element.linkChildElements(elementList)
         element.persistCrownLayoutExtras()
         return element
     }
 
     fun updateElement(elementId: Long, contentValues: ContentValues) {
+        if (playtestActive) return
         controllerManager.superConfigDatabaseHelper!!.updateElement(currentConfigId, elementId, contentValues)
     }
 
     fun deleteElement(element: Element) {
+        if (playtestActive) return
         if (element !in elementList) return
         controllerManager.superConfigDatabaseHelper!!.deleteElement(currentConfigId, element.elementId!!)
         detachElement(element)
         elementList.remove(element)
+        elementList.filterIsInstance<GroupButton>().forEach { it.forgetChild(element) }
     }
 
     private fun removeAllElementsOnScreen() {
@@ -1098,23 +1250,41 @@ class ElementController(private val controllerManager: ControllerManager, layout
         return pages.pageNow !== pages.pageNull && pages.pageNow !== pageEdit
     }
 
-    fun toggleInfoPage(elementSettingPage: SuperPageLayout) {
-        if (elementSettingPage !== controllerManager.superPagesController!!.pageNull) {
-            selectedElement?.let { owner ->
-                elementSettingPage.setTag(R.id.crown_auto_color_owner, owner)
+    internal fun openWheelGroupInspector(group: GroupButton) {
+        if (group !in elementList || mode != Mode.Edit) return
+        val pages = superPagesController
+        val wheel = selectedElement as? WheelPad
+        val previous = pages.pageNow
+        setSelectedElement(group)
+        val page = group.getInfoPage()
+        toggleInfoPage(page)
+        if (wheel == null || previous.getTag(R.id.crown_auto_color_owner) !== wheel) return
+        page.setPageReturnListener(object : SuperPageLayout.ReturnListener {
+            override fun returnCallBack() {
+                if (pages.pageNow !== page) return
+                if (wheel in elementList && page.lastPage === previous) {
+                    pages.returnToPreviousPage(page)
+                    setSelectedElement(wheel)
+                    wheel.updatePage()
+                } else {
+                    pages.openNewPage(pages.pageNull)
+                }
+                floatingToolbarController.refresh()
             }
-        }
+        })
+    }
+
+    fun toggleInfoPage(elementSettingPage: SuperPageLayout) {
         if (elementSettingPage === controllerManager.superPagesController!!.pageNow) {
-            controllerManager.superPagesController!!.openNewPage(
-                controllerManager.superPagesController!!.pageNull)
+            elementSettingPage.pageReturn()
         } else {
-            bindCrownInspectorHeader(elementSettingPage, selectedElement)
-            bindCrownInspectorPreview(elementSettingPage, selectedElement)
-            applyCrownDetailStyle(elementSettingPage)
-            compactCrownInspector(elementSettingPage)
-            promoteCrownDetailActions(elementSettingPage)
+            // Keep the approved 320dp width; only fill the safe vertical viewport.
+            elementSettingPage.edgeDocked = true
+            elementSettingPage.preferLeftEdge = false
+            elementSettingPage.fillWidth = false
+            elementSettingPage.edgeTopInsetDp = 0
             floatingToolbarController.dismissPopovers()
-            positionCrownDetailPageAwayFromOwner(elementSettingPage)
+            inspectorAssembler.prepareInspectorPage(elementSettingPage, selectedElement)
             controllerManager.superPagesController!!.openNewPage(elementSettingPage)
             floatingToolbarController.refresh()
             elementSettingPage.setPageReturnListener(object : SuperPageLayout.ReturnListener {
@@ -1126,940 +1296,8 @@ class ElementController(private val controllerManager: ControllerManager, layout
         }
     }
 
-    private fun bindCrownInspectorHeader(page: SuperPageLayout, element: Element?) {
-        val title = page.findViewById<TextView>(R.id.crown_page_title_text)
-        if (title != null && element != null) {
-            val titleText = element.getCrownInspectorTitle()
-            if (!titleText.isEmpty()) {
-                title.text = titleText
-            }
-        }
-        val headerRow = title?.parent as? ViewGroup ?: return
-        if (headerRow.findViewWithTag<View>("crown_inspector_close") == null) {
-            val close = TextView(context).apply {
-                text = "×"
-                tag = "crown_inspector_close"
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 20f)
-                setTextColor(context.resources.getColor(R.color.crown_text_secondary))
-                gravity = Gravity.CENTER
-                isClickable = true
-                isFocusable = true
-                contentDescription = context.getString(R.string.crown_back)
-                setOnClickListener {
-                    controllerManager.superPagesController!!.openNewPage(controllerManager.superPagesController!!.pageNull)
-                    floatingToolbarController.refresh()
-                }
-            }
-            headerRow.addView(close, LinearLayout.LayoutParams(dp(36), dp(36)))
-        }
-    }
-
-    private fun bindCrownInspectorPreview(page: SuperPageLayout, element: Element?) {
-        if (element == null) {
-            return
-        }
-        var preview = page.findViewById<CrownInspectorPreviewView>(R.id.crown_inspector_preview_view)
-        if (preview == null) {
-            val scrollView = findCrownDetailScrollView(page) ?: return
-            val rootContainer = scrollView.getChildAt(0) as? ViewGroup ?: return
-            preview = CrownInspectorPreviewView(context)
-            preview.id = R.id.crown_inspector_preview_view
-            val params = LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(64)
-            ).apply { bottomMargin = dp(8) }
-            rootContainer.addView(preview, 0, params)
-        }
-        preview.bind(element)
-    }
-
-    /**
-     * The element pages remain the source of truth for their bindings, but their
-     * original XML is intentionally verbose. Reflow consecutive numeric controls
-     * into compact two-column rows at runtime so every element type gets the same
-     * Inspector density without duplicating 13 page layouts.
-     */
-    private fun compactCrownInspector(page: SuperPageLayout) {
-        val scrollView = findCrownDetailScrollView(page)
-        if (scrollView == null || CROWN_INSPECTOR_COMPACT_TAG == scrollView.tag
-            || scrollView.getChildAt(0) !is ViewGroup) {
-            return
-        }
-
-        scrollView.setClipToPadding(false)
-        scrollView.setFillViewport(false)
-        val night = isNightMode()
-        if (night) {
-            scrollView.setBackgroundResource(R.drawable.crown_inspector_panel_bg)
-        }
-        scrollView.setPadding(
-            scrollView.paddingLeft,
-            Math.max(scrollView.paddingTop, dp(8)),
-            scrollView.paddingRight,
-            Math.max(scrollView.paddingBottom, dp(82))
-        )
-        val rootContainer = scrollView.getChildAt(0) as ViewGroup
-        if (night) {
-            for (i in 0 until rootContainer.childCount) {
-                val child = rootContainer.getChildAt(i)
-                if (child.background != null && child.findViewById<View>(R.id.crown_page_title_text) == null) {
-                    child.setBackgroundResource(R.drawable.crown_inspector_card_bg)
-                }
-            }
-        }
-        compactNumberSeekbars(rootContainer)
-        setupInspectorBatchStyleBar(page, rootContainer)
-        setupInspectorL1Tools(page, rootContainer)
-        setupInspectorAdvancedDisclosure(rootContainer)
-        scrollView.tag = CROWN_INSPECTOR_COMPACT_TAG
-    }
-
-    private fun setupInspectorL1Tools(page: SuperPageLayout, rootContainer: ViewGroup) {
-        val owner = getCrownAutoColorOwner(page) ?: selectedElement ?: return
-        val quickCard = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(
-                if (isNightMode()) R.drawable.crown_inspector_card_bg else R.drawable.crown_config_section_bg
-            )
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-        }
-
-        val opacityRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(2), 0, dp(2))
-        }
-        val opacityLabel = TextView(context).apply {
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTextColor(context.resources.getColor(R.color.crown_text_primary))
-            setTypeface(typeface, Typeface.BOLD)
-        }
-        var opacitySnapshot: ContentValues? = null
-        var trackingOpacity = false
-        val opacitySeek = SeekBar(context).apply {
-            max = 90
-            val accent = ColorStateList.valueOf(context.resources.getColor(R.color.ui_shell_accent))
-            progressTintList = accent
-            thumbTintList = accent
-            val current = owner.getOverallOpacityPercent() ?: 100
-            progress = (current - 10).coerceIn(0, max)
-            opacityLabel.text = context.getString(R.string.crown_popover_opacity) + ": $current%"
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onStartTrackingTouch(seekBar: SeekBar) {
-                    trackingOpacity = true
-                    opacitySnapshot = captureSnapshot(owner)
-                }
-
-                override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                    if (!fromUser) return
-                    val before = if (trackingOpacity) null else captureSnapshot(owner)
-                    val percent = (progress + 10).coerceIn(10, 100)
-                    owner.setOverallOpacityPercent(percent)
-                    opacityLabel.text = context.getString(R.string.crown_popover_opacity) + ": $percent%"
-                    if (!trackingOpacity) saveOpacity(before)
-                }
-
-                override fun onStopTrackingTouch(seekBar: SeekBar) {
-                    trackingOpacity = false
-                    saveOpacity(opacitySnapshot)
-                    opacitySnapshot = null
-                }
-
-                private fun saveOpacity(before: ContentValues?) {
-                    owner.updatePage()
-                    owner.save()
-                    commitElementChange(owner, before)
-                }
-            })
-        }
-        opacityRow.addView(opacityLabel, LinearLayout.LayoutParams(dp(78), ViewGroup.LayoutParams.WRAP_CONTENT))
-        opacityRow.addView(opacitySeek, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        quickCard.addView(opacityRow)
-
-        if (owner.getCrownStyle()?.radius != null) {
-            val radiusRow = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(0, dp(4), 0, dp(6))
-            }
-            val radiusLabel = TextView(context).apply {
-                text = context.getString(R.string.crown_popover_radius)
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setTextColor(context.resources.getColor(R.color.crown_text_secondary))
-            }
-            radiusRow.addView(radiusLabel, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            val presets = listOf(
-                0 to R.string.crown_radius_sharp,
-                1 to R.string.crown_radius_pill,
-                2 to R.string.crown_radius_round
-            )
-            for ((preset, labelRes) in presets) {
-                val chip = createCrownTextActionButton(context.getString(labelRes), false) {
-                    val before = captureSnapshot(owner)
-                    owner.setRoundedPreset(preset)
-                    owner.updatePage()
-                    owner.save()
-                    commitElementChange(owner, before)
-                }
-                radiusRow.addView(chip, LinearLayout.LayoutParams(dp(52), dp(30)).apply { marginStart = dp(4) })
-            }
-            quickCard.addView(radiusRow)
-        }
-
-        if (owner.supportsCrownIcon()) {
-            val iconButton = createCrownTextActionButton(
-                context.getString(R.string.crown_ctx_icon) + "…", false
-            ) {
-                setSelectedElement(owner)
-                floatingToolbarController.showIconPicker()
-            }
-            quickCard.addView(iconButton, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, dp(36)
-            ).apply { bottomMargin = dp(8) })
-        }
-        rootContainer.addView(quickCard, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(8) })
-    }
-
-    private fun setupInspectorBatchStyleBar(page: SuperPageLayout, rootContainer: ViewGroup) {
-        val row = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, dp(4), 0, dp(8))
-        }
-        val sameTypeBtn = createCrownTextActionButton(
-            context.getString(R.string.crown_inspector_apply_same_type),
-            false
-        ) {
-            val owner = getCrownAutoColorOwner(page) ?: selectedElement ?: return@createCrownTextActionButton
-            applyStyleToAll(owner, sameTypeOnly = true)
-        }
-        val allBtn = createCrownTextActionButton(
-            context.getString(R.string.crown_inspector_apply_all),
-            false
-        ) {
-            val owner = getCrownAutoColorOwner(page) ?: selectedElement ?: return@createCrownTextActionButton
-            applyStyleToAll(owner, sameTypeOnly = false)
-        }
-        row.addView(sameTypeBtn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { marginEnd = dp(6) })
-        row.addView(allBtn, LinearLayout.LayoutParams(0, dp(38), 1f))
-        val card = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(
-                if (isNightMode()) R.drawable.crown_inspector_card_bg else R.drawable.crown_config_section_bg
-            )
-            setPadding(dp(12), dp(8), dp(12), dp(8))
-            addView(row)
-        }
-        rootContainer.addView(card, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(8) })
-    }
-
-    private fun setupInspectorAdvancedDisclosure(rootContainer: ViewGroup) {
-        val advancedTargets = ArrayList<View>()
-        val colorHeaderLabels = listOf(
-            context.getString(R.string.page_section_color_config),
-            context.getString(R.string.page_section_border_color)
-        )
-
-        for (i in 0 until rootContainer.childCount) {
-            val card = rootContainer.getChildAt(i)
-            val isColorCard = colorHeaderLabels.any { containsTextMatch(card, it) }
-            if (isColorCard) {
-                advancedTargets.add(card)
-            } else {
-                collectColorRowTargets(card, card, advancedTargets)
-                collectSecondaryRowTargets(card, advancedTargets)
-            }
-        }
-
-        if (advancedTargets.isEmpty()) return
-
-        val advancedContainer = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(
-                if (isNightMode()) R.drawable.crown_inspector_card_bg else R.drawable.crown_config_section_bg
-            )
-            setPadding(dp(10), dp(8), dp(10), dp(8))
-            visibility = View.GONE
-        }
-        var pendingRow: LinearLayout? = null
-        for (target in advancedTargets.toList()) {
-            val parent = target.parent as? ViewGroup ?: continue
-            val isCardLike = target is ViewGroup && target.background != null
-            val isPair = target is LinearLayout && target.orientation == LinearLayout.HORIZONTAL &&
-                target.childCount == 2 &&
-                (0 until target.childCount).all { target.getChildAt(it) is NumberSeekbar }
-            parent.removeView(target)
-            pruneEmptyContainers(parent, rootContainer)
-            if (isCardLike) {
-                target.setBackgroundColor(0x00000000)
-            }
-            if (isCardLike || isPair) {
-                pendingRow = null
-                advancedContainer.addView(target, LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(6) })
-            } else {
-                var row = pendingRow
-                if (row == null) {
-                    row = LinearLayout(context).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.TOP
-                    }
-                    advancedContainer.addView(row, LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(6) })
-                    pendingRow = row
-                }
-                row.addView(target, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (row.childCount == 0) marginEnd = dp(6)
-                })
-                if (row.childCount >= 2) pendingRow = null
-            }
-        }
-        pendingRow = null
-        if (advancedContainer.childCount == 0) return
-
-        var expanded = false
-        val toggleView = TextView(context).apply {
-            text = "▸ " + context.getString(R.string.crown_inspector_advanced)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(context.resources.getColor(R.color.crown_text_secondary))
-            setBackgroundResource(
-                if (isNightMode()) R.drawable.crown_inspector_card_bg else R.drawable.crown_config_section_bg
-            )
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                expanded = !expanded
-                text = (if (expanded) "▾ " else "▸ ") + context.getString(R.string.crown_inspector_advanced)
-                advancedContainer.visibility = if (expanded) View.VISIBLE else View.GONE
-            }
-        }
-        rootContainer.addView(toggleView, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(8) })
-        rootContainer.addView(advancedContainer, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
-        hideEmptySectionCards(rootContainer, setOf(toggleView, advancedContainer))
-    }
-
-    private fun hasMeaningfulContent(view: View): Boolean {
-        if (view.visibility != View.VISIBLE) return false
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                if (hasMeaningfulContent(view.getChildAt(i))) return true
-            }
-            return false
-        }
-        if (view is TextView || view is ImageView) return true
-        val height = view.layoutParams?.height ?: 0
-        return height > dp(2)
-    }
-
-    private fun hideEmptySectionCards(rootContainer: ViewGroup, except: Set<View>) {
-        for (i in 0 until rootContainer.childCount) {
-            val card = rootContainer.getChildAt(i)
-            if (card in except || card.visibility != View.VISIBLE || card is TextView) continue
-            if (card.findViewById<View>(R.id.crown_page_title_text) != null) continue
-            if (card.findViewById<View>(R.id.crown_inspector_preview_view) != null) continue
-            if (card.background == null) continue
-            var content = false
-            if (card is ViewGroup) {
-                for (j in 0 until card.childCount) {
-                    val child = card.getChildAt(j)
-                    if (child is com.limelight.binding.input.advance_setting.superpage.CrownSectionTextView) {
-                        continue
-                    }
-                    if (hasMeaningfulContent(child)) {
-                        content = true
-                        break
-                    }
-                }
-            }
-            card.visibility = if (content) View.VISIBLE else View.GONE
-        }
-    }
-
-    private fun containsTextMatch(view: View, label: String): Boolean {
-        if (view is TextView && view.text != null && view.text.toString() == label) {
-            return true
-        }
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                if (containsTextMatch(view.getChildAt(i), label)) return true
-            }
-        }
-        return false
-    }
-
-    private fun resourceEntryName(view: View): String {
-        if (view.id == View.NO_ID) return ""
-        return try {
-            context.resources.getResourceEntryName(view.id)
-        } catch (_: Resources.NotFoundException) {
-            ""
-        }
-    }
-
-    private fun isInputView(view: View): Boolean {
-        return view is NumberSeekbar || view is EditText || view is Button || view is SwitchCompat
-    }
-
-    private fun inputCounts(view: View): Pair<Int, Int> {
-        var total = 0
-        var color = 0
-        fun visit(v: View) {
-            if (isInputView(v)) {
-                total++
-                if (resourceEntryName(v).contains("color")) color++
-            }
-            if (v is ViewGroup) {
-                for (i in 0 until v.childCount) visit(v.getChildAt(i))
-            }
-        }
-        visit(view)
-        return Pair(total, color)
-    }
-
-    private fun collectColorRowTargets(view: View, card: View, out: MutableList<View>) {
-        if (isInputView(view) && resourceEntryName(view).contains("color")) {
-            var target: View = view
-            var parent = view.parent as? ViewGroup
-            while (parent != null && parent !== card) {
-                val (total, color) = inputCounts(parent)
-                if (total == 0 || total != color) break
-                target = parent
-                parent = parent.parent as? ViewGroup
-            }
-            if (!out.contains(target)) out.add(target)
-            return
-        }
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                collectColorRowTargets(view.getChildAt(i), card, out)
-            }
-        }
-    }
-
-    private fun isSecondarySeekbar(view: View): Boolean {
-        if (view !is NumberSeekbar || view.id == View.NO_ID) return false
-        val idName = try {
-            context.resources.getResourceEntryName(view.id)
-        } catch (_: Resources.NotFoundException) {
-            ""
-        }
-        return idName.endsWith("_central_x") ||
-            idName.endsWith("_central_y") ||
-            idName.endsWith("_thick") ||
-            idName.endsWith("_layer")
-    }
-
-    private fun collectSecondaryRowTargets(view: View, out: MutableList<View>) {
-        if (view is NumberSeekbar) {
-            if (isSecondarySeekbar(view)) {
-                val parent = view.parent as? LinearLayout
-                if (parent != null && parent.orientation == LinearLayout.HORIZONTAL &&
-                    parent.childCount in 1..2 &&
-                    (0 until parent.childCount).all { isSecondarySeekbar(parent.getChildAt(it)) }) {
-                    if (!out.contains(parent)) out.add(parent)
-                } else if (!out.contains(view)) {
-                    out.add(view)
-                }
-            }
-            return
-        }
-        if (view is ViewGroup) {
-            for (i in 0 until view.childCount) {
-                collectSecondaryRowTargets(view.getChildAt(i), out)
-            }
-        }
-    }
-
-    private fun pruneEmptyContainers(start: ViewGroup, root: ViewGroup) {
-        var parent: ViewGroup? = start
-        while (parent != null && parent !== root) {
-            if (parent.childCount != 0) break
-            val grand = parent.parent as? ViewGroup ?: break
-            grand.removeView(parent)
-            parent = grand
-        }
-    }
-
-    private fun compactNumberSeekbars(parent: ViewGroup) {
-        var i = 0
-        while (i < parent.childCount) {
-            val child = parent.getChildAt(i)
-            if (child is NumberSeekbar) {
-                val start = i
-                val seekbars = ArrayList<NumberSeekbar>()
-                while (i < parent.childCount && parent.getChildAt(i) is NumberSeekbar) {
-                    seekbars.add(parent.getChildAt(i) as NumberSeekbar)
-                    i++
-                }
-                for (seekbar in seekbars) {
-                    seekbar.setCompactMode(true)
-                }
-
-                if (seekbars.size >= 2) {
-                    parent.removeViews(start, seekbars.size)
-                    var insertAt = start
-                    for (offset in 0 until seekbars.size step 2) {
-                        val row = LinearLayout(context)
-                        row.orientation = LinearLayout.HORIZONTAL
-                        row.gravity = Gravity.CENTER_VERTICAL
-                        val rowParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT, dp(46))
-                        if (insertAt > 0) {
-                            rowParams.topMargin = dp(2)
-                        }
-
-                        val first = seekbars[offset]
-                        val firstParams = LinearLayout.LayoutParams(
-                            0, dp(40), 1f)
-                        firstParams.marginEnd = dp(4)
-                        row.addView(first, firstParams)
-
-                        if (offset + 1 < seekbars.size) {
-                            val second = seekbars[offset + 1]
-                            val secondParams = LinearLayout.LayoutParams(
-                                0, dp(40), 1f)
-                            secondParams.marginStart = dp(4)
-                            row.addView(second, secondParams)
-                        }
-                        parent.addView(row, (if (insertAt++ == start) start else insertAt - 1), rowParams)
-                    }
-                    i = start + (seekbars.size + 1) / 2
-                }
-                continue
-            }
-
-            if (child is ViewGroup && "crown_inspector_preview" != child.tag) {
-                compactNumberSeekbars(child as ViewGroup)
-            }
-            i++
-        }
-    }
-
-    private fun positionCrownDetailPageAwayFromOwner(page: SuperPageLayout) {
-        val owner = getCrownAutoColorOwner(page) ?: return
-        if (owner.width <= 0) {
-            return
-        }
-
-        val location = IntArray(2)
-        owner.getLocationOnScreen(location)
-        val ownerCenterX = location[0] + owner.width / 2f
-        val screenWidth = context.resources.displayMetrics.widthPixels
-        val targetPosition = if (ownerCenterX > screenWidth / 2f)
-            SuperPagesController.BoxPosition.Left
-        else
-            SuperPagesController.BoxPosition.Right
-        controllerManager.superPagesController!!.setPosition(targetPosition)
-    }
-
-    private fun promoteCrownDetailActions(page: SuperPageLayout) {
-        if (page.findViewWithTag<View>(CROWN_DETAIL_ACTION_BAR_TAG) != null) {
-            return
-        }
-
-        val actionButtons = ArrayList<Button>()
-        collectCrownActionButtons(page, actionButtons)
-        val autoColorOwner = getCrownAutoColorOwner(page)
-        val supportsAutoColor = autoColorOwner != null && autoColorOwner.supportsCrownAutoColors()
-        val copyButton = findCrownActionButton(actionButtons, "_copy")
-        val deleteButton = findCrownActionButton(actionButtons, "_delete")
-        if (copyButton == null && deleteButton == null && !supportsAutoColor) {
-            return
-        }
-
-        val actionBar = LinearLayout(context)
-        actionBar.tag = CROWN_DETAIL_ACTION_BAR_TAG
-        actionBar.gravity = Gravity.CENTER_VERTICAL
-        actionBar.orientation = LinearLayout.HORIZONTAL
-        actionBar.setPadding(dp(12), dp(10), dp(12), dp(14))
-        actionBar.setBackgroundResource(
-            if (isNightMode()) R.drawable.crown_inspector_footer_bg else R.drawable.crown_panel_footer_bg
-        )
-
-        val detailScroll = findCrownDetailScrollView(page)
-        if (detailScroll != null) {
-            detailScroll.setClipToPadding(false)
-            detailScroll.setPadding(
-                detailScroll.paddingLeft,
-                detailScroll.paddingTop,
-                detailScroll.paddingRight,
-                Math.max(detailScroll.paddingBottom, dp(160))
-            )
-        }
-
-        val actionBarParams = FrameLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.BOTTOM
-        )
-        actionBar.elevation = dp(6).toFloat()
-
-        if (supportsAutoColor) {
-            val autoColorButton = createCrownIconActionButton(
-                R.drawable.phc_action_auto_color,
-                context.getString(R.string.crown_auto_color_action)
-            ) { applyCrownAutoColors(autoColorOwner, page) }
-            actionBar.addView(autoColorButton, createCrownIconActionParams())
-        }
-
-        if (copyButton != null) {
-            val copyAction = createCrownTextActionButton(
-                copyButton.text ?: context.getString(R.string.crown_ctx_copy), false
-            ) { copyButton.performClick() }
-            actionBar.addView(copyAction, LinearLayout.LayoutParams(
-                0, dp(42), 1f))
-            actionBar.addView(View(context), LinearLayout.LayoutParams(dp(8), 1))
-            copyButton.setVisibility(View.GONE)
-            hideActionRowIfNeeded(copyButton)
-        }
-
-        if (deleteButton != null) {
-            val deleteAction = createCrownTextActionButton(
-                deleteButton.text ?: context.getString(R.string.crown_ctx_delete), false
-            ) { deleteInspectorElement(page) }
-            (deleteAction.getChildAt(0) as? TextView)?.setTextColor(
-                context.resources.getColor(R.color.app_action_sheet_danger)
-            )
-            actionBar.addView(deleteAction, LinearLayout.LayoutParams(
-                0, dp(42), 1f))
-            actionBar.addView(View(context), LinearLayout.LayoutParams(dp(8), 1))
-            deleteButton.setVisibility(View.GONE)
-            hideActionRowIfNeeded(deleteButton)
-        }
-
-        val doneAction = createCrownTextActionButton(
-            context.getString(R.string.crown_edit_done), true
-        ) {
-            controllerManager.superPagesController!!
-                .openNewPage(controllerManager.superPagesController!!.pageNull)
-            floatingToolbarController.refresh()
-        }
-        actionBar.addView(doneAction, LinearLayout.LayoutParams(0, dp(42), 1.2f))
-
-        page.addView(actionBar, actionBarParams)
-        val root = findCrownDetailScrollView(page)?.getChildAt(0) as? ViewGroup
-        if (root != null) {
-            hideEmptySectionCards(root, emptySet())
-        }
-    }
-
-    private fun findCrownActionButton(actionButtons: List<Button>, idSuffix: String): Button? {
-        for (button in actionButtons) {
-            val idName: String
-            try {
-                idName = context.resources.getResourceEntryName(button.id)
-            } catch (e: Resources.NotFoundException) {
-                continue
-            }
-            if (idName.endsWith(idSuffix)) {
-                return button
-            }
-        }
-        return null
-    }
-
-    private fun createCrownTextActionButton(label: CharSequence, primary: Boolean,
-                                            listener: View.OnClickListener): LinearLayout {
-        val actionButton = LinearLayout(context)
-        actionButton.gravity = Gravity.CENTER
-        actionButton.orientation = LinearLayout.HORIZONTAL
-        actionButton.setBackgroundResource(if (primary)
-            R.drawable.crown_primary_button_bg
-        else
-            R.drawable.crown_ghost_button_bg)
-        actionButton.isClickable = true
-        actionButton.isFocusable = true
-        val text = TextView(context)
-        text.text = label
-        text.textSize = 13f
-        if (primary) {
-            text.setTypeface(text.typeface, android.graphics.Typeface.BOLD)
-        }
-        text.setTextColor(context.resources.getColor(if (primary)
-            R.color.crown_on_accent
-        else
-            R.color.crown_text_secondary))
-        actionButton.addView(text)
-        actionButton.setOnClickListener(listener)
-        return actionButton
-    }
-
-    private fun addCrownHeaderDeleteButton(page: SuperPageLayout, originalDelete: Button) {
-        // Inspector pages carry their own tagged header row; fall back to the
-        // shared crown_page_title structure for pages that use it.
-        var header: ViewGroup? = null
-        val titleText = page.findViewById<View>(R.id.crown_page_title_text)
-        if (titleText != null && titleText.parent is ViewGroup) {
-            header = titleText.parent as ViewGroup
-        }
-        if (header == null || page.findViewWithTag<View>("crown_header_delete") != null) {
-            return
-        }
-        val deleteButton = createCrownIconActionButton(
-            R.drawable.phc_action_trash,
-            if (originalDelete.contentDescription != null)
-                originalDelete.contentDescription
-            else
-                originalDelete.text
-        ) { deleteInspectorElement(page) }
-        deleteButton.tag = "crown_header_delete"
-        deleteButton.setColorFilter(
-            context.resources.getColor(R.color.app_action_sheet_danger))
-        val params = LinearLayout.LayoutParams(dp(32), dp(32))
-        params.marginStart = dp(8)
-        header.addView(deleteButton, params)
-    }
-
-    private fun findCrownDetailScrollView(view: View): ScrollView? {
-        if (view is ScrollView) {
-            return view as ScrollView
-        }
-        if (view !is ViewGroup) {
-            return null
-        }
-        val group = view as ViewGroup
-        for (i in 0 until group.childCount) {
-            val result = findCrownDetailScrollView(group.getChildAt(i))
-            if (result != null) return result
-        }
-        return null
-    }
-
-    private fun createCrownIconActionButton(iconResId: Int, contentDescription: CharSequence, listener: View.OnClickListener): ImageButton {
-        val actionButton = ImageButton(context)
-        actionButton.setBackgroundResource(R.drawable.crown_action_icon_button_bg)
-        actionButton.setColorFilter(context.resources.getColor(R.color.crown_text_primary))
-        actionButton.contentDescription = contentDescription
-        actionButton.setImageResource(iconResId)
-        actionButton.setPadding(dp(12), dp(12), dp(12), dp(12))
-        actionButton.scaleType = ImageView.ScaleType.CENTER_INSIDE
-        actionButton.setOnClickListener(listener)
-        return actionButton
-    }
-
-    private fun createCrownIconActionParams(): LinearLayout.LayoutParams {
-        val buttonParams = LinearLayout.LayoutParams(
-            dp(48),
-            ViewGroup.LayoutParams.MATCH_PARENT
-        )
-        buttonParams.marginStart = dp(4)
-        return buttonParams
-    }
-
-    private fun getCrownAutoColorOwner(page: SuperPageLayout): Element? {
-        val owner = page.getTag(R.id.crown_auto_color_owner)
-        return owner as Element?
-    }
-
-    private fun applyCrownAutoColors(element: Element?, page: SuperPageLayout) {
-        if (context !is Game) {
-            Toast.makeText(context, R.string.crown_auto_color_no_frame, Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        CrownScreenColorSampler.sample(context as Game, object : CrownScreenColorSampler.Callback {
-            override fun onPalette(palette: CrownAutoColorPalette) {
-                if (element!!.applyCrownAutoColors(palette, page)) {
-                    Toast.makeText(context, R.string.crown_auto_color_done, Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(context, R.string.crown_auto_color_failed, Toast.LENGTH_SHORT).show()
-                }
-            }
-
-            override fun onError(message: String) {
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-            }
-        })
-    }
-
-    private fun applyCrownAutoColorsToAll() {
-        if (context !is Game) {
-            Toast.makeText(context, R.string.crown_auto_color_no_frame, Toast.LENGTH_SHORT).show()
-            return
-        }
-
-        CrownScreenColorSampler.sample(context as Game, object : CrownScreenColorSampler.Callback {
-            override fun onPalette(palette: CrownAutoColorPalette) {
-                var appliedCount = 0
-                for (element in elementList) {
-                    if (!element.supportsCrownAutoColors()) {
-                        continue
-                    }
-                    if (element.applyCrownAutoColors(palette, null)) {
-                        appliedCount++
-                    }
-                }
-
-                if (appliedCount > 0) {
-                    Toast.makeText(
-                        context,
-                        context.getString(R.string.crown_auto_color_all_done, appliedCount),
-                        Toast.LENGTH_SHORT
-                    ).show()
-                } else {
-                    Toast.makeText(context, R.string.crown_auto_color_no_supported_elements, Toast.LENGTH_SHORT).show()
-                }
-            }
-
-            override fun onError(message: String) {
-                Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-            }
-        })
-    }
-
-    private fun collectCrownActionButtons(view: View, actionButtons: MutableList<Button>) {
-        if (view is Button && isCrownDetailActionButton(view)) {
-            actionButtons.add(view as Button)
-            return
-        }
-
-        if (view is ViewGroup) {
-            val viewGroup = view as ViewGroup
-            for (i in 0 until viewGroup.childCount) {
-                collectCrownActionButtons(viewGroup.getChildAt(i), actionButtons)
-            }
-        }
-    }
-
-    private fun isCrownDetailActionButton(view: View): Boolean {
-        if (view.id == View.NO_ID) {
-            return false
-        }
-
-        val idName: String
-        try {
-            idName = context.resources.getResourceEntryName(view.id)
-        } catch (e: Resources.NotFoundException) {
-            return false
-        }
-        return idName.endsWith("_copy")
-            || idName.endsWith("_delete")
-            || idName.endsWith("_reset")
-            || idName.endsWith("_ensure")
-    }
-
-    private fun hideActionRowIfNeeded(originalButton: Button) {
-        val parent = originalButton.parent
-        if (parent !is ViewGroup) {
-            return
-        }
-
-        val row = parent as ViewGroup
-        if (containsVisibleActionButton(row)) {
-            return
-        }
-        if (containsVisibleNonActionChild(row)) {
-            return
-        }
-
-        row.setVisibility(View.GONE)
-        val sectionParent = row.parent
-        if (sectionParent is ViewGroup) {
-            val section = sectionParent as ViewGroup
-            if (hasOnlyTextAndHiddenActionRows(section)) {
-                section.setVisibility(View.GONE)
-            }
-        }
-    }
-
-    private fun containsVisibleActionButton(viewGroup: ViewGroup): Boolean {
-        for (i in 0 until viewGroup.childCount) {
-            val child = viewGroup.getChildAt(i)
-            if (child is Button && child.visibility == View.VISIBLE && isCrownDetailActionButton(child)) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private fun containsVisibleNonActionChild(viewGroup: ViewGroup): Boolean {
-        for (i in 0 until viewGroup.childCount) {
-            val child = viewGroup.getChildAt(i)
-            if (child.visibility != View.VISIBLE) {
-                continue
-            }
-            if (child !is Button || !isCrownDetailActionButton(child)) {
-                return true
-            }
-        }
-        return false
-    }
-
-    private fun hasOnlyTextAndHiddenActionRows(viewGroup: ViewGroup): Boolean {
-        var hasHiddenActionRow = false
-        for (i in 0 until viewGroup.childCount) {
-            val child = viewGroup.getChildAt(i)
-            if (child.visibility == View.GONE && child is ViewGroup) {
-                hasHiddenActionRow = true
-                continue
-            }
-            if (child is TextView) {
-                continue
-            }
-            return false
-        }
-        return hasHiddenActionRow
-    }
-
     private fun dp(value: Int): Int {
-        return Math.round(value * context.resources.displayMetrics.density)
-    }
-
-    private fun applyCrownDetailStyle(view: View) {
-        if (view is SwitchCompat) {
-            val switchView = view as SwitchCompat
-            AppSwitchStyle.apply(switchView)
-        } else if (view is RadioButton) {
-            val radioButton = view as RadioButton
-            radioButton.setTextColor(context.resources.getColor(R.color.crown_text_primary))
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                radioButton.buttonTintList = getColorStateList(R.color.crown_radio_button)
-            }
-        } else if (view is Button) {
-            val button = view as Button
-            button.setBackgroundResource(R.drawable.crown_config_action_button_bg)
-            button.setTextColor(context.resources.getColor(R.color.crown_text_primary))
-        } else if (view is EditText) {
-            val editText = view as EditText
-            editText.setTextColor(context.resources.getColor(R.color.crown_text_primary))
-            editText.setHintTextColor(context.resources.getColor(R.color.crown_text_secondary))
-        }
-
-        if (view is ViewGroup) {
-            val viewGroup = view as ViewGroup
-            for (i in 0 until viewGroup.childCount) {
-                applyCrownDetailStyle(viewGroup.getChildAt(i))
-            }
-        }
-    }
-
-    private fun isNightMode(): Boolean {
-        return (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
-            Configuration.UI_MODE_NIGHT_YES
-    }
-
-    private fun getColorStateList(colorResId: Int): ColorStateList {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            return context.resources.getColorStateList(colorResId, context.theme)
-        }
-        return context.resources.getColorStateList(colorResId)
+        return (value * context.resources.displayMetrics.density).roundToInt()
     }
 
     val currentEditingPage: SuperPageLayout
@@ -2073,9 +1311,38 @@ class ElementController(private val controllerManager: ControllerManager, layout
         multiSelection.clear()
         armedStyle = null
         tapToBindMode = false
+        playtestActive = false
         changeMode(Mode.Edit)
         open()
         floatingToolbarController.onModeChanged(Mode.Edit)
+    }
+
+    fun isPlaytestMode(): Boolean = playtestActive
+
+    fun enterPlaytest() {
+        if (mode !== Mode.Edit || playtestActive) return
+        floatingToolbarController.dismissPopovers()
+        controllerManager.superPagesController?.let { pages ->
+            if (pages.pageNow !== pages.pageNull) pages.openNewPage(pages.pageNull)
+        }
+        selectedElement = null
+        multiSelectMode = false
+        multiSelection.clear()
+        armedStyle = null
+        tapToBindMode = false
+        editGridView.setMarqueeEnabled(false)
+        clearAlignmentGuides()
+        playtestActive = true
+        changeMode(Mode.Normal)
+    }
+
+    fun exitPlaytest() {
+        if (!playtestActive) return
+        playtestActive = false
+        changeMode(Mode.Edit)
+        controllerManager.superPagesController?.let { pages ->
+            if (pages.pageNow !== pages.pageNull) pages.openNewPage(pages.pageNull)
+        }
     }
 
     fun open() {
@@ -2102,9 +1369,15 @@ class ElementController(private val controllerManager: ControllerManager, layout
         if (this.mode === mode) {
             return
         }
+        if (activeEditorGestures.isNotEmpty()) {
+            activeEditorGestures.clear()
+            controllerManager.superPagesController?.chromeAlpha = pagesAlphaBeforeGesture
+            floatingToolbarController.onElementDragFinished()
+        }
+        actionRouter.cancelMacros()
 
         if (this.mode === Mode.Normal) {
-            elementList.forEach { it.releaseLatchedInput() }
+            cancelActiveInput()
         }
         this.mode = mode
         when (mode) {
@@ -2127,9 +1400,11 @@ class ElementController(private val controllerManager: ControllerManager, layout
                 for (element in elementList) {
                     element.invalidate()
                 }
-                applyIdleFadeToElements(false)
-                if (idleFadeEnabled) {
-                    scheduleIdleFade()
+                if (!playtestActive) {
+                    applyIdleFadeToElements(false)
+                    if (idleFadeEnabled) {
+                        scheduleIdleFade()
+                    }
                 }
             }
             Mode.Edit -> {
@@ -2521,7 +1796,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
             multiDragBeforeSnapshot = null
             multiDragStartCenters = emptyMap()
         }
-        floatingToolbarController.onElementDragStarted()
+        setEditorGestureActive("element", true)
     }
 
     fun isSharedElementDrag(): Boolean = multiDragStartCenters.isNotEmpty()
@@ -2626,11 +1901,11 @@ class ElementController(private val controllerManager: ControllerManager, layout
     }
 
     fun notifyElementTransformed(element: Element) {
-        floatingToolbarController.onElementDragStarted()
+        setEditorGestureActive("element", true)
     }
 
     fun notifyElementTransformFinished(element: Element) {
-        floatingToolbarController.onElementDragFinished()
+        setEditorGestureActive("element", false)
     }
 
     fun openQuickKeyPicker(element: Element) {
@@ -2640,7 +1915,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
             val label = key.text?.toString() ?: pageDeviceController.getKeyNameByValue(valueTag)
             applyQuickKey(element, valueTag, label)
         }
-        pageDeviceController.open(callback, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+        pageDeviceController.open(callback, View.VISIBLE, View.VISIBLE, View.VISIBLE, element.getPrimaryKeyValue())
     }
 
     fun applyQuickKeyToSelected(valueTag: String, label: String) {
@@ -2738,27 +2013,67 @@ class ElementController(private val controllerManager: ControllerManager, layout
         floatingToolbarController.refresh()
     }
 
-    fun deleteElementWithHistory(element: Element) {
-        if (element !in elementList) return
+    internal fun deleteGroupWithChildren(group: GroupButton) {
+        deleteWithHistory(group, group.getChildIds().mapNotNull(::findElementById))
+    }
+
+    fun deleteElementWithHistory(element: Element) = deleteWithHistory(element, emptyList())
+
+    private fun deleteWithHistory(element: Element, children: List<Element>) {
+        if (playtestActive || element !in elementList) return
         val db = controllerManager.superConfigDatabaseHelper ?: return
         val before = historyManager.captureConfigSnapshot(db, currentConfigId)
+        val targets = listOf(element) + children
         controllerManager.superPagesController?.let { pages ->
-            if (pages.pageNow === element.getInfoPage()) {
+            val owner = pages.pageNow.getTag(R.id.crown_auto_color_owner)
+            if (targets.any { it === owner }) {
                 pages.openNewPage(pages.pageNull)
             }
         }
-        multiSelection.remove(element)
-        if (selectedElement === element) {
-            selectedElement = null
-        }
-        deleteElement(element)
+        multiSelection.removeAll(targets.toSet())
+        if (selectedElement in targets) setSelectedElement(null)
+        targets.forEach(::deleteElement)
         val after = historyManager.captureConfigSnapshot(db, currentConfigId)
         historyManager.commitFullConfig(before, after, null)
         floatingToolbarController.refresh()
     }
 
     private fun deleteInspectorElement(page: SuperPageLayout) {
-        getCrownAutoColorOwner(page)?.let(::deleteElementWithHistory)
+        (page.getTag(R.id.crown_auto_color_owner) as? Element)?.let(::deleteElementWithHistory)
+    }
+
+    internal fun showThemeFeedback(theme: CrownMaterialTheme, rows: List<ContentValues>,
+                                   targets: Collection<Element>, confirm: Boolean = true) {
+        if (theme == CrownMaterialTheme.PLAIN_TEXT) {
+            val affected = targets.filter { theme.supports(it.elementType) }.mapNotNull { it.elementId }.toSet()
+            if (rows.any { it.getAsLong("element_id") in affected &&
+                    it.getAsString(Element.COLUMN_STRING_ELEMENT_TEXT).isNullOrBlank() }) {
+                showToast(context.getString(R.string.crown_plain_text_empty_label))
+                return
+            }
+        }
+        if (confirm) showToast(context.getString(R.string.crown_theme_applied, context.getString(theme.labelRes)))
+    }
+
+    internal fun applyThemeToElement(el: Element, theme: CrownMaterialTheme) {
+        if (!theme.supports(el.elementType)) return
+        el.markCrownMaterial(theme)
+        // Text-only is a rendering choice. Keep the user's text colors, size and icon settings.
+        if (theme != CrownMaterialTheme.PLAIN_TEXT && el !is SimplifyPerformance) {
+            el.getCrownStyle()?.let { style ->
+                el.applyCrownStyle(CrownElementStyle(
+                    normalColor = theme.defaultNormalColor,
+                    pressedColor = theme.defaultPressedColor,
+                    backgroundColor = theme.defaultBackgroundColor,
+                    normalTextColor = style.normalTextColor?.let { theme.defaultNormalTextColor },
+                    pressedTextColor = style.pressedTextColor?.let { theme.defaultPressedTextColor },
+                    radius = style.radius, thick = style.thick, textSizePercent = style.textSizePercent
+                ))
+            }
+            el.save()
+        }
+        el.invalidate()
+        el.updatePage()
     }
 
     fun applyMaterialThemeToAll(theme: CrownMaterialTheme) {
@@ -2767,34 +2082,13 @@ class ElementController(private val controllerManager: ControllerManager, layout
         CrownMaterialTheme.setCurrent(context, theme)
         val db = controllerManager.superConfigDatabaseHelper
         val before = db?.let { historyManager.captureConfigSnapshot(it, currentConfigId) }
-        for (el in elementList) {
-            el.markCrownMaterial(theme)
-            if (el is SimplifyPerformance) {
-                el.save()
-                continue
-            }
-            val currentStyle = el.getCrownStyle() ?: continue
-            el.applyCrownStyle(
-                CrownElementStyle(
-                    normalColor = theme.defaultNormalColor,
-                    pressedColor = theme.defaultPressedColor,
-                    backgroundColor = theme.defaultBackgroundColor,
-                    normalTextColor = currentStyle.normalTextColor?.let { theme.defaultNormalTextColor },
-                    pressedTextColor = currentStyle.pressedTextColor?.let { theme.defaultPressedTextColor },
-                    radius = currentStyle.radius,
-                    thick = currentStyle.thick,
-                    textSizePercent = currentStyle.textSizePercent
-                )
-            )
-            el.updatePage()
-            el.save()
-        }
+        elementList.forEach { applyThemeToElement(it, theme) }
         if (db != null && before != null) {
             val after = historyManager.captureConfigSnapshot(db, currentConfigId)
             historyManager.commitFullConfig(before, after, selectedElement?.elementId, previousTheme.id, theme.id)
         }
         floatingToolbarController.refresh()
-        showToast(context.getString(R.string.crown_theme_applied, context.getString(theme.labelRes)))
+        showThemeFeedback(theme, before.orEmpty(), elementList)
     }
 
     fun hasClassicElements(): Boolean = elementList.any { it.crownMaterialPresetId() == null }
@@ -2802,37 +2096,16 @@ class ElementController(private val controllerManager: ControllerManager, layout
     fun upgradeClassicElements() {
         val db = controllerManager.superConfigDatabaseHelper ?: return
         val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        var count = 0
-        for (el in elementList) {
-            if (el.crownMaterialPresetId() != null) continue
-            el.markCrownMaterial(materialTheme)
-            val currentStyle = el.getCrownStyle()
-            if (currentStyle != null && el !is SimplifyPerformance) {
-                el.applyCrownStyle(
-                    CrownElementStyle(
-                        normalColor = materialTheme.defaultNormalColor,
-                        pressedColor = materialTheme.defaultPressedColor,
-                        backgroundColor = materialTheme.defaultBackgroundColor,
-                        normalTextColor = currentStyle.normalTextColor?.let { materialTheme.defaultNormalTextColor },
-                        pressedTextColor = currentStyle.pressedTextColor?.let { materialTheme.defaultPressedTextColor },
-                        radius = currentStyle.radius,
-                        thick = currentStyle.thick,
-                        textSizePercent = currentStyle.textSizePercent
-                    )
-                )
-            }
-            el.updatePage()
-            el.save()
-            count++
-        }
+        val classic = elementList.filter { it.crownMaterialPresetId() == null && materialTheme.supports(it.elementType) }
+        classic.forEach { applyThemeToElement(it, materialTheme) }
         val after = historyManager.captureConfigSnapshot(db, currentConfigId)
         historyManager.commitFullConfig(before, after, selectedElement?.elementId)
         floatingToolbarController.refresh()
-        showToast(context.getString(R.string.crown_theme_applied, context.getString(materialTheme.labelRes)))
+        showThemeFeedback(materialTheme, before, classic)
     }
 
     fun applyCrownAutoColorsToAllFromToolbar() {
-        applyCrownAutoColorsToAll()
+        inspectorAssembler.applyCrownAutoColorsToAll()
     }
 
     fun applyStyleToAll(source: Element, sameTypeOnly: Boolean) {
@@ -2855,442 +2128,36 @@ class ElementController(private val controllerManager: ControllerManager, layout
         showToast(context.getString(R.string.crown_style_applied_count, count))
     }
 
-    fun alignMultiSelectionLeft() {
-        if (multiSelection.size < 2) return
-        val left = multiSelection.minOf { it.getElementCentralX() - it.getElementWidth() / 2 }
-        moveSelectedElements { el -> Pair(left + el.getElementWidth() / 2, el.getElementCentralY()) }
-    }
-
-    fun alignMultiSelectionBottom() {
-        if (multiSelection.size < 2) return
-        val bottom = multiSelection.maxOf { it.getElementCentralY() + (it.getElementHeight() + 1) / 2 }
-        moveSelectedElements { el -> Pair(el.getElementCentralX(), bottom - (el.getElementHeight() + 1) / 2) }
-    }
-
-    fun alignMultiSelectionTop() {
-        if (multiSelection.size < 2) return
-        val top = multiSelection.minOf { it.getElementCentralY() - it.getElementHeight() / 2 }
-        moveSelectedElements { el -> Pair(el.getElementCentralX(), top + el.getElementHeight() / 2) }
-    }
-
-    fun alignMultiSelectionRight() {
-        if (multiSelection.size < 2) return
-        val right = multiSelection.maxOf { it.getElementCentralX() + (it.getElementWidth() + 1) / 2 }
-        moveSelectedElements { el -> Pair(right - (el.getElementWidth() + 1) / 2, el.getElementCentralY()) }
-    }
-
-    fun distributeMultiSelectionHorizontally() = distributeMultiSelection(horizontal = true)
-
-    fun distributeMultiSelectionVertically() = distributeMultiSelection(horizontal = false)
-
-    private fun distributeMultiSelection(horizontal: Boolean) {
-        if (multiSelection.size < 3) return
-        fun center(el: Element) = if (horizontal) el.getElementCentralX() else el.getElementCentralY()
-        val sorted = multiSelection.sortedBy(::center)
-        val start = center(sorted.first())
-        val step = (center(sorted.last()) - start).toFloat() / sorted.lastIndex
-        val targets = sorted.mapIndexed { index, el ->
-            val target = (start + step * index).roundToInt()
-            el to if (horizontal) Pair(target, el.getElementCentralY()) else Pair(el.getElementCentralX(), target)
-        }.toMap()
-        applyLayoutPositions(targets)
-    }
-
-    fun mirrorMultiSelectionHorizontally() {
-        if (multiSelection.isEmpty()) return
-        val canvasW = elementsLayout.width.takeIf { it > 0 } ?: context.resources.displayMetrics.widthPixels
-        val byId = multiSelection.associateBy { it.elementId }
-        val targets = CrownBatchOps.mirrorX(multiSelection.mapNotNull(::batchItem), canvasW)
-        if (applyLayoutPositions(targets.mapNotNull { placement ->
-                byId[placement.id]?.let { it to Pair(placement.centralX, placement.centralY) }
-            }.toMap())) {
-            showToast(context.getString(R.string.crown_multi_mirrored, multiSelection.size))
-        }
-    }
-
-    private fun moveSelectedElements(position: (Element) -> Pair<Int, Int>) =
-        applyLayoutPositions(multiSelection.associateWith(position))
-
-    private fun batchItem(el: Element): CrownBatchOps.Item? {
-        val id = el.elementId ?: return null
-        return CrownBatchOps.Item(id, el.elementType, el.getElementCentralX(), el.getElementCentralY(),
-            el.getElementWidth(), el.getElementHeight())
-    }
-
-    private fun applyLayoutPositions(targets: Map<Element, Pair<Int, Int>>): Boolean {
-        if (targets.isEmpty()) return false
-        val db = controllerManager.superConfigDatabaseHelper ?: return false
-        val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        val visited = HashSet<Element>()
-        fun move(el: Element, x: Int, y: Int) {
-            if (!visited.add(el)) return
-            val oldX = el.getElementCentralX()
-            val oldY = el.getElementCentralY()
-            el.applySnappedCentralPosition(x, y)
-            val dx = el.getElementCentralX() - oldX
-            val dy = el.getElementCentralY() - oldY
-            if (dx == 0 && dy == 0) return
-            el.updatePage()
-            el.save()
-            el.persistCrownLayoutExtras()
-            (el as? GroupButton)?.positionFollowers()?.forEach { child ->
-                // A selected child has its own target. Apply that target exactly once.
-                if (child !in targets) move(child, child.getElementCentralX() + dx, child.getElementCentralY() + dy)
-            }
-        }
-        for ((el, position) in targets) move(el, position.first, position.second)
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, selectedElement?.elementId)
-        floatingToolbarController.refresh()
-        return true
-    }
-
-    fun unifyMultiSelectionOpacity() {
-        if (multiSelection.size < 2) return
-        val reference = selectedElement?.getOverallOpacityPercent()
-            ?: multiSelection.firstOrNull()?.getOverallOpacityPercent()
-            ?: 100
-        val db = controllerManager.superConfigDatabaseHelper ?: return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        for (el in multiSelection) {
-            el.setOverallOpacityPercent(reference)
-            el.updatePage()
-            el.save()
-        }
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, selectedElement?.elementId)
-        floatingToolbarController.refresh()
-    }
-
-    fun scaleMultiSelectionBy(factor: Float) {
-        if (multiSelection.isEmpty()) return
-        val db = controllerManager.superConfigDatabaseHelper ?: return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        for (el in multiSelection) {
-            val newW = (el.getElementWidth() * factor).roundToInt()
-            val newH = (el.getElementHeight() * factor).roundToInt()
-            el.resizeTo(newW, newH)
-            el.save()
-            el.persistCrownLayoutExtras()
-        }
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, selectedElement?.elementId)
-        floatingToolbarController.refresh()
-    }
-
-    fun duplicateMultiSelection() {
-        if (multiSelection.isEmpty()) return
-        val db = controllerManager.superConfigDatabaseHelper ?: return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        val sources = multiSelection.toList()
-        val created = ArrayList<Element>()
-        val canvasW = elementsLayout.width.takeIf { it > 0 } ?: context.resources.displayMetrics.widthPixels
-        val canvasH = elementsLayout.height.takeIf { it > 0 } ?: context.resources.displayMetrics.heightPixels
-        for (source in sources) {
-            val snapshot = captureSnapshot(source) ?: continue
-            val width = source.getElementWidth()
-            val height = source.getElementHeight()
-            val cx = (source.getElementCentralX() + dp(20)).coerceIn(width / 2, (canvasW - width / 2).coerceAtLeast(width / 2))
-            val cy = (source.getElementCentralY() + dp(20)).coerceIn(height / 2, (canvasH - height / 2).coerceAtLeast(height / 2))
-            snapshot.put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, cx)
-            snapshot.put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, cy)
-            created.add(addElement(snapshot))
-        }
-        if (created.isEmpty()) return
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, created.lastOrNull()?.elementId)
-        multiSelection.clear()
-        multiSelection.addAll(created)
-        setSelectedElement(created.lastOrNull())
-        for (el in elementList) el.invalidate()
-        floatingToolbarController.refresh()
-    }
-
-    fun deleteMultiSelection() {
-        if (multiSelection.isEmpty()) return
-        val db = controllerManager.superConfigDatabaseHelper ?: return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        val targets = multiSelection.toList()
-        multiSelection.clear()
-        if (selectedElement != null && targets.contains(selectedElement)) {
-            selectedElement = null
-        }
-        for (el in targets) {
-            controllerManager.superPagesController?.let { pages ->
-                if (pages.pageNow === el.getInfoPage()) {
-                    pages.openNewPage(pages.pageNull)
-                }
-            }
-            deleteElement(el)
-        }
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, null)
-        floatingToolbarController.refresh()
-    }
-
-    fun centerMultiSelectionHorizontally() {
-        if (multiSelection.size < 2) return
-        val db = controllerManager.superConfigDatabaseHelper ?: return
-        val canvasW = elementsLayout.width.takeIf { it > 0 } ?: context.resources.displayMetrics.widthPixels
-        val minLeft = multiSelection.minOf { it.getElementCentralX() - it.getElementWidth() / 2f }
-        val maxRight = multiSelection.maxOf { it.getElementCentralX() + it.getElementWidth() / 2f }
-        val delta = (canvasW / 2f - (minLeft + maxRight) / 2f).roundToInt()
-        if (delta == 0) return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        for (el in multiSelection) {
-            el.setElementCentralX(el.getElementCentralX() + delta)
-            el.updatePage()
-            el.save()
-            el.persistCrownLayoutExtras()
-        }
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, selectedElement?.elementId)
-        floatingToolbarController.refresh()
-    }
-
-    fun centerMultiSelectionVertically() {
-        if (multiSelection.size < 2) return
-        val db = controllerManager.superConfigDatabaseHelper ?: return
-        val canvasH = elementsLayout.height.takeIf { it > 0 } ?: context.resources.displayMetrics.heightPixels
-        val minTop = multiSelection.minOf { it.getElementCentralY() - it.getElementHeight() / 2f }
-        val maxBottom = multiSelection.maxOf { it.getElementCentralY() + it.getElementHeight() / 2f }
-        val delta = (canvasH / 2f - (minTop + maxBottom) / 2f).roundToInt()
-        if (delta == 0) return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        for (el in multiSelection) {
-            el.setElementCentralY(el.getElementCentralY() + delta)
-            el.updatePage()
-            el.save()
-            el.persistCrownLayoutExtras()
-        }
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, selectedElement?.elementId)
-        floatingToolbarController.refresh()
-    }
-
-    fun multiSelectionOpacityPercent(): Int {
-        val selectedOpacity = selectedElement?.takeIf { it in multiSelection }?.getOverallOpacityPercent()
-        return selectedOpacity ?: multiSelection.firstNotNullOfOrNull { it.getOverallOpacityPercent() } ?: 100
-    }
-
-    fun beginMultiBatch(): List<ContentValues>? {
-        val db = controllerManager.superConfigDatabaseHelper ?: return null
-        return historyManager.captureConfigSnapshot(db, currentConfigId)
-    }
-
-    fun previewMultiSelectionOpacity(percent: Int) {
-        val p = percent.coerceIn(10, 100)
-        for (el in multiSelection) {
-            el.setOverallOpacityPercent(p)
-            el.invalidate()
-        }
-    }
-
-    fun commitMultiBatch(before: List<ContentValues>?) {
-        if (before == null) return
-        val db = controllerManager.superConfigDatabaseHelper ?: return
-        for (el in multiSelection) {
-            el.updatePage()
-            el.save()
-            el.persistCrownLayoutExtras()
-        }
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, selectedElement?.elementId)
-        floatingToolbarController.refresh()
-    }
-
-    fun setMultiSelectionOpacity(percent: Int) {
-        val before = beginMultiBatch() ?: return
-        previewMultiSelectionOpacity(percent)
-        commitMultiBatch(before)
-    }
-
-    fun applyRadiusPresetToMultiSelection(preset: Int) {
-        if (multiSelection.isEmpty()) return
-        val db = controllerManager.superConfigDatabaseHelper ?: return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        for (el in multiSelection) {
-            if (!CrownBatchOps.radiusEligible(el.elementType)) continue
-            el.setRoundedPreset(preset)
-            el.updatePage()
-            el.save()
-        }
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, selectedElement?.elementId)
-        floatingToolbarController.refresh()
-    }
-
-    fun applyContentModeToMultiSelection(mode: Int) {
-        if (multiSelection.isEmpty()) return
-        val db = controllerManager.superConfigDatabaseHelper ?: return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        for (el in multiSelection) {
-            if (!CrownBatchOps.quickFillEligible(el.elementType)) continue
-            if (mode != Element.CROWN_CONTENT_MODE_TEXT && el.crownIconId() == null) {
-                val tag = el.getPrimaryKeyValue()
-                if (tag != null) applySmartBindIcon(el, tag, "")
-                if (el.crownIconId() == null) {
-                    el.setCrownIcon(
-                        if (tag?.startsWith("k") == true) CrownSurfaceRenderer.ICON_KEYBOARD
-                        else CrownSurfaceRenderer.ICON_GAMEPAD
-                    )
-                }
-            }
-            el.setCrownContentMode(mode)
-            el.updatePage()
-            el.save()
-        }
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, selectedElement?.elementId)
-        floatingToolbarController.refresh()
-    }
-
-    fun applyAnchorStyleToMultiSelection() {
-        if (multiSelection.isEmpty()) return
-        val anchor = selectedElement?.takeIf { multiSelection.contains(it) } ?: multiSelection.firstOrNull() ?: return
-        val style = anchor.getCrownStyle() ?: return
-        val preset = anchor.crownMaterialPresetId()
-        val db = controllerManager.superConfigDatabaseHelper ?: return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        for (el in multiSelection) {
-            el.applyCrownStyle(style)
-            if (preset != null) {
-                el.setCrownExtra(Element.CROWN_EXTRA_MATERIAL_PRESET, preset)
-                el.persistCrownExtras()
-            }
-            el.updatePage()
-            el.save()
-        }
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, anchor.elementId)
-        floatingToolbarController.refresh()
-        showToast(context.getString(R.string.crown_brush_applied))
-    }
-
-    fun applyMaterialThemeToSelection(theme: CrownMaterialTheme) {
-        if (multiSelection.isEmpty()) return
-        val db = controllerManager.superConfigDatabaseHelper ?: return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        for (el in multiSelection) {
-            el.markCrownMaterial(theme)
-            if (el is SimplifyPerformance) {
-                el.save()
-                continue
-            }
-            val currentStyle = el.getCrownStyle() ?: continue
-            el.applyCrownStyle(
-                CrownElementStyle(
-                    normalColor = theme.defaultNormalColor,
-                    pressedColor = theme.defaultPressedColor,
-                    backgroundColor = theme.defaultBackgroundColor,
-                    normalTextColor = currentStyle.normalTextColor?.let { theme.defaultNormalTextColor },
-                    pressedTextColor = currentStyle.pressedTextColor?.let { theme.defaultPressedTextColor },
-                    radius = currentStyle.radius,
-                    thick = currentStyle.thick,
-                    textSizePercent = currentStyle.textSizePercent
-                )
-            )
-            el.updatePage()
-            el.save()
-        }
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, selectedElement?.elementId)
-        floatingToolbarController.refresh()
-    }
-
-    fun applyQuickFillToSelection(entries: List<Pair<String, String>>) {
-        if (multiSelection.isEmpty() || entries.isEmpty()) return
-        val db = controllerManager.superConfigDatabaseHelper ?: return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        val items = multiSelection.mapNotNull { el ->
-            val id = el.elementId ?: return@mapNotNull null
-            CrownBatchOps.Item(
-                id, el.elementType, el.getElementCentralX(), el.getElementCentralY(),
-                el.getElementWidth(), el.getElementHeight()
-            )
-        }
-        val eligibleIds = multiSelection.filter { it.supportsPrimaryKeyBinding() }.mapNotNull { it.elementId }.toSet()
-        val orderedIds = CrownBatchOps.visualOrder(items).map { it.id }.filter { it in eligibleIds }
-        val byId = multiSelection.associateBy { it.elementId }
-        var filled = 0
-        orderedIds.forEachIndexed { index, id ->
-            val el = byId[id] ?: return@forEachIndexed
-            val (tag, label) = entries[index % entries.size]
-            el.bindPrimaryKey(tag, label)
-            applySmartBindIcon(el, tag, label)
-            el.updatePage()
-            el.save()
-            filled++
-        }
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, selectedElement?.elementId)
-        floatingToolbarController.refresh()
-        showToast(context.getString(R.string.crown_multi_fill_applied, filled))
-    }
-
-    fun layoutMultiSelectionAsRow() = layoutMultiSelection(LayoutMode.ROW)
-
-    fun layoutMultiSelectionAsColumn() = layoutMultiSelection(LayoutMode.COLUMN)
-
-    fun layoutMultiSelectionAsGrid() = layoutMultiSelection(LayoutMode.GRID)
-
-    private enum class LayoutMode { ROW, COLUMN, GRID }
-
-    private fun layoutMultiSelection(mode: LayoutMode) {
-        if (multiSelection.size < 2) return
-        if (mode == LayoutMode.GRID && multiSelection.size < 4) return
-        val canvasW = elementsLayout.width.takeIf { it > 0 } ?: context.resources.displayMetrics.widthPixels
-        val canvasH = elementsLayout.height.takeIf { it > 0 } ?: context.resources.displayMetrics.heightPixels
-        val gap = dp(10)
-        val items = multiSelection.mapNotNull(::batchItem)
-        val placements = when (mode) {
-            LayoutMode.ROW -> CrownBatchOps.layoutRow(items, canvasW, canvasH, gap)
-            LayoutMode.COLUMN -> CrownBatchOps.layoutColumn(items, canvasW, canvasH, gap)
-            LayoutMode.GRID -> CrownBatchOps.layoutGrid(items, canvasW, canvasH, gap)
-        }
-        val byId = multiSelection.associateBy { it.elementId }
-        applyLayoutPositions(placements.mapNotNull { placement ->
-            byId[placement.id]?.let { it to Pair(placement.centralX, placement.centralY) }
-        }.toMap())
-    }
-
-    fun alignMultiSelectionCenterH() {
-        if (multiSelection.size < 2) return
-        val center = (multiSelection.minOf { it.getElementCentralX() - it.getElementWidth() / 2 } +
-            multiSelection.maxOf { it.getElementCentralX() + (it.getElementWidth() + 1) / 2 }) / 2f
-        moveSelectedElements { el -> Pair(center.roundToInt(), el.getElementCentralY()) }
-    }
-
-    fun alignMultiSelectionCenterV() {
-        if (multiSelection.size < 2) return
-        val center = (multiSelection.minOf { it.getElementCentralY() - it.getElementHeight() / 2 } +
-            multiSelection.maxOf { it.getElementCentralY() + (it.getElementHeight() + 1) / 2 }) / 2f
-        moveSelectedElements { el -> Pair(el.getElementCentralX(), center.roundToInt()) }
-    }
-
-    fun unifyMultiSelectionSize() {
-        if (multiSelection.size < 2) return
-        val reference = selectedElement?.takeIf { multiSelection.contains(it) } ?: multiSelection.first()
-        val targetW = reference.getElementWidth()
-        val targetH = reference.getElementHeight()
-        val db = controllerManager.superConfigDatabaseHelper ?: return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigId)
-        for (el in multiSelection) {
-            if (el === reference) continue
-            if (el.isAspectRatioLocked()) {
-                val side = minOf(targetW, targetH)
-                el.resizeTo(side, side)
-            } else {
-                el.resizeTo(targetW, targetH)
-            }
-            el.updatePage()
-            el.save()
-            el.persistCrownLayoutExtras()
-        }
-        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, reference.elementId)
-        floatingToolbarController.refresh()
-    }
+    fun alignMultiSelectionLeft() = multiSelectOps.alignMultiSelectionLeft()
+    fun alignMultiSelectionBottom() = multiSelectOps.alignMultiSelectionBottom()
+    fun alignMultiSelectionTop() = multiSelectOps.alignMultiSelectionTop()
+    fun alignMultiSelectionRight() = multiSelectOps.alignMultiSelectionRight()
+    fun distributeMultiSelectionHorizontally() = multiSelectOps.distributeMultiSelectionHorizontally()
+    fun distributeMultiSelectionVertically() = multiSelectOps.distributeMultiSelectionVertically()
+    fun mirrorMultiSelectionHorizontally() = multiSelectOps.mirrorMultiSelectionHorizontally()
+    fun unifyMultiSelectionOpacity() = multiSelectOps.unifyMultiSelectionOpacity()
+    fun scaleMultiSelectionBy(factor: Float) = multiSelectOps.scaleMultiSelectionBy(factor)
+    fun duplicateMultiSelection() = multiSelectOps.duplicateMultiSelection()
+    fun deleteMultiSelection() = multiSelectOps.deleteMultiSelection()
+    fun centerMultiSelectionHorizontally() = multiSelectOps.centerMultiSelectionHorizontally()
+    fun centerMultiSelectionVertically() = multiSelectOps.centerMultiSelectionVertically()
+    fun multiSelectionOpacityPercent(): Int = multiSelectOps.multiSelectionOpacityPercent()
+    fun beginMultiBatch(): List<ContentValues>? = multiSelectOps.beginMultiBatch()
+    fun previewMultiSelectionOpacity(percent: Int) = multiSelectOps.previewMultiSelectionOpacity(percent)
+    fun commitMultiBatch(before: List<ContentValues>?) = multiSelectOps.commitMultiBatch(before)
+    fun setMultiSelectionOpacity(percent: Int) = multiSelectOps.setMultiSelectionOpacity(percent)
+    fun applyRadiusPresetToMultiSelection(preset: Int) = multiSelectOps.applyRadiusPresetToMultiSelection(preset)
+    fun applyContentModeToMultiSelection(mode: Int) = multiSelectOps.applyContentModeToMultiSelection(mode)
+    fun applyAnchorStyleToMultiSelection() = multiSelectOps.applyAnchorStyleToMultiSelection()
+    fun applyMaterialThemeToSelected(theme: CrownMaterialTheme) = multiSelectOps.applyMaterialThemeToSelected(theme)
+    fun applyMaterialThemeToSelection(theme: CrownMaterialTheme) = multiSelectOps.applyMaterialThemeToSelection(theme)
+    fun applyQuickFillToSelection(entries: List<Pair<String, String>>) = multiSelectOps.applyQuickFillToSelection(entries)
+    fun layoutMultiSelectionAsRow() = multiSelectOps.layoutMultiSelectionAsRow()
+    fun layoutMultiSelectionAsColumn() = multiSelectOps.layoutMultiSelectionAsColumn()
+    fun layoutMultiSelectionAsGrid() = multiSelectOps.layoutMultiSelectionAsGrid()
+    fun alignMultiSelectionCenterH() = multiSelectOps.alignMultiSelectionCenterH()
+    fun alignMultiSelectionCenterV() = multiSelectOps.alignMultiSelectionCenterV()
+    fun unifyMultiSelectionSize() = multiSelectOps.unifyMultiSelectionSize()
 
     fun getMode(): Mode {
         return mode
@@ -3314,511 +2181,28 @@ class ElementController(private val controllerManager: ControllerManager, layout
         return null // 如果没有找到
     }
 
-    // 添加开始滚轮按住的方法
-    fun startMouseScrollHold(scrollDirection: Int) {
-        val activeGame = game ?: return
-        // 立即发送一次滚轮事件（按下事件）
-        activeGame.mouseVScroll(scrollDirection.toByte())
+    fun startMouseScrollHold(scrollDirection: Int) = actionRouter.startMouseScrollHold(scrollDirection)
 
-        // 创建持续滚动的Runnable
-        val direction = scrollDirection
-        val scrollRunnable = object : Runnable {
-            override fun run() {
-                // 发送重复的滚轮事件（按住事件）
-                activeGame.mouseVScroll(direction.toByte())
-                // 继续安排下一次滚动
-                handler.postDelayed(this, MOUSE_SCROLL_REPEAT_INTERVAL.toLong())
-            }
-        }
+    fun stopMouseScrollHold(scrollDirection: Int) = actionRouter.stopMouseScrollHold(scrollDirection)
 
-        // 取消之前相同方向的滚动任务
-        mouseScrollRunnableMap[scrollDirection]?.let { handler.removeCallbacks(it) }
+    fun getSendEventHandler(key: String?): SendEventHandler? = actionRouter.getSendEventHandler(key)
 
-        // 存储新的滚动任务
-        mouseScrollRunnableMap[scrollDirection] = scrollRunnable
+    fun sendKeyEvent(buttonDown: Boolean, keyCode: Short) = actionRouter.sendKeyEvent(buttonDown, keyCode)
 
-        // 安排首次重复滚动（延迟执行，区分按下和按住）
-        handler.postDelayed(scrollRunnable, MOUSE_SCROLL_INITIAL_DELAY.toLong())
-    }
+    fun sendMouseEvent(mouseId: Int, down: Boolean) = actionRouter.sendMouseEvent(mouseId, down)
 
-    // 添加停止滚轮按住的方法
-    fun stopMouseScrollHold(scrollDirection: Int) {
-        mouseScrollRunnableMap[scrollDirection]?.let { handler.removeCallbacks(it) }
-        mouseScrollRunnableMap.remove(scrollDirection)
-    }
+    fun sendMouseScroll(scrollDirection: Int) = actionRouter.sendMouseScroll(scrollDirection)
 
-    // 辅助方法，创建一个什么都不做的安全处理器
-    private fun createEmptyHandler(): SendEventHandler {
-        return object : SendEventHandler {
-            override fun sendEvent(down: Boolean) {
-            }
-
-            override fun sendEvent(analog1: Int, analog2: Int) {
-            }
-        }
-    }
-
-    fun getSendEventHandler(key: String?): SendEventHandler? {
-        if (key != null && key.startsWith(DirectConfigAction.PREFIX)) {
-            val target = DirectConfigAction.parse(key)
-            if (target == null) return createEmptyHandler()
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    // A toggle button also emits false on a click. The touch transaction,
-                    // not the logical button level, confirms this one-shot action.
-                    if (dispatchingElement != null && target != currentConfigId
-                        && controllerManager.superConfigDatabaseHelper!!.queryAllConfigIds().contains(target)) {
-                        directConfigSwitch.request(dispatchingElement!!, target)
-                    }
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        }
-        val key = key!!
-        if (key.matches("k\\d+".toRegex())) {
-            val keyCode = key.substring(1).toInt()
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    sendKeyEvent(down, keyCode.toShort())
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key.matches("m\\d+".toRegex())) {
-            val mouseCode = key.substring(1).toInt()
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    sendMouseEvent(mouseCode, down)
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key.startsWith("gb")) {
-            // 前缀是 "gb"，说明这一定是一个组按键的ID
-            val idString = key.substring(2) // 从第3个字符开始截取 (跳过 "gb")
-            try {
-                val elementId = idString.toLong()
-                val element = findElementById(elementId)
-
-                if (element is GroupButton) {
-                    val groupButton = element as GroupButton
-                    return object : SendEventHandler {
-                        override fun sendEvent(down: Boolean) {
-                            if (down) {
-                                // 在UI线程上执行按钮的动作
-                                handler.post { groupButton.triggerAction() }
-                            }
-                        }
-
-                        override fun sendEvent(analog1: Int, analog2: Int) {
-                            // GroupButton 不处理模拟量事件
-                        }
-                    }
-                } else {
-                    // 找到了ID，但它不是GroupButton，或者在加载期间没找到（返回null）
-                    // 这是一个无效的配置，返回一个安全的空处理器
-                    LimeLog.warning("EventHandler:" + "Invalid GroupButton configuration for key: " + key)
-                    return createEmptyHandler()
-                }
-            } catch (e: NumberFormatException) {
-                // ID部分无法解析为long，无效配置
-                LimeLog.warning("EventHandler:" + "Failed to parse GroupButton ID for key: " + key + e)
-                return createEmptyHandler()
-            }
-        } else if (key.matches("g\\d+".toRegex())) {
-            val padCode = key.substring(1).toInt()
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        gamepadInputContext.inputMap = (gamepadInputContext.inputMap.toInt() or padCode).toShort()
-                    } else {
-                        gamepadInputContext.inputMap = (gamepadInputContext.inputMap.toInt() and padCode.inv()).toShort()
-                    }
-                    sendGamepadEvent()
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_GAMEPAD_LEFT_STICK) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                    gamepadInputContext.leftStickX = analog1.toShort()
-                    gamepadInputContext.leftStickY = analog2.toShort()
-                    sendGamepadEvent()
-                }
-            }
-        } else if (key == SPECIAL_KEY_GAMEPAD_RIGHT_STICK) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                    gamepadInputContext.rightStickX = analog1.toShort()
-                    gamepadInputContext.rightStickY = analog2.toShort()
-                    sendGamepadEvent()
-                }
-            }
-        } else if (key == SPECIAL_KEY_GAMEPAD_LEFT_TRIGGER) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        gamepadInputContext.leftTrigger = 0xFF.toByte()
-                    } else {
-                        gamepadInputContext.leftTrigger = 0.toByte()
-                    }
-                    sendGamepadEvent()
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_GAMEPAD_RIGHT_TRIGGER) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        gamepadInputContext.rightTrigger = 0xFF.toByte()
-                    } else {
-                        gamepadInputContext.rightTrigger = 0.toByte()
-                    }
-                    sendGamepadEvent()
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_MOUSE_SCROLL_UP) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        startMouseScrollHold(1)  // 开始向上滚动按住
-                    } else {
-                        stopMouseScrollHold(1)   // 停止向上滚动按住
-                    }
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_MOUSE_SCROLL_DOWN) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        startMouseScrollHold(-1) // 开始向下滚动按住
-                    } else {
-                        stopMouseScrollHold(-1)  // 停止向下滚动按住
-                    }
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_NULL) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_MOUSE_MODE_SWITCH) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        // 获取当前设置
-                        val touchMode = java.lang.Boolean.parseBoolean(controllerManager.superConfigDatabaseHelper!!
-                            .queryConfigAttribute(currentConfigId, PageConfigController.COLUMN_BOOLEAN_TOUCH_MODE, false.toString()) as String?)
-                        val enhancedTouch = java.lang.Boolean.parseBoolean(controllerManager.superConfigDatabaseHelper!!
-                            .queryConfigAttribute(currentConfigId, PageConfigController.COLUMN_BOOLEAN_ENHANCED_TOUCH, false.toString()) as String?)
-
-                        // 确定当前模式并切换到下一个模式
-                        // 模式1: 经典鼠标模式 (touchMode=false, enhancedTouch=false)
-                        // 模式2: 多点触控模式 (touchMode=false, enhancedTouch=true)
-                        // 模式3: 触控板模式 (touchMode=true, enhancedTouch=false)
-
-                        val contentValues = ContentValues()
-
-                        if (!touchMode && !enhancedTouch) {
-                            // 当前是经典鼠标模式 -> 切换到多点触控模式
-                            contentValues.put(PageConfigController.COLUMN_BOOLEAN_TOUCH_MODE, false.toString())
-                            contentValues.put(PageConfigController.COLUMN_BOOLEAN_ENHANCED_TOUCH, true.toString())
-                            controllerManager.touchController!!.setTouchMode(false)
-                            controllerManager.touchController!!.setEnhancedTouch(true)
-                            showToast(context.getString(R.string.touch_mode_multitouch))
-                        } else if (!touchMode && enhancedTouch) {
-                            // 当前是多点触控模式 -> 切换到触控板模式
-                            contentValues.put(PageConfigController.COLUMN_BOOLEAN_TOUCH_MODE, true.toString())
-                            contentValues.put(PageConfigController.COLUMN_BOOLEAN_ENHANCED_TOUCH, false.toString())
-                            controllerManager.touchController!!.setTouchMode(true)
-                            controllerManager.touchController!!.setEnhancedTouch(false)
-                            showToast(context.getString(R.string.touch_mode_trackpad))
-                        } else {
-                            // 当前是触控板模式 -> 切换到经典鼠标模式
-                            contentValues.put(PageConfigController.COLUMN_BOOLEAN_TOUCH_MODE, false.toString())
-                            contentValues.put(PageConfigController.COLUMN_BOOLEAN_ENHANCED_TOUCH, false.toString())
-                            controllerManager.touchController!!.setTouchMode(false)
-                            controllerManager.touchController!!.setEnhancedTouch(false)
-                            showToast(context.getString(R.string.touch_mode_classic_mouse))
-                        }
-
-                        // 保存到数据库中
-                        controllerManager.superConfigDatabaseHelper!!.updateConfig(currentConfigId, contentValues)
-                    }
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_CLASSIC_MOUSE_SWITCH) {
-            return switchMouseMode(false, false, context.getString(R.string.touch_mode_classic_mouse))
-        } else if (key == SPECIAL_KEY_TRACKPAD_MODE) {
-            return switchMouseMode(true, false, context.getString(R.string.touch_mode_trackpad))
-        } else if (key == SPECIAL_KEY_MULTI_TOUCH_MODE) {
-            return switchMouseMode(false, true, context.getString(R.string.touch_mode_multitouch))
-        } else if (key == SPECIAL_KEY_DS5_TOUCHPAD_CYCLE) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        val activeGame = game ?: return
-                        val enabled = activeGame.screenDs5Touchpad.toggle()
-                        val toastRes = if (enabled) R.string.toast_ds5_touchpad_on
-                        else R.string.toast_ds5_touchpad_off
-                        showToast(context.getString(toastRes))
-                    }
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_PC_KEYBOARD_SWITCH) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        game?.toggleVirtualKeyboard()
-                    }
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_ANDROID_KEYBOARD_SWITCH) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        game?.toggleKeyboard()
-                    }
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_CONFIG_SWITCH) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (!down) {
-                        return
-                    }
-
-                    try {
-                        val configController = controllerManager.pageConfigController!!
-                        val currentConfigId = configController.currentConfigId
-                        val allConfigIds = controllerManager.superConfigDatabaseHelper!!.queryAllConfigIds()
-                        val choices = CrownConfigChoiceFactory.create(
-                            controllerManager.superConfigDatabaseHelper!!, allConfigIds, currentConfigId)
-                        game?.showCrownConfigPicker(choices, { choice ->
-                            if (!choice.isSelectable || choice.configId == currentConfigId) {
-                                return@showCrownConfigPicker
-                            }
-                            configController.switchDirectlyToConfig(choice.configId)
-                            showToast(context.getString(
-                                R.string.toast_switched_to_config, choice.name))
-                        }, { })
-                    } catch (e: Exception) {
-                        Toast.makeText(context, R.string.toast_config_list_load_failed, Toast.LENGTH_SHORT).show()
-                    }
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_PAN_ZOOM_MODE) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        val activeGame = game ?: return
-                        Toast.makeText(activeGame,
-                            if (activeGame.getisTouchOverrideEnabled()) R.string.toast_pan_zoom_disabled_short else R.string.toast_pan_zoom_enabled_short,
-                            Toast.LENGTH_SHORT).show()
-                        activeGame.setisTouchOverrideEnabled(!activeGame.getisTouchOverrideEnabled())
-                    }
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_OPEN_GAME_MENU) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        game?.showGameMenu(null)
-                    }
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_EDIT_MODE_SWITCH) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        buttonVibrator()
-                        game?.toggleBackKeyMenuType()
-                        enterEditMode()
-                    }
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_MOUSE_ENABLE_SWITCH) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        val enabled = controllerManager.pageConfigController!!.toggleTouchEnabled()
-                        if (enabled) {
-                            showToast(context.getString(R.string.toast_touch_enabled_short))
-                        } else {
-                            showToast(context.getString(R.string.toast_touch_disabled_short))
-                        }
-                    }
-                }
-
-                override fun sendDigitalSwitchEvent(down: Boolean, cleanup: Boolean) {
-                    if (!cleanup) {
-                        sendEvent(true)
-                    }
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        } else if (key == SPECIAL_KEY_MOUSE_MOVE_ONLY) {
-            return object : SendEventHandler {
-                override fun sendEvent(down: Boolean) {
-                    if (down) {
-                        val activeGame = game ?: return
-                        activeGame.toggleMouseMoveOnly()
-                        if (activeGame.isMouseMoveOnlyEnabled) {
-                            showToast(context.getString(R.string.layout_page_device_text_mmo_true_text))
-                        } else {
-                            showToast(context.getString(R.string.layout_page_device_text_mmo_false_text))
-                        }
-                    }
-                }
-
-                override fun sendEvent(analog1: Int, analog2: Int) {
-                }
-            }
-        }
-        return null
-    }
-
-    //鼠标模式切换
-    private fun switchMouseMode(touchMode: Boolean, enhancedTouch: Boolean, toastMessage: String): SendEventHandler {
-        return object : SendEventHandler {
-            override fun sendEvent(down: Boolean) {
-                if (down) {
-                    val contentValues = ContentValues()
-                    contentValues.put(PageConfigController.COLUMN_BOOLEAN_TOUCH_MODE, touchMode.toString())
-                    contentValues.put(PageConfigController.COLUMN_BOOLEAN_ENHANCED_TOUCH, enhancedTouch.toString())
-                    controllerManager.touchController!!.setTouchMode(touchMode)
-                    controllerManager.touchController!!.setEnhancedTouch(enhancedTouch)
-                    showToast(toastMessage)
-                    controllerManager.superConfigDatabaseHelper!!
-                        .updateConfig(currentConfigId, contentValues)
-                }
-            }
-
-            override fun sendEvent(analog1: Int, analog2: Int) {
-            }
-        }
-    }
-
-    fun sendKeyEvent(buttonDown: Boolean, keyCode: Short) {
-        val activeGame = game ?: return
-        activeGame.keyboardEvent(buttonDown, keyCode)
-        //如果map中有对应按键的runnable，则删除该按键的runnable。
-        keyEventRunnableMap[keyCode]?.let { handler.removeCallbacks(it) }
-        val runnable = Runnable {
-            activeGame.keyboardEvent(buttonDown, keyCode)
-        }
-        //把这个按键的runnable放到map中，以便这个按键重新发送的时候，重置runnable。
-        keyEventRunnableMap[keyCode] = runnable
-
-        handler.postDelayed(runnable, 50)
-        handler.postDelayed(runnable, 75)
-    }
-
-    fun sendMouseEvent(mouseId: Int, down: Boolean) {
-        val activeGame = game ?: return
-        activeGame.mouseButtonEvent(mouseId, down)
-        mouseEventRunnableMap[mouseId]?.let { handler.removeCallbacks(it) }
-        val runnable = Runnable {
-            activeGame.mouseButtonEvent(mouseId, down)
-        }
-        //把这个按键的runnable放到map中，以便这个按键重新发送的时候，重置runnable。
-        mouseEventRunnableMap[mouseId] = runnable
-
-        handler.postDelayed(runnable, 50)
-        handler.postDelayed(runnable, 75)
-    }
-
-    fun sendMouseScroll(scrollDirection: Int) {
-        val activeGame = game ?: return
-        activeGame.mouseVScroll(scrollDirection.toByte())
-        val runnable = Runnable {
-            activeGame.mouseVScroll(scrollDirection.toByte())
-        }
-        handler.postDelayed(runnable, 50)
-        handler.postDelayed(runnable, 75)
-    }
-
-    fun sendGamepadEvent() {
-        val activeGame = game ?: return
-        activeGame.controllerHandler.reportOscState(
-            gamepadInputContext.inputMap.toInt(),
-            gamepadInputContext.leftStickX,
-            gamepadInputContext.leftStickY,
-            gamepadInputContext.rightStickX,
-            gamepadInputContext.rightStickY,
-            gamepadInputContext.leftTrigger,
-            gamepadInputContext.rightTrigger
-        )
-
-        val runnable = Runnable {
-            activeGame.controllerHandler.reportOscState(
-                gamepadInputContext.inputMap.toInt(),
-                gamepadInputContext.leftStickX,
-                gamepadInputContext.leftStickY,
-                gamepadInputContext.rightStickX,
-                gamepadInputContext.rightStickY,
-                gamepadInputContext.leftTrigger,
-                gamepadInputContext.rightTrigger
-            )
-        }
-        handler.postDelayed(runnable, 50)
-        handler.postDelayed(runnable, 75)
-    }
+    fun sendGamepadEvent() = actionRouter.sendGamepadEvent()
 
     fun setButtonVibrator(buttonVibrator: Boolean) {
         this.buttonVibrator = buttonVibrator
+    }
+
+    /** Releases transient virtual input before backgrounding, switching modes, or disposing. */
+    fun cancelActiveInput() {
+        actionRouter.cancelActiveInput()
+        elementList.toList().forEach { it.releaseLatchedInput() }
     }
 
     fun setGameVibrator(gameVibrator: Boolean) {

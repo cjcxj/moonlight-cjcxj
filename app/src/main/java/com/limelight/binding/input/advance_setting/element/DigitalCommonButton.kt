@@ -12,7 +12,6 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
-import android.widget.SeekBar
 import android.widget.TextView
 
 import com.limelight.R
@@ -51,7 +50,9 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
     private var pageDeviceController: PageDeviceController? = null
     private var digitalCommonButton: DigitalCommonButton? = null
 
-    private var listener: DigitalCommonButtonListener? = null
+    private val pressContacts = CrownSlideContacts()
+    private val sourceSendHandlers = LinkedHashMap<Any, ElementController.SendEventHandler?>()
+    private val slideTargets = CrownSlideTracker<DigitalCommonButton>()
     private var valueSendHandler: ElementController.SendEventHandler? = null
     private var text: String?
     private var value: String?
@@ -68,8 +69,6 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
     private var digitalButtonPage: SuperPageLayout? = null
     private var centralXNumberSeekbar: NumberSeekbar? = null
     private var centralYNumberSeekbar: NumberSeekbar? = null
-
-    private var movingButton: DigitalCommonButton? = null
 
     private var timerLongClickTimeout = 3000L
     private val longClickRunnable: Runnable = object : Runnable {
@@ -135,18 +134,6 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
         }
 
         valueSendHandler = controller.getSendEventHandler(value)
-        listener = object : DigitalCommonButtonListener {
-            override fun onClick() {
-                valueSendHandler!!.sendEvent(true)
-            }
-
-            override fun onLongClick() {
-            }
-
-            override fun onRelease() {
-                valueSendHandler!!.sendEvent(false)
-            }
-        }
     }
 
     fun inRange(x: Float, y: Float): Boolean {
@@ -154,48 +141,98 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
                 (this.y < y && this.y + this.height > y)
     }
 
+    private fun isDirectTouchHeld(): Boolean = pressContacts.isHeldBy(DIRECT_SOURCE)
+
     fun checkMovement(x: Float, y: Float, movingButton: DigitalCommonButton) {
-        // save current pressed state
-        val wasPressed = isPressed
-
-        // check if the movement directly happened on the button
-        if ((this.movingButton == null || movingButton === this.movingButton)
-            && inRange(x, y)) {
-            // set button pressed state depending on moving button pressed state
-            if (isPressed != movingButton.isPressed) {
-                isPressed = movingButton.isPressed
-            }
+        if (movingButton === this) {
+            return
         }
-        // check if the movement is outside of the range and the movement button
-        // is the saved moving button
-        else if (movingButton === this.movingButton) {
-            isPressed = false
+        val active = visibility == VISIBLE && inRange(x, y) && movingButton.isDirectTouchHeld()
+        setSlideSource(movingButton, active)
+    }
+
+    private fun setSlideSource(source: DigitalCommonButton, active: Boolean) {
+        if (source === this) {
+            return
         }
-
-        // check if a change occurred
-        if (wasPressed != isPressed) {
-            if (isPressed) {
-                // is pressed set moving button and emit click event
-                this.movingButton = movingButton
-                onClickCallback()
-            } else {
-                // no longer pressed reset moving button and emit release event
-                this.movingButton = null
-                onReleaseCallback()
-            }
-
-            invalidate()
+        if (active) {
+            pressSource(source)
+        } else {
+            releaseSource(source)
         }
     }
 
-    private fun checkMovementForAllButtons(x: Float, y: Float) {
-        if (inRange(x, y)) {
+    private fun pressSource(source: Any) {
+        if (!pressContacts.press(source)) {
             return
         }
-        for (element in elementController.elements) {
-            if (element !== this && element is DigitalCommonButton && element.visibility == VISIBLE) {
-                (element as DigitalCommonButton).checkMovement(x, y, this)
+        val handler = if (source === DIRECT_SOURCE) {
+            valueSendHandler
+        } else {
+            elementController.getSendEventHandler(value)
+        }
+        sourceSendHandlers[source] = handler
+        isPressed = true
+        if (source === DIRECT_SOURCE) {
+            elementController.buttonVibrator()
+        }
+        handler?.sendEvent(true)
+        if (pressContacts.isHeldBy(source) &&
+            elementController.getMode() === ElementController.Mode.Normal) {
+            val handlerInstance = elementController.getHandler()
+            handlerInstance.removeCallbacks(longClickRunnable)
+            handlerInstance.postDelayed(longClickRunnable, timerLongClickTimeout)
+        }
+        isPressed = pressContacts.isHeld
+        invalidate()
+    }
+
+    private fun releaseSource(source: Any) {
+        if (!pressContacts.release(source)) {
+            return
+        }
+        val handler = sourceSendHandlers.remove(source)
+        isPressed = pressContacts.isHeld
+        if (!pressContacts.isHeld) {
+            elementController.getHandler().removeCallbacks(longClickRunnable)
+        }
+        handler?.sendEvent(false)
+        invalidate()
+    }
+
+    private fun updateSlidesForAllButtons(x: Float, y: Float) {
+        if (!isDirectTouchHeld()) {
+            clearOutgoingSlides()
+            return
+        }
+        val insideTargets = LinkedHashSet<DigitalCommonButton>()
+        for (element in elementController.elements.toList()) {
+            if (element !== this && element is DigitalCommonButton &&
+                element.visibility == VISIBLE && element.inRange(x, y)) {
+                insideTargets.add(element)
             }
+        }
+        val delta = slideTargets.update(insideTargets)
+        for (target in delta.left) {
+            target.setSlideSource(this, false)
+            if (!isDirectTouchHeld()) {
+                clearOutgoingSlides()
+                return
+            }
+        }
+        for (target in delta.entered) {
+            target.setSlideSource(this, true)
+            if (!isDirectTouchHeld()) {
+                clearOutgoingSlides()
+                return
+            }
+        }
+    }
+
+    private fun clearOutgoingSlides() {
+        val targets = slideTargets.clear()
+        for (target in targets) {
+            target.setSlideSource(this, false)
         }
     }
 
@@ -205,16 +242,22 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
         val h = height.toFloat()
         val pressProgress = getPressVisualProgress()
 
+        val material = getMaterialParams()
         surfaceRenderer.drawButtonSurface(
             canvas, w, h, radius.toFloat(), thick.toFloat(), density,
-            normalColor, pressedColor, backgroundColor, pressProgress, currentMaterialTheme
+            normalColor, pressedColor, backgroundColor, pressProgress, currentMaterialTheme,
+            pressScale = material.pressScale,
+            pressSinkDp = material.pressSinkDp,
+            topHighlight = material.topHighlight,
+            glowRadiusDp = material.glowRadiusDp,
+            glowStrength = material.glowStrength
         )
         drawCrownButtonContent(
             canvas, w, h, density, text, value,
             textSizePercent, normalTextColor, pressedTextColor, pressProgress
         )
 
-        val mode = elementController.getMode()
+        val mode = drawMode()
         if (mode === ElementController.Mode.Select ||
             (mode === ElementController.Mode.Edit &&
                 !elementController.isSelectedElement(this) &&
@@ -227,26 +270,7 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
         }
     }
 
-    private fun onClickCallback() {
-        // notify listenersbuttonListener.onClick();
-        println("onClickCallback")
-        listener!!.onClick()
-        elementController.getHandler().removeCallbacks(longClickRunnable)
-        elementController.getHandler().postDelayed(longClickRunnable, timerLongClickTimeout)
-    }
-
     private fun onLongClickCallback() {
-        // notify listeners
-        listener!!.onLongClick()
-    }
-
-    private fun onReleaseCallback() {
-        // notify listeners
-        println("onReleaseCallback")
-        listener!!.onRelease()
-
-        // We may be called for a release without a prior click
-        elementController.getHandler().removeCallbacks(longClickRunnable)
     }
 
     override fun onElementTouchEvent(event: MotionEvent): Boolean {
@@ -257,30 +281,48 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
 
         when (action) {
             MotionEvent.ACTION_DOWN -> {
-                movingButton = null
-                elementController.buttonVibrator()
-                isPressed = true
-                onClickCallback()
-                invalidate()
+                clearOutgoingSlides()
+                if (isDirectTouchHeld()) {
+                    releaseSource(DIRECT_SOURCE)
+                }
+                pressSource(DIRECT_SOURCE)
                 return true
             }
             MotionEvent.ACTION_MOVE -> {
-                checkMovementForAllButtons(x, y)
+                updateSlidesForAllButtons(x, y)
                 return true
             }
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
-                isPressed = false
-                onReleaseCallback()
-
-                checkMovementForAllButtons(x, y)
-
-                invalidate()
+                releaseSource(DIRECT_SOURCE)
+                clearOutgoingSlides()
                 return true
             }
             else -> {
             }
         }
         return true
+    }
+
+    override fun releaseLatchedInput() {
+        elementController.getHandler().removeCallbacks(longClickRunnable)
+        val releasedSources = pressContacts.clear()
+        val releasedHandlers = ArrayList<ElementController.SendEventHandler>()
+        for (source in releasedSources) {
+            val handler = sourceSendHandlers.remove(source)
+            if (handler != null) {
+                releasedHandlers.add(handler)
+            }
+        }
+        sourceSendHandlers.clear()
+        isPressed = false
+        val targets = slideTargets.clear()
+        for (handler in releasedHandlers) {
+            handler.sendEvent(false)
+        }
+        for (target in targets) {
+            target.setSlideSource(this, false)
+        }
+        invalidate()
     }
 
     override fun save() {
@@ -356,134 +398,67 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
                 setElementValue(key.tag.toString())
                 save()
             }
-            pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+            pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, value)
         }
 
         centralXNumberSeekbar!!.setProgressMin(centralXMin)
         centralXNumberSeekbar!!.setProgressMax(centralXMax)
         centralXNumberSeekbar!!.setValueWithNoCallBack(getElementCentralX())
-        centralXNumberSeekbar!!.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementCentralX(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(centralXNumberSeekbar!!, { progress ->
+            setElementCentralX(progress)
+        }, { save() })
 
         centralYNumberSeekbar!!.setProgressMin(centralYMin)
         centralYNumberSeekbar!!.setProgressMax(centralYMax)
         centralYNumberSeekbar!!.setValueWithNoCallBack(getElementCentralY())
-        centralYNumberSeekbar!!.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementCentralY(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(centralYNumberSeekbar!!, { progress ->
+            setElementCentralY(progress)
+        }, { save() })
 
         widthNumberSeekbar.setProgressMax(widthMax)
         widthNumberSeekbar.setProgressMin(widthMin)
         widthNumberSeekbar.setValueWithNoCallBack(getElementWidth())
-        widthNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementWidth(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
-                save()
-            }
+        CrownInspectorSeekbarBinder.bind(widthNumberSeekbar, { progress ->
+            setElementWidth(progress)
+        }, {
+            radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
+            save()
         })
 
         heightNumberSeekbar.setProgressMax(heightMax)
         heightNumberSeekbar.setProgressMin(heightMin)
         heightNumberSeekbar.setValueWithNoCallBack(getElementHeight())
-        heightNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementHeight(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
-                save()
-            }
+        CrownInspectorSeekbarBinder.bind(heightNumberSeekbar, { progress ->
+            setElementHeight(progress)
+        }, {
+            radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
+            save()
         })
 
         layerNumberSeekbar.setValueWithNoCallBack(layer)
-        layerNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                setElementLayer(layerNumberSeekbar.value)
-                save()
-            }
+        CrownInspectorSeekbarBinder.bind(layerNumberSeekbar, { }, {
+            setElementLayer(layerNumberSeekbar.value)
+            save()
         })
 
         radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
         radiusNumberSeekbar.setValueWithNoCallBack(radius)
-        radiusNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementRadius(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(radiusNumberSeekbar, { progress ->
+            setElementRadius(progress)
+        }, { save() })
 
         thickNumberSeekbar.setValueWithNoCallBack(thick)
-        thickNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementThick(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(thickNumberSeekbar, { progress ->
+            setElementThick(progress)
+        }, { save() })
 
         // Setup for new text size seekbar
         textSizeNumberSeekbar.setProgressMin(10) // 10%
         textSizeNumberSeekbar.setProgressMax(150) // 150%
         textSizeNumberSeekbar.setValueWithNoCallBack(textSizePercent)
-        textSizeNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementTextSizePercent(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(textSizeNumberSeekbar, { progress ->
+            setElementTextSizePercent(progress)
+        }, { save() })
 
         // Setup for all color pickers
         CrownColorPickerBinder.bind(this, normalColorElementEditText, { this.normalColor }, this::setElementNormalColor)
@@ -641,6 +616,8 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
     override fun getPrimaryKeyValue(): String? = value
 
     companion object {
+        private val DIRECT_SOURCE = Any()
+
         @JvmStatic
         fun getInitialInfo(): ContentValues {
             val contentValues = ContentValues()

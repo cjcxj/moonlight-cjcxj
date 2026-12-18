@@ -164,6 +164,7 @@ class WheelPad(attributesMap: Map<String, Any>,
     private var activeIndex = -1
     private var lastActiveIndex = -1
     private val heldHandlers = ArrayList<ElementController.SendEventHandler>()
+    private val popupReleases = mutableSetOf<Runnable>()
     private var isWheelActive = false
     private var popupAtScreenCenter: Boolean
     private var previewGroupChildren = false
@@ -399,6 +400,12 @@ class WheelPad(attributesMap: Map<String, Any>,
     }
 
     override fun onElementDraw(canvas: Canvas) {
+        if (isInspectorPreviewDrawing) {
+            // The inspector tests the wheel's trigger key, without opening its runtime
+            // popup or advancing the wheel/segment animations on the live element.
+            drawInactivePopupCenter(canvas)
+            return
+        }
         val currentMode = elementController.getMode()
         val isTheOneBeingEdited = isBeingEdited()
 
@@ -486,16 +493,22 @@ class WheelPad(attributesMap: Map<String, Any>,
         val triggerSize = triggerRadius * 2f
         val triggerSave = canvas.save()
         canvas.translate(centerX - triggerRadius, centerY - triggerRadius)
+        val material = getMaterialParams()
         surfaceRenderer.drawButtonSurface(
             canvas, triggerSize, triggerSize, triggerRadius, thick.toFloat(), density,
-            normalColor, pressedColor, backgroundColor, if (isPressed) 1f else 0f, currentMaterialTheme
+            normalColor, pressedColor, backgroundColor, resolvePressVisualProgress(if (isPressed) 1f else 0f), currentMaterialTheme,
+            pressScale = material.pressScale,
+            pressSinkDp = material.pressSinkDp,
+            topHighlight = material.topHighlight,
+            glowRadiusDp = material.glowRadiusDp,
+            glowStrength = material.glowStrength
         )
         canvas.restoreToCount(triggerSave)
 
         paintCenterText.setColor(this.centerTextColor)
         val triggerTextSize = (triggerRadius * 2f) * (this.triggerTextSizePercent / 100.0f)
         paintCenterText.setShadowLayer(Math.max(2f, thick * 0.35f), 0f, 1.5f, 0x99000000.toInt())
-        drawFittedCenterText(canvas, centerText, centerX, centerY, triggerRadius, triggerTextSize, paintCenterText)
+        CrownWheelTextRenderer.drawFittedCenterText(canvas, centerText, centerX, centerY, triggerRadius, triggerTextSize, paintCenterText)
     }
 
     private fun drawFullWheel(canvas: Canvas) {
@@ -589,7 +602,7 @@ class WheelPad(attributesMap: Map<String, Any>,
             val segInnerR = fillInnerRadius + 1.5f
             val segOuterR = fillOuterRadius + pop * (popOutMax * 0.65f)
 
-            buildAnnularSectorPath(segmentPath, centerX, centerY, segInnerR, segOuterR, startAngle, drawSweep)
+            CrownWheelTextRenderer.buildAnnularSectorPath(segmentPath, centerX, centerY, segInnerR, segOuterR, startAngle, drawSweep)
 
             paintGlassFill.shader = if (isAct) cachedPressedShader else cachedNormalShader
             canvas.drawPath(segmentPath, paintGlassFill)
@@ -623,7 +636,7 @@ class WheelPad(attributesMap: Map<String, Any>,
 
         // 3. 中心随动方向指针
         if (activeIndex != -1 && innerDiscR > 14f) {
-            drawCenterDirectionPointer(canvas, centerX, centerY, innerDiscR, lastPointerAngleDeg)
+            CrownWheelTextRenderer.drawCenterDirectionPointer(canvas, centerX, centerY, innerDiscR, lastPointerAngleDeg, paintPointer, resources.displayMetrics.density, paintAccentArc, pressedColor)
         }
 
         // 4. 分区文字（1~2 行智能自适应，按扇区真实径向空间限宽）
@@ -661,10 +674,11 @@ class WheelPad(attributesMap: Map<String, Any>,
             val tx = (textRadius * Math.cos(textRad)).toFloat()
             val ty = (textRadius * Math.sin(textRad)).toFloat()
 
-            drawAdaptiveSectorText(
+            CrownWheelTextRenderer.drawAdaptiveSectorText(
                 canvas, displayName, centerX, centerY, tx, ty,
                 segInnerR, segOuterR, drawInnerR, drawOuterR,
-                startAngle, drawSweep, targetSize, maxHeight
+                startAngle, drawSweep, targetSize, maxHeight,
+                paintText
             )
         }
 
@@ -687,7 +701,7 @@ class WheelPad(attributesMap: Map<String, Any>,
             val centerTextSize = fillInnerRadius * 2f * (this.centerTextSizePercent / 100.0f)
             paintCenterText.setShadowLayer(Math.max(2f, centerTextSize * 0.06f), 0f,
                 Math.max(1f, centerTextSize * 0.04f), 0x99000000.toInt())
-            drawFittedCenterText(canvas, displayName, centerX, centerY, innerDiscR, centerTextSize, paintCenterText)
+            CrownWheelTextRenderer.drawFittedCenterText(canvas, displayName, centerX, centerY, innerDiscR, centerTextSize, paintCenterText)
         }
 
         canvas.restore()
@@ -697,439 +711,17 @@ class WheelPad(attributesMap: Map<String, Any>,
         }
     }
 
-    private fun buildAnnularSectorPath(path: Path, cx: Float, cy: Float,
-                                       innerR: Float, outerR: Float,
-                                       startAngle: Float, sweepAngle: Float) {
-        path.reset()
-        tempOuterRect.set(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
-        tempInnerRect.set(cx - innerR, cy - innerR, cx + innerR, cy + innerR)
-        path.arcTo(tempOuterRect, startAngle, sweepAngle, true)
-        path.arcTo(tempInnerRect, startAngle + sweepAngle, -sweepAngle, false)
-        path.close()
-    }
-
-    private fun drawCenterDirectionPointer(canvas: Canvas, cx: Float, cy: Float, innerR: Float, angleDeg: Float) {
-        val arcR = Math.max(4f, innerR - 3f)
-        tempInnerRect.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
-        paintAccentArc.strokeWidth = 3.2f
-        paintAccentArc.color = 0xEEFFFFFF.toInt()
-        paintAccentArc.setShadowLayer(6f, 0f, 0f, pressedColor)
-        canvas.drawArc(tempInnerRect, angleDeg - 18f, 36f, false, paintAccentArc)
-        paintAccentArc.setShadowLayer(0f, 0f, 0f, 0)
-
-        canvas.save()
-        canvas.translate(cx, cy)
-        canvas.rotate(angleDeg)
-        pointerPath.reset()
-        pointerPath.moveTo(innerR + 2f, 0f)
-        pointerPath.lineTo(innerR - 6f, -4.5f)
-        pointerPath.lineTo(innerR - 6f, 4.5f)
-        pointerPath.close()
-        paintPointer.color = 0xFFFFFFFF.toInt()
-        canvas.drawPath(pointerPath, paintPointer)
-        canvas.restore()
-    }
-
-    private fun computeCircleChordWidth(safeRadius: Float, blockHeight: Float): Float {
-        val halfH = Math.min(safeRadius * 0.76f, blockHeight * 0.44f)
-        return (2.0 * Math.sqrt(Math.max(1f, safeRadius * safeRadius - halfH * halfH).toDouble())).toFloat()
-    }
-
-    private fun computeSectorLineMaxWidth(
-        tx: Float,
-        lineCenterYOffset: Float,
-        lineHeight: Float,
-        innerR: Float,
-        outerR: Float,
-        startAngleDeg: Float,
-        sweepAngleDeg: Float
-    ): Float {
-        if (sweepAngleDeg <= 0f || outerR <= innerR) return 0f
-        val halfH = (lineHeight * 0.45f).coerceAtLeast(0.5f)
-        val a1 = Math.toRadians(startAngleDeg.toDouble())
-        val a2 = Math.toRadians((startAngleDeg + sweepAngleDeg).toDouble())
-        val cos1 = Math.cos(a1).toFloat()
-        val sin1 = Math.sin(a1).toFloat()
-        val cos2 = Math.cos(a2).toFloat()
-        val sin2 = Math.sin(a2).toFloat()
-
-        var minW = Float.MAX_VALUE
-        val ys = floatArrayOf(
-            lineCenterYOffset - halfH,
-            lineCenterYOffset,
-            lineCenterYOffset + halfH
-        )
-        for (y in ys) {
-            val w = scanlineCenteredWidthInSector(tx, y, innerR, outerR, cos1, sin1, cos2, sin2)
-            if (w < minW) minW = w
-        }
-        return if (minW == Float.MAX_VALUE) 0f else minW * 0.94f
-    }
-
-    private fun scanlineCenteredWidthInSector(
-        tx: Float,
-        y: Float,
-        innerR: Float,
-        outerR: Float,
-        cos1: Float,
-        sin1: Float,
-        cos2: Float,
-        sin2: Float
-    ): Float {
-        val absY = Math.abs(y)
-        if (absY >= outerR) return 0f
-
-        val xOuter = Math.sqrt((outerR * outerR - y * y).toDouble()).toFloat()
-        var xMin = -xOuter
-        var xMax = xOuter
-
-        val eps = 1e-5f
-        // 边 1：y * cos1 - x * sin1 >= 0
-        if (Math.abs(sin1) < eps) {
-            if (y * cos1 < -1e-4f) return 0f
-        } else if (sin1 > 0f) {
-            xMax = minOf(xMax, (y * cos1) / sin1)
-        } else {
-            xMin = maxOf(xMin, (y * cos1) / sin1)
-        }
-
-        // 边 2：x * sin2 - y * cos2 >= 0
-        if (Math.abs(sin2) < eps) {
-            if (-y * cos2 < -1e-4f) return 0f
-        } else if (sin2 > 0f) {
-            xMin = maxOf(xMin, (y * cos2) / sin2)
-        } else {
-            xMax = minOf(xMax, (y * cos2) / sin2)
-        }
-
-        if (xMax <= xMin) return 0f
-
-        if (absY < innerR) {
-            val xInner = Math.sqrt((innerR * innerR - y * y).toDouble()).toFloat()
-            if (tx >= 0f) {
-                xMin = maxOf(xMin, xInner)
-            } else {
-                xMax = minOf(xMax, -xInner)
-            }
-        }
-
-        if (tx < xMin || tx > xMax) return 0f
-        return 2f * minOf(tx - xMin, xMax - tx)
-    }
-
-    private fun computeLineGlyphHeight(paint: Paint): Float {
-        paint.getFontMetrics(tempFontMetrics)
-        return (tempFontMetrics.descent - tempFontMetrics.ascent).coerceAtLeast(1f)
-    }
-
-    private fun computeTwoLineStep(paint: Paint): Float = computeLineGlyphHeight(paint) * 1.08f
-
-    /** 带内边距的扫描线算不出宽度时，回退到真实可绘环带重试一次。 */
-    private fun computeSectorLineMaxWidthWithFallback(
-        tx: Float,
-        lineCenterYOffset: Float,
-        lineHeight: Float,
-        segInnerR: Float,
-        segOuterR: Float,
-        drawInnerR: Float,
-        drawOuterR: Float,
-        startAngleDeg: Float,
-        sweepAngleDeg: Float
-    ): Float {
-        val padded = computeSectorLineMaxWidth(
-            tx, lineCenterYOffset, lineHeight, segInnerR, segOuterR, startAngleDeg, sweepAngleDeg)
-        if (padded > 0f) return padded
-        return computeSectorLineMaxWidth(
-            tx, lineCenterYOffset, lineHeight, drawInnerR, drawOuterR, startAngleDeg, sweepAngleDeg)
-    }
-
-    private fun drawAdaptiveSectorText(
-        canvas: Canvas,
-        text: String,
-        cx: Float,
-        cy: Float,
-        tx: Float,
-        ty: Float,
-        segInnerR: Float,
-        segOuterR: Float,
-        drawInnerR: Float,
-        drawOuterR: Float,
-        startAngleDeg: Float,
-        sweepAngleDeg: Float,
-        targetSize: Float,
-        maxHeight: Float
-    ) {
-        if (text.isEmpty() || drawOuterR <= drawInnerR) return
-
-        val bandThickness = (segOuterR - segInnerR).coerceAtLeast(0.5f)
-        val minSize = minOf(targetSize, maxOf(2f, minOf(20f, bandThickness * 0.75f)))
-
-        var size1 = minOf(targetSize, maxHeight)
-        paintText.textSize = size1
-        var glyphH1 = computeLineGlyphHeight(paintText)
-        var maxW1 = computeSectorLineMaxWidthWithFallback(
-            tx, ty, glyphH1, segInnerR, segOuterR, drawInnerR, drawOuterR, startAngleDeg, sweepAngleDeg)
-        var measured1 = paintText.measureText(text)
-
-        if (measured1 > maxW1) {
-            if (maxW1 > 1f) {
-                size1 = maxOf(minSize, size1 * ((maxW1 * 0.94f) / measured1))
-                paintText.textSize = size1
-                glyphH1 = computeLineGlyphHeight(paintText)
-                maxW1 = computeSectorLineMaxWidthWithFallback(
-                    tx, ty, glyphH1, segInnerR, segOuterR, drawInnerR, drawOuterR, startAngleDeg, sweepAngleDeg)
-                measured1 = paintText.measureText(text)
-                if (measured1 > maxW1 && size1 > minSize && maxW1 > 1f) {
-                    size1 = maxOf(minSize, size1 * ((maxW1 * 0.94f) / measured1))
-                    paintText.textSize = size1
-                    glyphH1 = computeLineGlyphHeight(paintText)
-                    maxW1 = computeSectorLineMaxWidthWithFallback(
-                        tx, ty, glyphH1, segInnerR, segOuterR, drawInnerR, drawOuterR, startAngleDeg, sweepAngleDeg)
-                    measured1 = paintText.measureText(text)
-                }
-            } else {
-                size1 = minSize
-                paintText.textSize = size1
-                glyphH1 = computeLineGlyphHeight(paintText)
-                maxW1 = computeSectorLineMaxWidthWithFallback(
-                    tx, ty, glyphH1, segInnerR, segOuterR, drawInnerR, drawOuterR, startAngleDeg, sweepAngleDeg)
-                measured1 = paintText.measureText(text)
-            }
-        }
-
-        val drawX = cx + tx
-        val drawY = cy + ty
-        val canTryTwoLines = text.length >= 4 && maxHeight >= minSize * 2.4f
-        val preferOneLine = measured1 <= maxW1 && size1 >= targetSize * 0.65f
-        if (!canTryTwoLines || preferOneLine) {
-            val finalOne = ellipsizeWithFallback(text, paintText, maxW1)
-            drawSingleLineCentered(canvas, finalOne, drawX, drawY, paintText)
-            return
-        }
-
-        val lines = splitBalancedTwoLines(text)
-        if (lines[1].isEmpty()) {
-            val finalOne = ellipsizeWithFallback(text, paintText, maxW1)
-            drawSingleLineCentered(canvas, finalOne, drawX, drawY, paintText)
-            return
-        }
-
-        var size2 = minOf(targetSize * 0.85f, maxHeight / 2.45f)
-        paintText.textSize = size2
-        var glyphH2 = computeLineGlyphHeight(paintText)
-        var step2 = computeTwoLineStep(paintText)
-        var wLine1 = computeSectorLineMaxWidthWithFallback(
-            tx, ty - step2 / 2f, glyphH2, segInnerR, segOuterR, drawInnerR, drawOuterR, startAngleDeg, sweepAngleDeg)
-        var wLine2 = computeSectorLineMaxWidthWithFallback(
-            tx, ty + step2 / 2f, glyphH2, segInnerR, segOuterR, drawInnerR, drawOuterR, startAngleDeg, sweepAngleDeg)
-        var maxW2 = minOf(wLine1, wLine2)
-        var maxLineW2 = maxOf(paintText.measureText(lines[0]), paintText.measureText(lines[1]))
-
-        if (maxLineW2 > maxW2) {
-            if (maxW2 > 1f) {
-                size2 = maxOf(minSize, size2 * ((maxW2 * 0.94f) / maxLineW2))
-                paintText.textSize = size2
-                glyphH2 = computeLineGlyphHeight(paintText)
-                step2 = computeTwoLineStep(paintText)
-                wLine1 = computeSectorLineMaxWidthWithFallback(
-                    tx, ty - step2 / 2f, glyphH2, segInnerR, segOuterR, drawInnerR, drawOuterR, startAngleDeg, sweepAngleDeg)
-                wLine2 = computeSectorLineMaxWidthWithFallback(
-                    tx, ty + step2 / 2f, glyphH2, segInnerR, segOuterR, drawInnerR, drawOuterR, startAngleDeg, sweepAngleDeg)
-                maxW2 = minOf(wLine1, wLine2)
-                maxLineW2 = maxOf(paintText.measureText(lines[0]), paintText.measureText(lines[1]))
-                if (maxLineW2 > maxW2 && size2 > minSize && maxW2 > 1f) {
-                    size2 = maxOf(minSize, size2 * ((maxW2 * 0.94f) / maxLineW2))
-                    paintText.textSize = size2
-                    glyphH2 = computeLineGlyphHeight(paintText)
-                    step2 = computeTwoLineStep(paintText)
-                    wLine1 = computeSectorLineMaxWidthWithFallback(
-                        tx, ty - step2 / 2f, glyphH2, segInnerR, segOuterR, drawInnerR, drawOuterR, startAngleDeg, sweepAngleDeg)
-                    wLine2 = computeSectorLineMaxWidthWithFallback(
-                        tx, ty + step2 / 2f, glyphH2, segInnerR, segOuterR, drawInnerR, drawOuterR, startAngleDeg, sweepAngleDeg)
-                }
-            } else {
-                size2 = minSize
-                paintText.textSize = size2
-                glyphH2 = computeLineGlyphHeight(paintText)
-                step2 = computeTwoLineStep(paintText)
-                wLine1 = computeSectorLineMaxWidthWithFallback(
-                    tx, ty - step2 / 2f, glyphH2, segInnerR, segOuterR, drawInnerR, drawOuterR, startAngleDeg, sweepAngleDeg)
-                wLine2 = computeSectorLineMaxWidthWithFallback(
-                    tx, ty + step2 / 2f, glyphH2, segInnerR, segOuterR, drawInnerR, drawOuterR, startAngleDeg, sweepAngleDeg)
-            }
-        }
-
-        if (size2 > size1 * 1.15f || measured1 > maxW1) {
-            val l1 = ellipsizeWithFallback(lines[0], paintText, wLine1)
-            val l2 = ellipsizeWithFallback(lines[1], paintText, wLine2)
-            drawTwoLinesCentered(canvas, l1, l2, drawX, drawY, step2, paintText)
-        } else {
-            paintText.textSize = size1
-            val finalOne = ellipsizeWithFallback(text, paintText, maxW1)
-            drawSingleLineCentered(canvas, finalOne, drawX, drawY, paintText)
-        }
-    }
-
-    private fun drawFittedCenterText(canvas: Canvas, text: String, cx: Float, cy: Float,
-                                     discRadius: Float, targetSize: Float, paint: Paint) {
-        if (text.isEmpty() || discRadius <= 4f) return
-
-        val safeRadius = discRadius * 0.86f
-        val maxHeight = safeRadius * 1.50f
-        val minSize = minOf(targetSize, maxOf(12f, minOf(18f, discRadius * 0.16f)))
-
-        var size1 = minOf(targetSize, maxHeight)
-        paint.textSize = size1
-        var glyphH1 = computeLineGlyphHeight(paint)
-        var maxW1 = computeCircleChordWidth(safeRadius, glyphH1)
-        var measured1 = paint.measureText(text)
-
-        if (measured1 > maxW1 && maxW1 > 4f) {
-            size1 = maxOf(minSize, size1 * ((maxW1 * 0.94f) / measured1))
-            paint.textSize = size1
-            glyphH1 = computeLineGlyphHeight(paint)
-            maxW1 = computeCircleChordWidth(safeRadius, glyphH1)
-            measured1 = paint.measureText(text)
-            if (measured1 > maxW1 && size1 > minSize) {
-                size1 = maxOf(minSize, size1 * ((maxW1 * 0.94f) / measured1))
-                paint.textSize = size1
-                glyphH1 = computeLineGlyphHeight(paint)
-                maxW1 = computeCircleChordWidth(safeRadius, glyphH1)
-                measured1 = paint.measureText(text)
-            }
-        }
-
-        val canTryTwoLines = text.length >= 4 && maxHeight >= minSize * 2.4f
-        val preferOneLine = measured1 <= maxW1 && size1 >= targetSize * 0.65f
-        if (!canTryTwoLines || preferOneLine) {
-            val finalOne = ellipsizeWithFallback(text, paint, maxW1)
-            drawSingleLineCentered(canvas, finalOne, cx, cy, paint)
-            return
-        }
-
-        val lines = splitBalancedTwoLines(text)
-        if (lines[1].isEmpty()) {
-            val finalOne = ellipsizeWithFallback(text, paint, maxW1)
-            drawSingleLineCentered(canvas, finalOne, cx, cy, paint)
-            return
-        }
-
-        var size2 = minOf(targetSize * 0.85f, maxHeight / 2.45f)
-        paint.textSize = size2
-        var glyphH2 = computeLineGlyphHeight(paint)
-        var step2 = computeTwoLineStep(paint)
-        // 两行文本总高度 = 行距 + 单行字形高
-        var maxW2 = computeCircleChordWidth(safeRadius, step2 + glyphH2)
-        var maxLineW2 = maxOf(paint.measureText(lines[0]), paint.measureText(lines[1]))
-
-        if (maxLineW2 > maxW2 && maxW2 > 4f) {
-            size2 = maxOf(minSize, size2 * ((maxW2 * 0.94f) / maxLineW2))
-            paint.textSize = size2
-            glyphH2 = computeLineGlyphHeight(paint)
-            step2 = computeTwoLineStep(paint)
-            maxW2 = computeCircleChordWidth(safeRadius, step2 + glyphH2)
-            maxLineW2 = maxOf(paint.measureText(lines[0]), paint.measureText(lines[1]))
-            if (maxLineW2 > maxW2 && size2 > minSize) {
-                size2 = maxOf(minSize, size2 * ((maxW2 * 0.94f) / maxLineW2))
-                paint.textSize = size2
-                glyphH2 = computeLineGlyphHeight(paint)
-                step2 = computeTwoLineStep(paint)
-                maxW2 = computeCircleChordWidth(safeRadius, step2 + glyphH2)
-            }
-        }
-
-        if (size2 > size1 * 1.15f || measured1 > maxW1) {
-            val l1 = ellipsizeWithFallback(lines[0], paint, maxW2)
-            val l2 = ellipsizeWithFallback(lines[1], paint, maxW2)
-            drawTwoLinesCentered(canvas, l1, l2, cx, cy, step2, paint)
-        } else {
-            paint.textSize = size1
-            val finalOne = ellipsizeWithFallback(text, paint, maxW1)
-            drawSingleLineCentered(canvas, finalOne, cx, cy, paint)
-        }
-    }
-
-    private fun splitBalancedTwoLines(text: String): Array<String> {
-        val len = text.length
-        val mid = len / 2
-        var bestSplit = -1
-        var bestDist = Int.MAX_VALUE
-
-        val minIdx = Math.max(1, len / 4)
-        val maxIdx = Math.min(len - 1, len * 3 / 4)
-        for (i in minIdx..maxIdx) {
-            val prev = text[i - 1]
-            val cur = text[i]
-            val breakAfter = prev == ' ' || prev == ']' || prev == '+' || prev == '-' ||
-                prev == '|' || prev == '/'
-            val breakBefore = cur == ' ' || cur == '['
-            if (breakAfter || breakBefore) {
-                val dist = Math.abs(i - mid)
-                if (dist < bestDist) {
-                    bestDist = dist
-                    bestSplit = i
-                }
-            }
-        }
-
-        if (bestSplit == -1) {
-            bestSplit = mid
-        }
-        if (bestSplit > 0 && bestSplit < len && Character.isLowSurrogate(text[bestSplit])) {
-            bestSplit++
-        }
-        if (bestSplit <= 0 || bestSplit >= len) {
-            return arrayOf(text, "")
-        }
-
-        val l1 = text.substring(0, bestSplit).trim()
-        val l2 = text.substring(bestSplit).trim()
-        if (l1.isEmpty() || l2.isEmpty()) {
-            return arrayOf(text, "")
-        }
-        return arrayOf(l1, l2)
-    }
-
-    private fun ellipsizeWithFallback(text: String, paint: Paint, maxWidth: Float): String {
-        if (text.isEmpty() || maxWidth <= 0f) return ""
-        if (paint.measureText(text) <= maxWidth) return text
-
-        textMeasurePaint.set(paint)
-        val result = TextUtils.ellipsize(text, textMeasurePaint, maxWidth, TextUtils.TruncateAt.END).toString()
-        if (result.isEmpty()) {
-            // 按完整码点截取，避免把 Emoji 的代理对劈成半个乱码
-            val firstCharCount = Character.charCount(text.codePointAt(0))
-            val firstGlyph = text.substring(0, firstCharCount)
-            val singleW = paint.measureText(firstGlyph)
-            if (singleW > maxWidth && singleW > 0f) {
-                // 两行共用 Paint，以上一行处理后的实际字号为上限，禁止兜底反向放大。
-                val currentSize = paint.textSize
-                paint.textSize = minOf(currentSize, maxOf(6f, currentSize * ((maxWidth * 0.92f) / singleW)))
-            }
-            return if (paint.measureText(firstGlyph) <= maxWidth) firstGlyph else ""
-        }
-        return result
-    }
-
-    private fun drawSingleLineCentered(canvas: Canvas, text: String, cx: Float, cy: Float, paint: Paint) {
-        val fm = paint.fontMetrics
-        val baselineY = cy - (fm.ascent + fm.descent) / 2.0f
-        canvas.drawText(text, cx, baselineY, paint)
-    }
-
-    private fun drawTwoLinesCentered(canvas: Canvas, l1: String, l2: String, cx: Float, cy: Float,
-                                    lineStep: Float, paint: Paint) {
-        paint.getFontMetrics(tempFontMetrics)
-        val baseCenter = cy - (tempFontMetrics.ascent + tempFontMetrics.descent) / 2.0f
-        canvas.drawText(l1, cx, baseCenter - lineStep / 2.0f, paint)
-        canvas.drawText(l2, cx, baseCenter + lineStep / 2.0f, paint)
-    }
-
     override fun onModeChanged(newMode: ElementController.Mode) {
         super.onModeChanged(newMode)
-        if (newMode !== ElementController.Mode.Normal) {
-            resetWheelState()
-            releaseHeldHandlers()
+        if (newMode !== ElementController.Mode.Normal) releaseLatchedInput()
+    }
+
+    override fun releaseLatchedInput() {
+        resetWheelState()
+        releaseHeldHandlers()
+        for (release in popupReleases.toList()) {
+            elementController.getHandler().removeCallbacks(release)
+            release.run()
         }
     }
 
@@ -1236,24 +828,31 @@ class WheelPad(attributesMap: Map<String, Any>,
             MotionEvent.ACTION_UP -> {
                 if (isWheelActive && activeIndex != -1 && activeIndex < segmentValues.size) {
                     val value = segmentValues[activeIndex]
-                    val handlers = getHandlersForValueNow(value)
-
-                    for (handler in handlers) {
-                        handler.sendEvent(true)
-                    }
-
-                    if (!handlers.isEmpty()) {
-                        elementController.getHandler().postDelayed({
-                            for (i in handlers.indices.reversed()) {
-                                handlers[i].sendEvent(false)
-                            }
-                        }, 30L)
-                    }
+                    triggerPopup(value)
                 }
                 resetWheelState()
             }
             MotionEvent.ACTION_CANCEL -> resetWheelState()
         }
+    }
+
+    private fun triggerPopup(value: String) {
+        val handlers = getHandlersForValueNow(WheelPadBindings.popupAction(value) ?: return)
+        if (handlers.isEmpty()) return
+        val pressed = mutableListOf<ElementController.SendEventHandler>()
+        val release = object : Runnable {
+            override fun run() {
+                if (popupReleases.remove(this)) pressed.asReversed().forEach { it.sendEvent(false) }
+            }
+        }
+        // Register before pressing. An edit-mode binding may synchronously clean up this wheel.
+        popupReleases.add(release)
+        for (handler in handlers) {
+            pressed.add(handler)
+            handler.sendEvent(true)
+            if (release !in popupReleases) return
+        }
+        elementController.getHandler().postDelayed(release, 30L)
     }
 
     private fun resetWheelState() {
@@ -1525,7 +1124,7 @@ class WheelPad(attributesMap: Map<String, Any>,
         contentValues.put(COLUMN_INT_ELEMENT_SENSE, innerRadiusPercent)
         contentValues.put(COLUMN_INT_ELEMENT_FLAG1, if (popupAtScreenCenter) 1 else 0)
 
-        contentValues.put("extra_attributes", Gson().toJson(buildExtraAttributes()))
+        contentValues.put("extra_attributes", Gson().toJson(buildExtraAttributes(syncLiveExtras = true)))
 
         contentValues.put(COLUMN_STRING_ELEMENT_VALUE, serializeSegmentValues())
         elementController.updateElement(elementId!!, contentValues)
@@ -1634,7 +1233,7 @@ class WheelPad(attributesMap: Map<String, Any>,
             cv.put(COLUMN_INT_ELEMENT_SENSE, this.innerRadiusPercent)
             cv.put(COLUMN_INT_ELEMENT_FLAG1, if (this.popupAtScreenCenter) 1 else 0)
 
-            cv.put("extra_attributes", Gson().toJson(buildExtraAttributes()))
+            cv.put("extra_attributes", Gson().toJson(buildExtraAttributes(syncLiveExtras = false)))
 
             cv.put(COLUMN_STRING_ELEMENT_VALUE, serializeSegmentValues())
             elementController.addElement(cv)
@@ -1657,30 +1256,41 @@ class WheelPad(attributesMap: Map<String, Any>,
         invalidateWheel()
     }
 
-    private fun buildExtraAttributes(): JsonObject {
-        val extraAttrs = JsonObject()
-        extraAttrs.addProperty("normalTextColor", this.normalTextColor)
-        extraAttrs.addProperty("pressedTextColor", this.pressedTextColor)
-        extraAttrs.addProperty("centerTextColor", this.centerTextColor)
-        extraAttrs.addProperty("textSizePercent", this.textSizePercent)
-        extraAttrs.addProperty("centerTextSizePercent", this.centerTextSizePercent)
-        extraAttrs.addProperty("triggerTextSizePercent", this.triggerTextSizePercent)
-        extraAttrs.addProperty("previewGroupChildren", this.previewGroupChildren)
-        extraAttrs.addProperty(EXTRA_SEGMENT_ALIGNMENT,
-            if (this.alignSegmentEdge) SEGMENT_ALIGNMENT_EDGE else SEGMENT_ALIGNMENT_CENTER)
-        extraAttrs.addProperty(EXTRA_WHEEL_DIAMETER, this.diameter)
-        extraAttrs.addProperty(EXTRA_TRIGGER_DIAMETER, this.triggerDiameter)
+    private fun collectWheelExtras(): Map<String, Any> {
+        val wheelFields = LinkedHashMap<String, Any>()
+        wheelFields["normalTextColor"] = this.normalTextColor
+        wheelFields["pressedTextColor"] = this.pressedTextColor
+        wheelFields["centerTextColor"] = this.centerTextColor
+        wheelFields["textSizePercent"] = this.textSizePercent
+        wheelFields["centerTextSizePercent"] = this.centerTextSizePercent
+        wheelFields["triggerTextSizePercent"] = this.triggerTextSizePercent
+        wheelFields["previewGroupChildren"] = this.previewGroupChildren
+        wheelFields[EXTRA_SEGMENT_ALIGNMENT] =
+            if (this.alignSegmentEdge) SEGMENT_ALIGNMENT_EDGE else SEGMENT_ALIGNMENT_CENTER
+        wheelFields[EXTRA_WHEEL_DIAMETER] = this.diameter
+        wheelFields[EXTRA_TRIGGER_DIAMETER] = this.triggerDiameter
         // 名称单独存 JSON 数组，避免用户输入逗号把 element_value 的分区结构撑坏
         val namesArray = com.google.gson.JsonArray()
         for (i in 0 until segmentCount) {
             namesArray.add(if (i < segmentNames.size) segmentNames[i] else "")
         }
-        extraAttrs.add(EXTRA_SEGMENT_NAMES, namesArray)
-        return extraAttrs
+        wheelFields[EXTRA_SEGMENT_NAMES] = namesArray
+        return wheelFields
+    }
+
+    private fun buildExtraAttributes(syncLiveExtras: Boolean): JsonObject {
+        val wheelFields = collectWheelExtras()
+        if (syncLiveExtras) {
+            // 先把轮盘字段同步到活 Element，避免随后的 persistCrownLayoutExtras 写回旧字段。
+            for ((key, value) in wheelFields) {
+                setCrownExtra(key, value)
+            }
+        }
+        return CrownWheelExtras.merge(crownExtrasSnapshot(), wheelFields)
     }
 
     /** element_value 只存纯键位，空位保留为空串，保证索引与分区一一对应。 */
-    private fun serializeSegmentValues(): String = segmentValues.joinToString(",")
+    private fun serializeSegmentValues(): String = WheelPadBindings.serialize(segmentValues)
 
     protected fun setSegmentCount(count: Int) {
         var count = count
@@ -1809,262 +1419,26 @@ class WheelPad(attributesMap: Map<String, Any>,
         }
     }
 
-    private fun getDisplayStringForValue(value: String?): String {
-        if (value == null || value.isEmpty() || value == "null") {
-            return context.getString(R.string.empty_value)
-        }
-
-        if (value.startsWith("gb")) {
-            try {
-                val elementId = value.substring(2).toLong()
-                val element = elementController.findElementById(elementId)
-                if (element is GroupButton) {
-                    return context.getString(R.string.wheel_value_group, (element as GroupButton).getText())
-                } else {
-                    return context.getString(R.string.wheel_value_invalid_group)
-                }
-            } catch (e: NumberFormatException) {
-                return context.getString(R.string.wheel_value_bad_group_id)
-            }
-        }
-
-        val singleKeyValues = value.split("+")
-        val keyNames = ArrayList<String>()
-        for (singleKeyValue in singleKeyValues) {
-            keyNames.add(pageDeviceController.getKeyNameByValue(singleKeyValue))
-        }
-        return keyNames.joinToString(" + ")
-    }
-
-    private fun updateKeyCombinationDisplay(keysContainer: LinearLayout, currentKeys: MutableList<String>, addButton: Button, addGroupButton: Button, dialog: AlertDialog?) {
-        keysContainer.removeAllViews()
-        val context = keysContainer.context
-        val isGroup = !currentKeys.isEmpty() && currentKeys[0].startsWith("gb")
-
-        if (isGroup) {
-            addButton.visibility = View.GONE
-            addGroupButton.visibility = View.GONE
-        } else {
-            addButton.visibility = View.VISIBLE
-            addGroupButton.visibility = View.VISIBLE
-        }
-
-        if (currentKeys.isEmpty()) {
-            val emptyText = TextView(context)
-            emptyText.setText(R.string.wheel_empty_keys)
-            emptyText.setPadding(0, 10, 0, 10)
-            keysContainer.addView(emptyText)
-        } else if (isGroup) {
-            try {
-                val elementId = currentKeys[0].substring(2).toLong()
-                val element = elementController.findElementById(elementId)
-                if (element is GroupButton) {
-                    val groupButton = element as GroupButton
-                    val groupButtonSettingsPage = groupButton.getInfoPage()
-                    val groupBtnDisplay = Button(context)
-                    groupBtnDisplay.text = context.getString(
-                        R.string.wheel_group_button_action,
-                        context.getString(R.string.wheel_value_group, groupButton.getText()))
-                    groupBtnDisplay.isAllCaps = false
-
-                    groupBtnDisplay.setOnClickListener {
-                        if (dialog != null) {
-                            dialog.dismiss()
-                        }
-                        val wheelPadSettingsPage = this@WheelPad.wheelPad.getInfoPage()
-                        groupButtonSettingsPage.lastPage = wheelPadSettingsPage
-                        groupButtonSettingsPage.setPageReturnListener(object : SuperPageLayout.ReturnListener {
-                            override fun returnCallBack() {
-                                elementController.superPagesController.openNewPage(wheelPadSettingsPage)
-                            }
-                        })
-                        elementController.superPagesController.openNewPage(groupButtonSettingsPage)
-                    }
-
-                    groupBtnDisplay.setOnLongClickListener {
-                        currentKeys.clear()
-                        updateKeyCombinationDisplay(keysContainer, currentKeys, addButton, addGroupButton, dialog)
-                        Toast.makeText(context, R.string.wheel_group_removed, Toast.LENGTH_SHORT).show()
-                        true
-                    }
-                    keysContainer.addView(groupBtnDisplay)
-                } else {
-                    currentKeys.clear()
-                    addButton.visibility = View.VISIBLE
-                    addGroupButton.visibility = View.VISIBLE
-                    val errorText = TextView(context)
-                    errorText.text = context.getString(R.string.wheel_group_wrong_type, elementId)
-                    keysContainer.addView(errorText)
-                }
-            } catch (e: Exception) {
-                currentKeys.clear()
-                addButton.visibility = View.VISIBLE
-                addGroupButton.visibility = View.VISIBLE
-                val errorText = TextView(context)
-                errorText.setText(R.string.wheel_group_missing)
-                keysContainer.addView(errorText)
-            }
-        } else {
-            for (i in currentKeys.indices) {
-                val keyIndex = i
-                val keyView = TextView(context)
-                keyView.text = context.getString(
-                    R.string.wheel_key_tap_remove,
-                    pageDeviceController.getKeyNameByValue(currentKeys[keyIndex]))
-                keyView.textSize = 16f
-                keyView.setBackgroundResource(R.drawable.enabled_square)
-                keyView.setPadding(20, 15, 20, 15)
-                keyView.gravity = Gravity.CENTER
-
-                val params = LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                params.setMargins(0, 5, 0, 5)
-                keyView.layoutParams = params
-
-                keyView.setOnClickListener {
-                    currentKeys.removeAt(keyIndex)
-                    updateKeyCombinationDisplay(keysContainer, currentKeys, addButton, addGroupButton, dialog)
-                }
-                keysContainer.addView(keyView)
-            }
-        }
-    }
-
-    private fun showKeyCombinationDialog(context: Context, index: Int, valueText: TextView) {
-        val builder = AlertDialog.Builder(context, R.style.AppDialogStyle)
-        builder.setTitle(context.getString(R.string.wheel_edit_keys_title, index + 1))
-
-        val dialogLayout = LinearLayout(context)
-        dialogLayout.orientation = LinearLayout.VERTICAL
-        dialogLayout.setPadding(30, 20, 30, 20)
-
-        val keysContainer = LinearLayout(context)
-        keysContainer.orientation = LinearLayout.VERTICAL
-
-        val scrollView = ScrollView(context)
-        val scrollParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            0,
-            1.0f
+    private val wheelCombinationDialog by lazy {
+        CrownWheelCombinationDialog(
+            context = context,
+            isPopupMode = { isPopupMode },
+            elementController = elementController,
+            pageDeviceController = pageDeviceController,
+            segmentValueAt = { index -> segmentValues[index] },
+            onCommitSegmentValue = { index, value ->
+                setSegmentValue(index, value)
+                save()
+            },
+            isAttachedAndEdited = { isAttachedToWindow && isBeingEdited() }
         )
-        scrollParams.setMargins(0, 0, 0, 20)
-        scrollView.layoutParams = scrollParams
-        scrollView.addView(keysContainer)
-
-        val currentValue = segmentValues[index]
-        val currentKeys = ArrayList<String>()
-        if (currentValue.isNotEmpty() && currentValue != "null") {
-            if (currentValue.startsWith("gb")) {
-                currentKeys.add(currentValue)
-            } else {
-                currentKeys.addAll(currentValue.split("+"))
-            }
-        }
-
-        val buttonContainer = LinearLayout(context)
-        buttonContainer.orientation = LinearLayout.HORIZONTAL
-        buttonContainer.gravity = Gravity.CENTER
-
-        val addButton = Button(context)
-        addButton.setText(R.string.wheel_add_key)
-        val buttonParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f)
-        buttonParams.marginEnd = 10
-        addButton.layoutParams = buttonParams
-
-        val addGroupButton = Button(context)
-        addGroupButton.setText(R.string.wheel_add_group_key)
-        val groupButtonParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.0f)
-        groupButtonParams.marginStart = 10
-        addGroupButton.layoutParams = groupButtonParams
-
-        buttonContainer.addView(addButton)
-        buttonContainer.addView(addGroupButton)
-
-        dialogLayout.addView(scrollView)
-        dialogLayout.addView(buttonContainer)
-
-        val dialog = builder.create()
-
-        updateKeyCombinationDisplay(keysContainer, currentKeys, addButton, addGroupButton, dialog)
-        dialog.setView(dialogLayout)
-
-        dialog.setButton(AlertDialog.BUTTON_POSITIVE, context.getString(R.string.dialog_button_ok)) { d, which ->
-            val finalValue: String
-            if (currentKeys.isEmpty()) {
-                finalValue = "null"
-            } else if (currentKeys[0].startsWith("gb")) {
-                finalValue = currentKeys[0]
-            } else {
-                finalValue = currentKeys.joinToString("+")
-            }
-            setSegmentValue(index, finalValue)
-            valueText.text = getDisplayStringForValue(finalValue)
-            save()
-        }
-        dialog.setButton(AlertDialog.BUTTON_NEGATIVE, context.getString(R.string.dialog_button_cancel)) { d, which -> d.dismiss() }
-
-        addGroupButton.setOnClickListener {
-            val groupButtons = ArrayList<GroupButton>()
-            for (el in elementController.elements) {
-                if (el is GroupButton) {
-                    groupButtons.add(el as GroupButton)
-                }
-            }
-
-            val options = ArrayList<String>()
-            for (gb in groupButtons) {
-                options.add("${gb.getText()} (ID: ${gb.elementId})")
-            }
-            options.add(context.getString(R.string.wheel_create_new_group))
-
-            val groupSelectionDialog = AlertDialog.Builder(context, R.style.AppDialogStyle)
-                .setTitle(R.string.wheel_select_group_title)
-                .setItems(options.toTypedArray()) { selectionDialog, which ->
-
-                    var selectedValue: String? = null
-                    var newElementToEdit: Element? = null
-
-                    if (which == options.size - 1) {
-                        val cv = GroupButton.getInitialInfo()
-                        val newElement = elementController.addElement(cv)
-                        if (newElement != null) {
-                            selectedValue = "gb" + newElement.elementId
-                            newElementToEdit = newElement
-                        }
-                    } else {
-                        val selectedGb = groupButtons[which]
-                        selectedValue = "gb" + selectedGb.elementId
-                    }
-
-                    if (selectedValue != null) {
-                        setSegmentValue(index, selectedValue)
-                        save()
-                        valueText.text = getDisplayStringForValue(selectedValue)
-                        dialog.dismiss()
-
-                        if (newElementToEdit != null) {
-                            Toast.makeText(context, R.string.wheel_new_group_created, Toast.LENGTH_LONG).show()
-                            elementController.toggleInfoPage(newElementToEdit.getInfoPage())
-                        }
-                    }
-                }
-                .show()
-            AppDialogStyler.applySystemChoiceList(groupSelectionDialog, context)
-        }
-
-        addButton.setOnClickListener {
-            dialog.hide()
-            val deviceCallBack = PageDeviceController.DeviceCallBack { key ->
-                currentKeys.add(key.tag.toString())
-                dialog.show()
-                updateKeyCombinationDisplay(keysContainer, currentKeys, addButton, addGroupButton, dialog)
-            }
-            pageDeviceController.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
-        }
-
-        dialog.show()
-        AppDialogStyler.apply(dialog, context)
     }
+
+    private fun getDisplayStringForValue(value: String?): String =
+        wheelCombinationDialog.getDisplayStringForValue(value)
+
+    private fun showKeyCombinationDialog(index: Int, valueText: TextView) =
+        wheelCombinationDialog.show(index, valueText)
 
     private fun updateValuesContainerUI() {
         if (valuesContainer == null) return
@@ -2093,7 +1467,7 @@ class WheelPad(attributesMap: Map<String, Any>,
             valueText.text = getDisplayStringForValue(segmentValues[i])
 
             valueText.setOnClickListener {
-                showKeyCombinationDialog(context, index, valueText)
+                showKeyCombinationDialog(index, valueText)
             }
             valuesContainer!!.addView(valueView)
         }

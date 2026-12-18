@@ -13,7 +13,6 @@ import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.widget.Button
-import android.widget.SeekBar
 import android.widget.TextView
 
 import com.limelight.R
@@ -230,10 +229,7 @@ class DigitalStick(attributesMap: Map<String, Any>,
     private var timeLastClick: Long = 0
     private var middleHeld = false
     private var middlePulseStartedAt = 0L
-    private var upIsPressed = false
-    private var downIsPressed = false
-    private var leftIsPressed = false
-    private var rightIsPressed = false
+    private val directions = CrownStickDirections()
 
     init {
         // reset stick position
@@ -281,34 +277,8 @@ class DigitalStick(attributesMap: Map<String, Any>,
 
         listener = object : DigitalStickListener {
             override fun onMovement(x: Float, y: Float) {
-                if (x < -deadZoneRadius * 0.01 && !leftIsPressed) {
-                    leftValueSendHandler!!.sendEvent(true)
-                    leftIsPressed = true
-                } else if (x > -deadZoneRadius * 0.01 && leftIsPressed) {
-                    leftValueSendHandler!!.sendEvent(false)
-                    leftIsPressed = false
-                }
-                if (x > deadZoneRadius * 0.01 && !rightIsPressed) {
-                    rightValueSendHandler!!.sendEvent(true)
-                    rightIsPressed = true
-                } else if (x < deadZoneRadius * 0.01 && rightIsPressed) {
-                    rightValueSendHandler!!.sendEvent(false)
-                    rightIsPressed = false
-                }
-                if (y < -deadZoneRadius * 0.01 && !downIsPressed) {
-                    downValueSendHandler!!.sendEvent(true)
-                    downIsPressed = true
-                } else if (y > -deadZoneRadius * 0.01 && downIsPressed) {
-                    downValueSendHandler!!.sendEvent(false)
-                    downIsPressed = false
-                }
-                if (y > deadZoneRadius * 0.01 && !upIsPressed) {
-                    upValueSendHandler!!.sendEvent(true)
-                    upIsPressed = true
-                } else if (y < deadZoneRadius * 0.01 && upIsPressed) {
-                    upValueSendHandler!!.sendEvent(false)
-                    upIsPressed = false
-                }
+                directions.update(x, y, deadZoneRadius, leftValueSendHandler, rightValueSendHandler,
+                    downValueSendHandler, upValueSendHandler)
             }
 
             override fun onClick() {
@@ -331,6 +301,16 @@ class DigitalStick(attributesMap: Map<String, Any>,
                 }
             }
         }
+    }
+
+    override fun releaseLatchedInput() {
+        isPressed = false
+        middleHeld = false
+        middlePulseStartedAt = 0L
+        timeLastClick = 0L
+        directions.reset()
+        stick_state = STICK_STATE.NO_MOVEMENT
+        invalidate()
     }
 
     private fun notifyOnMovement(x: Float, y: Float) {
@@ -364,11 +344,11 @@ class DigitalStick(attributesMap: Map<String, Any>,
             stick_state === DigitalStick.STICK_STATE.MOVED_ACTIVE
         val knobX = if (isMoving) position_stick_x else cx
         val knobY = if (isMoving) position_stick_y else cy
-        val activeProgress = maxOf(
+        val activeProgress = if (isInspectorPreviewDrawing) getPressVisualProgress() else maxOf(
             getPressVisualProgress(),
             if (isMoving) 0.88f else if (isPressed) 0.55f else 0f
         )
-        val showDeadZone = elementController.getMode() === ElementController.Mode.Edit
+        val showDeadZone = !isInspectorPreviewDrawing && elementController.getMode() === ElementController.Mode.Edit
 
         surfaceRenderer.drawStickBase(
             canvas, cx, cy, outerR, radius_dead_zone, thick.toFloat(), density,
@@ -392,13 +372,16 @@ class DigitalStick(attributesMap: Map<String, Any>,
             canvas, knobX, knobY, capRadius,
             thick.toFloat(), density, normalColor, pressedColor, activeProgress, currentMaterialTheme
         )
+        val material = getMaterialParams()
         surfaceRenderer.drawStickKnobContent(
             canvas, knobX, knobY, capRadius, density,
             text?.takeIf { it.isNotEmpty() }, crownIconId(), crownContentMode(), 38,
-            0xF2FFFFFF.toInt(), activeProgress
+            0xF2FFFFFF.toInt(), activeProgress,
+            pressScale = material.pressScale,
+            pressSinkDp = material.pressSinkDp
         )
 
-        val mode = elementController.getMode()
+        val mode = drawMode()
         if (mode === ElementController.Mode.Select ||
             (mode === ElementController.Mode.Edit &&
                 !elementController.isSelectedElement(this) &&
@@ -471,7 +454,7 @@ class DigitalStick(attributesMap: Map<String, Any>,
                 // set to dead zoned, will be corrected in update position if necessary
                 stick_state = DigitalStick.STICK_STATE.MOVED_IN_DEAD_ZONE
                 // check for double click
-                if (lastClickState === DigitalStick.CLICK_STATE.SINGLE &&
+                if (timeLastClick > 0L && lastClickState === DigitalStick.CLICK_STATE.SINGLE &&
                     event.eventTime - timeLastClick <= timeoutDoubleClick
                 ) {
                     click_state = DigitalStick.CLICK_STATE.DOUBLE
@@ -481,12 +464,17 @@ class DigitalStick(attributesMap: Map<String, Any>,
                     notifyOnClick()
                 }
                 // reset last click timestamp
+                if (elementController.getMode() !== ElementController.Mode.Normal) {
+                    releaseLatchedInput()
+                    return true
+                }
                 timeLastClick = event.eventTime
                 // set item pressed and update
                 isPressed = true
             }
             // up event (revoke touch)
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
+                if (event.actionMasked == MotionEvent.ACTION_CANCEL) timeLastClick = 0L
                 isPressed = false
             }
         }
@@ -550,7 +538,7 @@ class DigitalStick(attributesMap: Map<String, Any>,
                     setElementMiddleValue(key.tag.toString())
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, middleValue)
             }
         })
         upValueTextView.text = pageDeviceController!!.getKeyNameByValue(upValue)
@@ -562,7 +550,7 @@ class DigitalStick(attributesMap: Map<String, Any>,
                     setElementUpValue(key.tag.toString())
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, upValue)
             }
         })
         downValueTextView.text = pageDeviceController!!.getKeyNameByValue(downValue)
@@ -574,7 +562,7 @@ class DigitalStick(attributesMap: Map<String, Any>,
                     (v as TextView).text = key.text
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, downValue)
             }
         })
         leftValueTextView.text = pageDeviceController!!.getKeyNameByValue(leftValue)
@@ -586,7 +574,7 @@ class DigitalStick(attributesMap: Map<String, Any>,
                     (v as TextView).text = key.text
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, leftValue)
             }
         })
         rightValueTextView.text = pageDeviceController!!.getKeyNameByValue(rightValue)
@@ -598,99 +586,60 @@ class DigitalStick(attributesMap: Map<String, Any>,
                     (v as TextView).text = key.text
                     save()
                 }
-                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE)
+                pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, rightValue)
             }
         })
 
         centralXNumberSeekbar!!.setProgressMin(centralXMin)
         centralXNumberSeekbar!!.setProgressMax(centralXMax)
         centralXNumberSeekbar!!.setValueWithNoCallBack(getElementCentralX())
-        centralXNumberSeekbar!!.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementCentralX(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(
+            centralXNumberSeekbar!!,
+            { progress -> setElementCentralX(progress) },
+            { save() }
+        )
 
         centralYNumberSeekbar!!.setProgressMin(centralYMin)
         centralYNumberSeekbar!!.setProgressMax(centralYMax)
         centralYNumberSeekbar!!.setValueWithNoCallBack(getElementCentralY())
-        centralYNumberSeekbar!!.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementCentralY(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(
+            centralYNumberSeekbar!!,
+            { progress -> setElementCentralY(progress) },
+            { save() }
+        )
 
         deadZoneRadiusNumberSeekbar.setValueWithNoCallBack(deadZoneRadius)
-        deadZoneRadiusNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementDeadZoneRadius(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(
+            deadZoneRadiusNumberSeekbar,
+            { progress -> setElementDeadZoneRadius(progress) },
+            { save() }
+        )
 
         radiusNumberSeekbar.setProgressMax(if (widthMax < heightMax) widthMax / 2 else heightMax / 2)
         radiusNumberSeekbar.setProgressMin(widthMin / 2)
         radiusNumberSeekbar.setValueWithNoCallBack(radius)
-        radiusNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementRadius(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(
+            radiusNumberSeekbar,
+            { progress -> setElementRadius(progress) },
+            { save() }
+        )
 
         thickNumberSeekbar.setValueWithNoCallBack(thick)
-        thickNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-                setElementThick(progress)
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
-                save()
-            }
-        })
+        CrownInspectorSeekbarBinder.bind(
+            thickNumberSeekbar,
+            { progress -> setElementThick(progress) },
+            { save() }
+        )
 
         layerNumberSeekbar.setValueWithNoCallBack(layer)
-        layerNumberSeekbar.setOnNumberSeekbarChangeListener(object : NumberSeekbar.OnNumberSeekbarChangeListener {
-            override fun onProgressChanged(seekBar: SeekBar, progress: Int, fromUser: Boolean) {
-            }
-
-            override fun onStartTrackingTouch(seekBar: SeekBar) {
-            }
-
-            override fun onStopTrackingTouch(seekBar: SeekBar) {
+        CrownInspectorSeekbarBinder.bind(
+            layerNumberSeekbar,
+            { },
+            {
                 setElementLayer(layerNumberSeekbar.value)
                 save()
             }
-        })
+        )
 
         CrownColorPickerBinder.bind(this, normalColorEditText, { this.normalColor }, this::setElementNormalColor)
         CrownColorPickerBinder.bind(this, pressedColorEditText, { this.pressedColor }, this::setElementPressedColor)
