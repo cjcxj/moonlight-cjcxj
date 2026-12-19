@@ -235,6 +235,18 @@ class CrownSlideContactsTest {
     }
 
     @Test
+    fun stationarySlideSkipsReorderedHitsButDetectsSameSizeTargetChanges() {
+        val tracker = CrownSlideTracker<String>()
+        assertTrue(tracker.matchesDistinct(emptyList()))
+        tracker.update(listOf("A", "B"))
+        assertTrue(tracker.matchesDistinct(listOf("B", "A")))
+        assertFalse(tracker.matchesDistinct(listOf("A", "C")))
+        assertFalse(tracker.matchesDistinct(listOf("A")))
+        assertEquals(listOf("A", "B"), tracker.clear())
+        assertFalse(tracker.matchesDistinct(listOf("A", "B")))
+    }
+
+    @Test
     fun slideTrackerReportsLeftThenEnteredTargetsAndClearOnce() {
         val tracker = CrownSlideTracker<String>()
         val first = tracker.update(listOf("A", "B"))

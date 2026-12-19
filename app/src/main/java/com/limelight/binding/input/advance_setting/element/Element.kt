@@ -357,9 +357,12 @@ abstract class Element(attributesMap: Map<String, Any>, elementController: Eleme
         pressedTextColor: Int,
         pressProgress: Float
     ) {
+        val session = elementController.contexts
+        val binding = if (session.model.overrides.isEmpty()) null else session.resolve(this, COLUMN_STRING_ELEMENT_VALUE)
+        val caption = binding?.let { elementController.contextOverrideLabel(it) } ?: text
         if (currentMaterialTheme == CrownMaterialTheme.PLAIN_TEXT) {
             surfaceRenderer.drawPlainTextContent(
-                canvas, width, height, density, text,
+                canvas, width, height, density, caption,
                 textSizePercent, normalTextColor, pressedTextColor,
                 resolvePressVisualProgress(if (isPressed) 1f else 0f)
             )
@@ -367,7 +370,7 @@ abstract class Element(attributesMap: Map<String, Any>, elementController: Eleme
         }
         val material = getMaterialParams()
         surfaceRenderer.drawButtonContent(
-            canvas, width, height, density, text, valueTag, crownIconId(),
+            canvas, width, height, density, caption, binding?.tag ?: valueTag, crownIconId(),
             textSizePercent, normalTextColor, pressedTextColor, pressProgress, crownContentMode(),
             pressScale = material.pressScale,
             pressSinkDp = material.pressSinkDp
@@ -712,22 +715,18 @@ abstract class Element(attributesMap: Map<String, Any>, elementController: Eleme
         if (isPrimary && !elementController.isMultiSelectMode()) {
             val handleRadius = 5f * density
             val glowRadius = 9f * density
-            val corners = arrayOf(
-                floatArrayOf(-expand, -expand),
-                floatArrayOf(width + expand, -expand),
-                floatArrayOf(-expand, height + expand),
-                floatArrayOf(width + expand, height + expand)
-            )
-            for (pt in corners) {
+            for (corner in 0..3) {
+                val x = if (corner % 2 == 0) rect.left else rect.right
+                val y = if (corner < 2) rect.top else rect.bottom
                 selection.style = Paint.Style.FILL
                 selection.color = (accent and 0x00FFFFFF) or 0x2A000000
-                canvas.drawCircle(pt[0], pt[1], glowRadius, selection)
+                canvas.drawCircle(x, y, glowRadius, selection)
                 selection.color = 0xF00B0F17.toInt()
-                canvas.drawCircle(pt[0], pt[1], handleRadius, selection)
+                canvas.drawCircle(x, y, handleRadius, selection)
                 selection.style = Paint.Style.STROKE
                 selection.strokeWidth = 1.8f * density
                 selection.color = 0xFFF2F6FF.toInt()
-                canvas.drawCircle(pt[0], pt[1], handleRadius, selection)
+                canvas.drawCircle(x, y, handleRadius, selection)
             }
         }
 
@@ -761,7 +760,7 @@ abstract class Element(attributesMap: Map<String, Any>, elementController: Eleme
                 selection
             )
             selection.color = 0xFFF2F6FF.toInt()
-            val baseline = centerY - (selection.fontMetrics.ascent + selection.fontMetrics.descent) / 2f
+            val baseline = centerY - (selection.ascent() + selection.descent()) / 2f
             canvas.drawText(sizeLabel, width / 2f, baseline, selection)
         }
     }
@@ -779,14 +778,13 @@ abstract class Element(attributesMap: Map<String, Any>, elementController: Eleme
         val expand = resizeFrameExpand()
         val out = 4f * density
         val hitRadius = 22f * density
-        val tl = Pair(-expand - out, -expand - out)
-        val tr = Pair(width + expand + out, -expand - out)
-        val bl = Pair(-expand - out, height + expand + out)
-        val br = Pair(width + expand + out, height + expand + out)
-        if (hypot((x - tl.first).toDouble(), (y - tl.second).toDouble()) <= hitRadius) return CORNER_TOP_LEFT
-        if (hypot((x - tr.first).toDouble(), (y - tr.second).toDouble()) <= hitRadius) return CORNER_TOP_RIGHT
-        if (hypot((x - bl.first).toDouble(), (y - bl.second).toDouble()) <= hitRadius) return CORNER_BOTTOM_LEFT
-        if (hypot((x - br.first).toDouble(), (y - br.second).toDouble()) <= hitRadius) return CORNER_BOTTOM_RIGHT
+        val near = -expand - out
+        val right = width + expand + out
+        val bottom = height + expand + out
+        if (hypot((x - near).toDouble(), (y - near).toDouble()) <= hitRadius) return CORNER_TOP_LEFT
+        if (hypot((x - right).toDouble(), (y - near).toDouble()) <= hitRadius) return CORNER_TOP_RIGHT
+        if (hypot((x - near).toDouble(), (y - bottom).toDouble()) <= hitRadius) return CORNER_BOTTOM_LEFT
+        if (hypot((x - right).toDouble(), (y - bottom).toDouble()) <= hitRadius) return CORNER_BOTTOM_RIGHT
         return CORNER_NONE
     }
 

@@ -8,13 +8,20 @@ import android.text.TextPaint
 import android.text.TextUtils
 
 /**
- * Stateless geometry and text rendering helpers for WheelPad.
+ * Per-wheel geometry and text rendering helpers for WheelPad.
  *
- * Ported from WheelPad.kt (old lines 712-1139) with identical math, paint state
- * mutation order and drawing calls. Reusable paints are supplied by the caller;
- * scratch objects are method-local so this object holds no per-view state.
+ * One instance is owned by CrownWheelRenderer and holds reusable RectF, Path,
+ * FontMetrics and TextPaint scratch objects internally so no scratch object is
+ * allocated per draw frame. Reusable paints are supplied by the caller.
  */
-internal object CrownWheelTextRenderer {
+internal class CrownWheelTextRenderer {
+    private val outerRect = RectF()
+    private val innerRect = RectF()
+    private val arcRect = RectF()
+    private val pointerPath = Path()
+    private val fontMetrics = Paint.FontMetrics()
+    private val measurePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
+    private val splitLines = arrayOf("", "")
 
     fun buildAnnularSectorPath(
         path: Path,
@@ -26,8 +33,8 @@ internal object CrownWheelTextRenderer {
         sweepDeg: Float
     ) {
         path.reset()
-        val outerRect = RectF(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
-        val innerRect = RectF(cx - innerR, cy - innerR, cx + innerR, cy + innerR)
+        outerRect.set(cx - outerR, cy - outerR, cx + outerR, cy + outerR)
+        innerRect.set(cx - innerR, cy - innerR, cx + innerR, cy + innerR)
         path.arcTo(outerRect, startDeg, sweepDeg, true)
         path.arcTo(innerRect, startDeg + sweepDeg, -sweepDeg, false)
         path.close()
@@ -58,7 +65,7 @@ internal object CrownWheelTextRenderer {
             strokeCap = Paint.Cap.ROUND
         }
         val arcR = Math.max(4f, innerR - 3f)
-        val arcRect = RectF(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
+        arcRect.set(cx - arcR, cy - arcR, cx + arcR, cy + arcR)
         arcPaint.strokeWidth = 3.2f
         arcPaint.color = 0xEEFFFFFF.toInt()
         arcPaint.setShadowLayer(6f, 0f, 0f, pressedColor)
@@ -68,7 +75,6 @@ internal object CrownWheelTextRenderer {
         canvas.save()
         canvas.translate(cx, cy)
         canvas.rotate(angleDeg)
-        val pointerPath = Path()
         pointerPath.reset()
         pointerPath.moveTo(innerR + 2f, 0f)
         pointerPath.lineTo(innerR - 6f, -4.5f)
@@ -103,15 +109,15 @@ internal object CrownWheelTextRenderer {
         val sin2 = Math.sin(a2).toFloat()
 
         var minW = Float.MAX_VALUE
-        val ys = floatArrayOf(
-            lineCenterYOffset - halfH,
-            lineCenterYOffset,
-            lineCenterYOffset + halfH
-        )
-        for (y in ys) {
-            val w = scanlineCenteredWidthInSector(tx, y, innerR, outerR, cos1, sin1, cos2, sin2)
-            if (w < minW) minW = w
-        }
+        val topW = scanlineCenteredWidthInSector(
+            tx, lineCenterYOffset - halfH, innerR, outerR, cos1, sin1, cos2, sin2)
+        if (topW < minW) minW = topW
+        val midW = scanlineCenteredWidthInSector(
+            tx, lineCenterYOffset, innerR, outerR, cos1, sin1, cos2, sin2)
+        if (midW < minW) minW = midW
+        val bottomW = scanlineCenteredWidthInSector(
+            tx, lineCenterYOffset + halfH, innerR, outerR, cos1, sin1, cos2, sin2)
+        if (bottomW < minW) minW = bottomW
         return if (minW == Float.MAX_VALUE) 0f else minW * 0.94f
     }
 
@@ -167,7 +173,6 @@ internal object CrownWheelTextRenderer {
     }
 
     private fun computeLineGlyphHeight(paint: Paint): Float {
-        val fontMetrics = Paint.FontMetrics()
         paint.getFontMetrics(fontMetrics)
         return (fontMetrics.descent - fontMetrics.ascent).coerceAtLeast(1f)
     }
@@ -437,22 +442,27 @@ internal object CrownWheelTextRenderer {
             bestSplit++
         }
         if (bestSplit <= 0 || bestSplit >= len) {
-            return arrayOf(text, "")
+            splitLines[0] = text
+            splitLines[1] = ""
+            return splitLines
         }
 
         val l1 = text.substring(0, bestSplit).trim()
         val l2 = text.substring(bestSplit).trim()
         if (l1.isEmpty() || l2.isEmpty()) {
-            return arrayOf(text, "")
+            splitLines[0] = text
+            splitLines[1] = ""
+            return splitLines
         }
-        return arrayOf(l1, l2)
+        splitLines[0] = l1
+        splitLines[1] = l2
+        return splitLines
     }
 
     private fun ellipsizeWithFallback(text: String, paint: Paint, maxWidth: Float): String {
         if (text.isEmpty() || maxWidth <= 0f) return ""
         if (paint.measureText(text) <= maxWidth) return text
 
-        val measurePaint = TextPaint(Paint.ANTI_ALIAS_FLAG)
         measurePaint.set(paint)
         val result = TextUtils.ellipsize(text, measurePaint, maxWidth, TextUtils.TruncateAt.END).toString()
         if (result.isEmpty()) {
@@ -471,8 +481,8 @@ internal object CrownWheelTextRenderer {
     }
 
     private fun drawSingleLineCentered(canvas: Canvas, text: String, cx: Float, cy: Float, paint: Paint) {
-        val fm = paint.fontMetrics
-        val baselineY = cy - (fm.ascent + fm.descent) / 2.0f
+        paint.getFontMetrics(fontMetrics)
+        val baselineY = cy - (fontMetrics.ascent + fontMetrics.descent) / 2.0f
         canvas.drawText(text, cx, baselineY, paint)
     }
 
@@ -485,7 +495,6 @@ internal object CrownWheelTextRenderer {
         lineStep: Float,
         paint: Paint
     ) {
-        val fontMetrics = Paint.FontMetrics()
         paint.getFontMetrics(fontMetrics)
         val baseCenter = cy - (fontMetrics.ascent + fontMetrics.descent) / 2.0f
         canvas.drawText(l1, cx, baseCenter - lineStep / 2.0f, paint)

@@ -1,40 +1,20 @@
 package com.limelight.binding.input.advance_setting.element
 
-import android.content.ClipData
 import android.content.ContentValues
 import android.content.Context
-import android.content.SharedPreferences
-import android.content.res.ColorStateList
-import android.content.res.Configuration
-import android.content.res.Resources
-import android.graphics.Typeface
-import android.util.TypedValue
 import kotlin.math.roundToInt
-import android.os.Build
 import android.preference.PreferenceManager
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import android.text.TextUtils
-import android.view.DragEvent
-import android.view.ViewConfiguration
-import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.CompoundButton
-import android.widget.Button
-import android.widget.EditText
 import android.widget.FrameLayout
-import android.widget.ImageButton
-import android.widget.ImageView
-import android.widget.LinearLayout
-import android.widget.RadioButton
-import android.widget.ScrollView
 import android.widget.SeekBar
-import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.widget.SwitchCompat
@@ -43,15 +23,9 @@ import com.google.gson.reflect.TypeToken
 import com.limelight.utils.AppSwitchStyle
 
 import com.limelight.Game
-import com.limelight.LimeLog
 import com.limelight.R
 import com.limelight.binding.input.advance_setting.ControllerManager
-import com.limelight.binding.input.advance_setting.CrownConfigChoiceFactory
-import com.limelight.binding.input.advance_setting.CrownConfigChoice
-import com.limelight.binding.input.advance_setting.DirectConfigAction
-import com.limelight.binding.input.advance_setting.DirectConfigSwitchState
 import com.limelight.binding.input.advance_setting.PageDeviceController
-import com.limelight.binding.input.advance_setting.config.PageConfigController
 import com.limelight.binding.input.advance_setting.superpage.NumberSeekbar
 import com.limelight.binding.input.advance_setting.superpage.SuperPageLayout
 import com.limelight.binding.input.advance_setting.superpage.SuperPagesController
@@ -72,17 +46,17 @@ class ElementController(private val controllerManager: ControllerManager, layout
 
     val elements: List<Element>
         get() = elementList
-    private var elementIds: List<Long>? = null
-    private var elementsLayout: FrameLayout = layout
+    private val elementsLayout: FrameLayout = layout
     private var mode: Mode = Mode.Normal
     private var returnToGameMenuAfterEdit: (() -> Unit)? = null
     private var pageEdit: SuperPageLayout
     private val bottomViewAmount: Int
     private var editGridView: EditGridView
+    private val elementLoader: CrownElementLoader
     private lateinit var resizeOverlay: CrownResizeOverlayView
     private var editGridWidth = 1
     private var currentConfigId: Long = 0
-    private var selectedElement: Element? = null
+    private val state = CrownEditorState()
     private var gameVibrator = false
     private var buttonVibrator = false
     private var alignmentSnapEnabled = true
@@ -93,9 +67,24 @@ class ElementController(private val controllerManager: ControllerManager, layout
     val surfaceRenderer = CrownSurfaceRenderer()
     var materialTheme: CrownMaterialTheme = CrownMaterialTheme.current(context)
     private val historyManager = CrownEditHistoryManager()
-    private val multiSelection = LinkedHashSet<Element>()
     private val floatingToolbarController = CrownFloatingToolbarController(context, this)
     private var playtestActive = false
+    internal var contextEpoch = 0L
+        private set
+    internal val contexts: CrownContextSession = CrownContextSession(
+        this, { controllerManager.superConfigDatabaseHelper }, { currentConfigId }, historyManager,
+        refresh = { floatingToolbarController.refreshContexts() }
+    )
+
+    internal fun isContextEditing() = mode === Mode.Edit && !playtestActive
+    internal fun contextButtonNames(): Map<Long, String> = controllerManager.superConfigDatabaseHelper
+        ?.snapshotElements(currentConfigId).orEmpty().mapNotNull { row ->
+            val id = row.getAsLong(Element.COLUMN_LONG_ELEMENT_ID) ?: return@mapNotNull null
+            val title = row.getAsString(Element.COLUMN_STRING_ELEMENT_TEXT)?.trim().orEmpty()
+            if (title.isBlank() || title == "null") null else id to title
+        }.toMap()
+
+    internal fun contextKeyName(tag: String) = pageDeviceController.getKeyNameByValue(tag)
 
     private val actionRouter: CrownActionRouter by lazy {
         CrownActionRouter(
@@ -141,9 +130,9 @@ class ElementController(private val controllerManager: ControllerManager, layout
             elementsLayout = elementsLayout,
             historyManager = historyManager,
             currentConfigIdProvider = { currentConfigId },
-            multiSelectionProvider = { multiSelection },
-            selectedElementProvider = { selectedElement },
-            setSelectedElement = { selectedElement = it },
+            multiSelectionProvider = { state.multiSelection },
+            selectedElementProvider = { state.selectedElement },
+            setSelectedElement = { state.selectedElement = it },
             applySmartBindIcon = { el, tag, label -> applySmartBindIcon(el, tag, label) },
             refreshToolbar = { floatingToolbarController.refresh() }
         )
@@ -170,16 +159,6 @@ class ElementController(private val controllerManager: ControllerManager, layout
     private var idleFadeEnabled: Boolean = CrownMaterialTheme.isIdleFadeEnabled(context)
     private var lastGeneratedElementId = 0L
 
-    private var multiSelectMode = false
-    private var multiDragStartCenters: Map<Element, Pair<Int, Int>> = emptyMap()
-    private var multiDragBeforeSnapshot: List<ContentValues>? = null
-    private var multiBatchBeforeSnapshot: List<ContentValues>? = null
-    private var armedStyle: CrownElementStyle? = null
-    private var tapToBindMode = false
-
-    private var lastTapElement: Element? = null
-    private var lastTapTimeMs = 0L
-    private var hazardHapticElement: Element? = null
     private var gridSnapVisible = true
     private var anchorSizeListenerAttached = false
 
@@ -207,6 +186,16 @@ class ElementController(private val controllerManager: ControllerManager, layout
         }
         this.editGridView.setMarqueeActivityListener { active -> setEditorGestureActive("marquee", active) }
         this.bottomViewAmount = elementsLayout.childCount
+        this.elementLoader = CrownElementLoader(
+            controllerManager = controllerManager,
+            context = context,
+            elementController = this,
+            pageDeviceController = pageDeviceController,
+            elementsLayout = elementsLayout,
+            elementList = elementList,
+            editGridView = editGridView,
+            bottomViewAmount = bottomViewAmount
+        )
         val preferences = PreferenceManager.getDefaultSharedPreferences(context)
         this.alignmentSnapEnabled = preferences.getBoolean(PREF_CROWN_ALIGNMENT_SNAP_ENABLED, true)
         this.gridSnapVisible = alignmentSnapEnabled
@@ -358,9 +347,9 @@ class ElementController(private val controllerManager: ControllerManager, layout
     }
 
     fun setSelectedElement(element: Element?) {
-        if (selectedElement === element) return
-        val previous = selectedElement
-        selectedElement = element
+        if (state.selectedElement === element) return
+        val previous = state.selectedElement
+        state.selectedElement = element
         if (previous != null) previous.invalidate()
         if (element != null) element.invalidate()
         if (mode === Mode.Edit) {
@@ -368,10 +357,10 @@ class ElementController(private val controllerManager: ControllerManager, layout
         }
     }
 
-    fun getSelectedElement(): Element? = selectedElement
+    fun getSelectedElement(): Element? = state.selectedElement
 
     fun isSelectedElement(element: Element): Boolean {
-        return selectedElement === element
+        return state.selectedElement === element
     }
 
     // 获取拖动编辑开关状态的方法
@@ -479,35 +468,13 @@ class ElementController(private val controllerManager: ControllerManager, layout
             }
         })
 
-        bindAddElementButton(R.id.page_edit_bundle_gamepad, null, CrownTemplateBundles.BundleType.GAMEPAD)
-        bindAddElementButton(R.id.page_edit_bundle_fps, null, CrownTemplateBundles.BundleType.FPS)
-        bindAddElementButton(R.id.page_edit_bundle_moba, null, CrownTemplateBundles.BundleType.MOBA)
-        bindAddElementButton(R.id.page_edit_bundle_desktop, null, CrownTemplateBundles.BundleType.DESKTOP)
-
-        bindAddElementButton(R.id.page_edit_add_digital_common_button,
-            DigitalCommonButton.getInitialInfo())
-        bindAddElementButton(R.id.page_edit_add_digital_switch_button,
-            DigitalSwitchButton.getInitialInfo())
-        bindAddElementButton(R.id.page_edit_add_digital_movable_button,
-            DigitalMovableButton.getInitialInfo())
-        bindAddElementButton(R.id.page_edit_add_pad,
-            DigitalPad.getInitialInfo())
-        bindAddElementButton(R.id.page_edit_add_analog_stick,
-            AnalogStick.getInitialInfo())
-        bindAddElementButton(R.id.page_edit_add_digital_stick,
-            DigitalStick.getInitialInfo())
-        bindAddElementButton(R.id.page_edit_add_invisible_analog_stick,
-            InvisibleAnalogStick.getInitialInfo())
-        bindAddElementButton(R.id.page_edit_add_invisible_digital_stick,
-            InvisibleDigitalStick.getInitialInfo())
-        bindAddElementButton(R.id.page_edit_add_simplify_performance,
-            SimplifyPerformance.getInitialInfo(context))
-        bindAddElementButton(R.id.page_edit_add_digital_combine_button,
-            DigitalCombineButton.getInitialInfo(context))
-        bindAddElementButton(R.id.page_edit_add_wheel_pad,
-            WheelPad.getInitialInfo())
-        bindAddElementButton(R.id.page_edit_add_group_button,
-            GroupButton.getInitialInfo())
+        CrownAddDrawer(
+            page = pageEdit,
+            canvas = elementsLayout,
+            controller = this,
+            onAdd = ::createElementFromTemplate,
+            onBundle = ::applyTemplateBundle
+        ).bind()
         val dragEditSwitch = pageEdit.findViewById<SwitchCompat?>(R.id.page_edit_drag_edit_switch)
         if (dragEditSwitch != null) {
             AppSwitchStyle.apply(dragEditSwitch)
@@ -552,141 +519,9 @@ class ElementController(private val controllerManager: ControllerManager, layout
                 setIdleFadeEnabled(isChecked)
             }
         }
-        compactEditAddRows()
     }
 
-    private fun compactEditAddRows() {
-        reflowActionRows(
-            intArrayOf(
-                R.id.page_edit_bundle_gamepad,
-                R.id.page_edit_bundle_fps,
-                R.id.page_edit_bundle_moba,
-                R.id.page_edit_bundle_desktop
-            )
-        )
-        reflowActionRows(
-            intArrayOf(
-                R.id.page_edit_add_digital_common_button,
-                R.id.page_edit_add_digital_switch_button,
-                R.id.page_edit_add_digital_movable_button,
-                R.id.page_edit_add_digital_combine_button,
-                R.id.page_edit_add_pad,
-                R.id.page_edit_add_digital_stick,
-                R.id.page_edit_add_analog_stick,
-                R.id.page_edit_add_invisible_analog_stick,
-                R.id.page_edit_add_invisible_digital_stick,
-                R.id.page_edit_add_group_button,
-                R.id.page_edit_add_wheel_pad,
-                R.id.page_edit_add_simplify_performance
-            )
-        )
-    }
-
-    private fun reflowActionRows(ids: IntArray) {
-        val idSet = ids.toSet()
-        val firstRow = ids.toList().firstNotNullOfOrNull { pageEdit.findViewById<View>(it) } ?: return
-        val parent = firstRow.parent as? ViewGroup ?: return
-
-        val runs = ArrayList<MutableList<View>>()
-        var currentRun: MutableList<View>? = null
-        for (i in 0 until parent.childCount) {
-            val child = parent.getChildAt(i)
-            if (child.id in idSet) {
-                if (currentRun == null) {
-                    currentRun = ArrayList()
-                    runs.add(currentRun)
-                }
-                currentRun.add(child)
-            } else {
-                currentRun = null
-            }
-        }
-
-        for (run in runs) {
-            if (run.size < 2) continue
-            val insertIndex = parent.indexOfChild(run.first())
-            for (row in run) parent.removeView(row)
-
-            val grid = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-            var gridRow: LinearLayout? = null
-            for ((index, row) in run.withIndex()) {
-                if (index % 2 == 0) {
-                    gridRow = LinearLayout(context).apply {
-                        orientation = LinearLayout.HORIZONTAL
-                        gravity = Gravity.CENTER_VERTICAL
-                    }
-                    grid.addView(gridRow, LinearLayout.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-                    ).apply { bottomMargin = dp(4) })
-                }
-                val params = LinearLayout.LayoutParams(0, dp(46), 1f).apply {
-                    if (index % 2 == 0) marginEnd = dp(4) else marginStart = dp(4)
-                }
-                gridRow!!.addView(row, params)
-            }
-            parent.addView(grid, insertIndex, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ))
-        }
-    }
-
-    private fun bindAddElementButton(
-        viewId: Int,
-        template: ContentValues?,
-        bundleType: CrownTemplateBundles.BundleType? = null
-    ) {
-        val view = pageEdit.findViewById<View>(viewId) ?: return
-        view.setOnClickListener {
-            if (bundleType != null) {
-                applyTemplateBundle(bundleType)
-            } else {
-                createElementFromTemplate(template, null)
-            }
-        }
-        if (template != null) {
-            bindDirectAddDrag(view, template)
-        }
-    }
-
-    @android.annotation.SuppressLint("ClickableViewAccessibility")
-    private fun bindDirectAddDrag(view: View, template: ContentValues) {
-        val slop = ViewConfiguration.get(context).scaledTouchSlop
-        var startX = 0f
-        var startY = 0f
-        var tracking = false
-        view.setOnTouchListener { row, event ->
-            when (event.actionMasked) {
-                MotionEvent.ACTION_DOWN -> {
-                    startX = event.rawX
-                    startY = event.rawY
-                    tracking = true
-                    // Decide the axis before ScrollView intercepts a diagonal movement.
-                    row.parent.requestDisallowInterceptTouchEvent(true)
-                }
-                MotionEvent.ACTION_MOVE -> if (tracking) {
-                    val dx = kotlin.math.abs(event.rawX - startX)
-                    val dy = kotlin.math.abs(event.rawY - startY)
-                    if (maxOf(dx, dy) > slop) {
-                        tracking = false
-                        row.parent.requestDisallowInterceptTouchEvent(false)
-                        val cancel = MotionEvent.obtain(event).apply { action = MotionEvent.ACTION_CANCEL }
-                        try { row.onTouchEvent(cancel) } finally { cancel.recycle() }
-                        if (dx > dy) startAddCardDrag(row, template)
-                        return@setOnTouchListener true
-                    }
-                }
-                MotionEvent.ACTION_POINTER_DOWN, MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    tracking = false
-                    row.parent.requestDisallowInterceptTouchEvent(false)
-                }
-            }
-            // Keep native click, accessibility and keyboard handling for normal taps.
-            false
-        }
-    }
-
-    private fun createElementFromTemplate(template: ContentValues?, dropCenter: Pair<Int, Int>?) {
-        if (template == null) return
+    private fun createElementFromTemplate(template: ContentValues, dropCenter: Pair<Int, Int>?) {
         val dbHelper = controllerManager.superConfigDatabaseHelper!!
         val before = historyManager.captureConfigSnapshot(dbHelper, currentConfigId)
         val cv = ContentValues(template)
@@ -730,48 +565,6 @@ class ElementController(private val controllerManager: ControllerManager, layout
             pages.openNewPage(pages.pageNull)
         }
         floatingToolbarController.refresh()
-    }
-
-    private fun startAddCardDrag(view: View, template: ContentValues): Boolean {
-        val label = view.contentDescription?.toString().orEmpty()
-        val dragData = ClipData.newPlainText("crown_add_card", label)
-        val shadow = View.DragShadowBuilder(view)
-        val listener = View.OnDragListener { _, event ->
-            when (event.action) {
-                DragEvent.ACTION_DRAG_STARTED,
-                DragEvent.ACTION_DRAG_ENTERED,
-                DragEvent.ACTION_DRAG_LOCATION,
-                DragEvent.ACTION_DRAG_EXITED -> true
-                DragEvent.ACTION_DROP -> {
-                    if (mode === Mode.Edit) {
-                        createElementFromTemplate(
-                            template,
-                            Pair(event.x.roundToInt(), event.y.roundToInt())
-                        )
-                    }
-                    true
-                }
-                DragEvent.ACTION_DRAG_ENDED -> {
-                    elementsLayout.setOnDragListener(null)
-                    setEditorGestureActive("add", false)
-                    true
-                }
-                else -> true
-            }
-        }
-        elementsLayout.setOnDragListener(listener)
-        val started = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-            view.startDragAndDrop(dragData, shadow, null, 0)
-        } else {
-            @Suppress("DEPRECATION")
-            view.startDrag(dragData, shadow, null, 0)
-        }
-        if (!started) {
-            elementsLayout.setOnDragListener(null)
-        } else {
-            setEditorGestureActive("add", true)
-        }
-        return true
     }
 
     private fun themeForNewElement(type: Int): CrownMaterialTheme =
@@ -890,9 +683,10 @@ class ElementController(private val controllerManager: ControllerManager, layout
     }
 
     fun dispose() {
+        floatingToolbarController.dismissContexts()
         cancelActiveInput()
         handler.removeCallbacksAndMessages(null)
-        removeAllElementsOnScreen()
+        elementLoader.releaseAll()
     }
 
     fun getHandler(): Handler {
@@ -910,14 +704,13 @@ class ElementController(private val controllerManager: ControllerManager, layout
     fun finishStreamTouch(action: Int) = actionRouter.finishStreamTouch(action)
 
     fun loadAllElement(configId: Long) {
+        floatingToolbarController.dismissContexts()
         cancelActiveInput()
         actionRouter.cancelDirectConfigSwitch()
         val profileChanged = currentConfigId != configId
         if (profileChanged) {
             historyManager.clear()
-            multiSelectMode = false
-            armedStyle = null
-            tapToBindMode = false
+            state.resetTools()
             editGridView.setMarqueeEnabled(false)
             floatingToolbarController.dismissPopovers()
             if (mode === Mode.Edit) {
@@ -926,36 +719,11 @@ class ElementController(private val controllerManager: ControllerManager, layout
                 }
             }
         }
-        multiSelection.clear()
-        selectedElement = null
-        lastTapElement = null
-        lastTapTimeMs = 0L
-        hazardHapticElement = null
-        multiDragStartCenters = emptyMap()
-        multiDragBeforeSnapshot = null
-        multiBatchBeforeSnapshot = null
+        state.resetForReload()
         clearAlignmentGuides()
         currentConfigId = configId
-        removeAllElementsOnScreen()
-        elementIds = controllerManager.superConfigDatabaseHelper!!.queryAllElementIds(configId)
-
-        // 用于在第二阶段链接关系的 GroupButton 列表
-        val groupButtonsToLink = ArrayList<GroupButton>()
-
-        // --- 阶段一：创建所有 Element 对象 ---
-        // 遍历所有 elementId，不区分类型，统一调用 loadElement 创建对象
-        for (elementId in elementIds!!) {
-            val newElement = loadElement(elementId)
-
-            // 如果创建的是一个 GroupButton，将其添加到待链接列表
-            if (newElement is GroupButton) {
-                groupButtonsToLink.add(newElement as GroupButton)
-            }
-        }
-
-        // --- 阶段二：链接 GroupButton 的子元素 ---
-        // 此时，`elementList` 列表已经包含了当前配置下的所有 Element 对象
-        CrownGroupChildManager.linkAll(groupButtonsToLink, elementList)
+        elementLoader.loadAll(configId)
+        contexts.load(keepSelection = !profileChanged)
 
         applyIdleFadeToElements(false)
         if (mode === Mode.Normal && idleFadeEnabled) {
@@ -997,11 +765,6 @@ class ElementController(private val controllerManager: ControllerManager, layout
         }
     }
 
-    private fun elementAddIndex(listIndex: Int): Int {
-        val gridOffset = if (editGridView.parent === elementsLayout) 1 else 0
-        return listIndex + bottomViewAmount + gridOffset
-    }
-
     private fun nextUniqueElementId(): Long {
         val now = System.currentTimeMillis()
         lastGeneratedElementId = if (now > lastGeneratedElementId) now else lastGeneratedElementId + 1
@@ -1016,9 +779,11 @@ class ElementController(private val controllerManager: ControllerManager, layout
         val elementId = nextUniqueElementId()
         contentValues.put(Element.COLUMN_LONG_CONFIG_ID, configId)
         contentValues.put(Element.COLUMN_LONG_ELEMENT_ID, elementId)
+        contexts.prepareNew(contentValues)
         controllerManager.superConfigDatabaseHelper!!.insertElement(contentValues)
 
-        val element = loadElement(elementId)
+        val element = elementLoader.load(configId, elementId)
+        if (element.crownExtraString(CrownContexts.EXTRA) != null) contexts.load(keepSelection = true)
         if (element is GroupButton) element.linkChildElements(elementList)
         element.persistCrownLayoutExtras()
         return element
@@ -1033,135 +798,14 @@ class ElementController(private val controllerManager: ControllerManager, layout
         if (playtestActive) return
         if (element !in elementList) return
         controllerManager.superConfigDatabaseHelper!!.deleteElement(currentConfigId, element.elementId!!)
-        detachElement(element)
+        elementLoader.detach(element)
         elementList.remove(element)
+        if (element.crownExtraString(CrownContexts.EXTRA) != null) contexts.load(keepSelection = true)
         elementList.filterIsInstance<GroupButton>().forEach { it.forgetChild(element) }
     }
 
-    private fun removeAllElementsOnScreen() {
-        for (element in elementList) detachElement(element)
-        elementList.clear()
-    }
-
-    private fun detachElement(element: Element) {
-        element.releaseLatchedInput()
-        elementsLayout.removeView(element)
-    }
-
-    private fun loadElement(elementId: Long): Element {
-        val attributesMap = controllerManager.superConfigDatabaseHelper!!.queryAllElementAttributes(currentConfigId, elementId)
-        val type = (attributesMap.get(Element.COLUMN_INT_ELEMENT_TYPE) as Long).toInt()
-        val element: Element = when (type) {
-            Element.ELEMENT_TYPE_DIGITAL_COMMON_BUTTON -> DigitalCommonButton(attributesMap,
-                this,
-                pageDeviceController,
-                context)
-            Element.ELEMENT_TYPE_DIGITAL_SWITCH_BUTTON -> DigitalSwitchButton(attributesMap,
-                this,
-                pageDeviceController,
-                context)
-            Element.ELEMENT_TYPE_DIGITAL_MOVABLE_BUTTON -> DigitalMovableButton(attributesMap,
-                this,
-                controllerManager.touchController!!,
-                pageDeviceController,
-                context)
-            Element.ELEMENT_TYPE_GROUP_BUTTON -> GroupButton(attributesMap,
-                this,
-                pageDeviceController,
-                controllerManager.superPagesController!!,
-                context)
-            Element.ELEMENT_TYPE_DIGITAL_PAD -> DigitalPad(attributesMap,
-                this,
-                pageDeviceController,
-                context)
-            Element.ELEMENT_TYPE_ANALOG_STICK -> AnalogStick(attributesMap,
-                this,
-                pageDeviceController,
-                context)
-            Element.ELEMENT_TYPE_DIGITAL_STICK -> DigitalStick(attributesMap,
-                this,
-                pageDeviceController,
-                context)
-            Element.ELEMENT_TYPE_INVISIBLE_ANALOG_STICK -> InvisibleAnalogStick(attributesMap,
-                this,
-                pageDeviceController,
-                context)
-            Element.ELEMENT_TYPE_INVISIBLE_DIGITAL_STICK -> InvisibleDigitalStick(attributesMap,
-                this,
-                pageDeviceController,
-                context)
-            Element.ELEMENT_TYPE_SIMPLIFY_PERFORMANCE -> SimplifyPerformance(attributesMap,
-                this,
-                context)
-            Element.ELEMENT_TYPE_DIGITAL_COMBINE_BUTTON -> DigitalCombineButton(attributesMap,
-                this,
-                pageDeviceController,
-                context)
-            Element.ELEMENT_TYPE_WHEEL_PAD -> WheelPad(attributesMap,
-                this,
-                pageDeviceController,
-                context)
-            else -> DigitalCommonButton(attributesMap,
-                this,
-                pageDeviceController,
-                context)
-        }
-        val elementWidth = (attributesMap.get(Element.COLUMN_INT_ELEMENT_WIDTH) as Long).toInt()
-        val elementHeight = (attributesMap.get(Element.COLUMN_INT_ELEMENT_HEIGHT) as Long).toInt()
-        val elementCentralX = (attributesMap.get(Element.COLUMN_INT_ELEMENT_CENTRAL_X) as Long).toInt()
-        val elementCentralY = (attributesMap.get(Element.COLUMN_INT_ELEMENT_CENTRAL_Y) as Long).toInt()
-        val layoutParams = FrameLayout.LayoutParams(elementWidth, elementHeight)
-        layoutParams.leftMargin = elementCentralX - elementWidth / 2
-        layoutParams.topMargin = elementCentralY - elementHeight / 2
-
-        //对element的层级进行排序
-        for (i in 0..elementList.size) {
-            if (i == elementList.size) {
-                elementList.add(i, element)
-                elementsLayout.addView(element, elementAddIndex(i), layoutParams)
-                break
-            }
-            val elementExist = elementList[i]
-            if (elementExist.elementId!! + (elementExist.layer.toLong() shl 48) > element.elementId!! + (element.layer.toLong() shl 48)) {
-                elementList.add(i, element)
-                elementsLayout.addView(element, elementAddIndex(i), layoutParams)
-                break
-            }
-        }
-
-        //限制element的位置范围
-        element.setElementHeight(element.getElementHeight())
-        element.setElementWidth(element.getElementWidth())
-
-        return element
-    }
-
     fun adjustLayer(element: Element) {
-        val elementWidth = element.getElementWidth()
-        val elementHeight = element.getElementHeight()
-        val elementCentralX = element.getElementCentralX()
-        val elementCentralY = element.getElementCentralY()
-
-        elementsLayout.removeView(element)
-        elementList.remove(element)
-
-        val layoutParams = FrameLayout.LayoutParams(elementWidth, elementHeight)
-        layoutParams.leftMargin = elementCentralX - elementWidth / 2
-        layoutParams.topMargin = elementCentralY - elementHeight / 2
-        //对element的层级进行排序
-        for (i in 0..elementList.size) {
-            if (i == elementList.size) {
-                elementList.add(i, element)
-                elementsLayout.addView(element, elementAddIndex(i), layoutParams)
-                break
-            }
-            val elementExist = elementList[i]
-            if (elementExist.elementId!! + (elementExist.layer.toLong() shl 48) > element.elementId!! + (element.layer.toLong() shl 48)) {
-                elementList.add(i, element)
-                elementsLayout.addView(element, elementAddIndex(i), layoutParams)
-                break
-            }
-        }
+        elementLoader.adjustLayer(element)
     }
 
     fun editGridHandle(position: Int): Int {
@@ -1253,7 +897,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
     internal fun openWheelGroupInspector(group: GroupButton) {
         if (group !in elementList || mode != Mode.Edit) return
         val pages = superPagesController
-        val wheel = selectedElement as? WheelPad
+        val wheel = state.selectedElement as? WheelPad
         val previous = pages.pageNow
         setSelectedElement(group)
         val page = group.getInfoPage()
@@ -1284,7 +928,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
             elementSettingPage.fillWidth = false
             elementSettingPage.edgeTopInsetDp = 0
             floatingToolbarController.dismissPopovers()
-            inspectorAssembler.prepareInspectorPage(elementSettingPage, selectedElement)
+            inspectorAssembler.prepareInspectorPage(elementSettingPage, state.selectedElement)
             controllerManager.superPagesController!!.openNewPage(elementSettingPage)
             floatingToolbarController.refresh()
             elementSettingPage.setPageReturnListener(object : SuperPageLayout.ReturnListener {
@@ -1307,10 +951,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
     fun enterEditMode(onReturnToGameMenu: (() -> Unit)? = null) {
         returnToGameMenuAfterEdit = onReturnToGameMenu
         historyManager.clear()
-        multiSelectMode = false
-        multiSelection.clear()
-        armedStyle = null
-        tapToBindMode = false
+        state.resetTools()
         playtestActive = false
         changeMode(Mode.Edit)
         open()
@@ -1325,11 +966,8 @@ class ElementController(private val controllerManager: ControllerManager, layout
         controllerManager.superPagesController?.let { pages ->
             if (pages.pageNow !== pages.pageNull) pages.openNewPage(pages.pageNull)
         }
-        selectedElement = null
-        multiSelectMode = false
-        multiSelection.clear()
-        armedStyle = null
-        tapToBindMode = false
+        state.selectedElement = null
+        state.resetTools()
         editGridView.setMarqueeEnabled(false)
         clearAlignmentGuides()
         playtestActive = true
@@ -1382,24 +1020,17 @@ class ElementController(private val controllerManager: ControllerManager, layout
         this.mode = mode
         when (mode) {
             Mode.Normal -> {
-                selectedElement = null
-                multiSelectMode = false
-                multiSelection.clear()
-                armedStyle = null
-                tapToBindMode = false
+                state.selectedElement = null
+                state.resetTools()
                 controllerManager.touchController!!.enableTouch(
                     controllerManager.pageConfigController!!.isTouchEnabled())
-                this.mode = Mode.Normal
                 clearAlignmentGuides()
                 editGridView.setOnClickListener(null)
                 editGridView.setMarqueeEnabled(false)
                 elementsLayout.removeView(editGridView)
                 elementsLayout.removeView(resizeOverlay)
-                lastTapElement = null
-                hazardHapticElement = null
-                for (element in elementList) {
-                    element.invalidate()
-                }
+                state.lastTapElement = null
+                state.hazardHapticElement = null
                 if (!playtestActive) {
                     applyIdleFadeToElements(false)
                     if (idleFadeEnabled) {
@@ -1408,11 +1039,10 @@ class ElementController(private val controllerManager: ControllerManager, layout
                 }
             }
             Mode.Edit -> {
-                selectedElement = null
+                state.selectedElement = null
                 handler.removeCallbacks(idleFadeRunnable)
                 applyIdleFadeToElements(false)
                 controllerManager.touchController!!.enableTouch(false)
-                this.mode = Mode.Edit
                 val layoutParams = FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                 layoutParams.leftMargin = 0
                 layoutParams.topMargin = 0
@@ -1431,51 +1061,27 @@ class ElementController(private val controllerManager: ControllerManager, layout
                         ViewGroup.LayoutParams.MATCH_PARENT
                     )
                 )
-                lastTapElement = null
-                hazardHapticElement = null
+                state.lastTapElement = null
+                state.hazardHapticElement = null
                 val host = elementsLayout.parent as? ViewGroup
                 if (host != null) {
                     floatingToolbarController.attachTo(host, host.indexOfChild(elementsLayout) + 1)
-                }
-                for (element in elementList) {
-                    element.setEditColor(Element.EDIT_COLOR_EDIT)
-                    element.invalidate()
                 }
             }
             Mode.Select -> {
                 handler.removeCallbacks(idleFadeRunnable)
                 applyIdleFadeToElements(false)
-                multiSelectMode = false
-                multiSelection.clear()
-                armedStyle = null
-                tapToBindMode = false
+                state.resetTools()
                 clearAlignmentGuides()
                 editGridView.setOnClickListener(null)
                 editGridView.setMarqueeEnabled(false)
                 elementsLayout.removeView(editGridView)
                 elementsLayout.removeView(resizeOverlay)
-                lastTapElement = null
-                hazardHapticElement = null
-                this.mode = Mode.Select
-                for (element in elementList) {
-                    element.setEditColor(Element.EDIT_COLOR_SELECT)
-                    element.invalidate()
-                }
+                state.lastTapElement = null
+                state.hazardHapticElement = null
             }
         }
-        // 无论切换到什么模式，都通知所有元素，并让它们重绘
-        for (element in elementList) {
-            element.onModeChanged(mode) // <-- 调用新方法
-
-            // 我们仍然需要根据模式设置颜色
-            if (mode === Mode.Edit) {
-                element.setEditColor(Element.EDIT_COLOR_EDIT)
-            } else if (mode === Mode.Select) {
-                element.setEditColor(Element.EDIT_COLOR_SELECT)
-            }
-
-            element.invalidate()
-        }
+        state.applyMode(elementList, mode)
         floatingToolbarController.onModeChanged(mode)
     }
 
@@ -1485,9 +1091,9 @@ class ElementController(private val controllerManager: ControllerManager, layout
             floatingToolbarController.refresh()
             return
         }
-        if (armedStyle != null) {
-            armedStyle = null
-            editGridView.setMarqueeEnabled(multiSelectMode)
+        if (state.armedStyle != null) {
+            state.armedStyle = null
+            editGridView.setMarqueeEnabled(state.multiSelectMode)
             floatingToolbarController.refresh()
             showToast(context.getString(R.string.crown_brush_cancelled))
             return
@@ -1496,7 +1102,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
         if (pages != null && pages.pageNow !== pages.pageNull) {
             pages.openNewPage(pages.pageNull)
         }
-        if (!multiSelectMode && selectedElement != null) {
+        if (!state.multiSelectMode && state.selectedElement != null) {
             setSelectedElement(null)
         }
         floatingToolbarController.refresh()
@@ -1536,37 +1142,21 @@ class ElementController(private val controllerManager: ControllerManager, layout
     }
 
     private fun replayHistoryResult(result: CrownEditHistoryManager.ReplayResult) {
-        val selectedIds = multiSelection.mapNotNull { it.elementId }.toSet()
+        val selectedIds = state.multiSelection.mapNotNullTo(mutableSetOf()) { it.elementId }
         result.theme?.let { id ->
             materialTheme = CrownMaterialTheme.fromId(id)
             CrownMaterialTheme.setCurrent(context, materialTheme)
         }
         loadAllElement(currentConfigId)
-        for (el in elementList) {
-            el.onModeChanged(mode)
-            if (mode === Mode.Edit) {
-                el.setEditColor(Element.EDIT_COLOR_EDIT)
-            } else if (mode === Mode.Select) {
-                el.setEditColor(Element.EDIT_COLOR_SELECT)
-            }
-            el.invalidate()
-        }
-        multiSelection.clear()
-        if (multiSelectMode) {
-            for (el in elementList) {
-                val id = el.elementId
-                if (id != null && selectedIds.contains(id)) {
-                    multiSelection.add(el)
-                }
-            }
-        }
+        state.applyMode(elementList, mode)
+        state.restoreSelection(elementList, selectedIds)
         controllerManager.superPagesController?.let { pages ->
             if (pages.pageNow !== pages.pageNull && pages.pageNow !== pageEdit) {
                 pages.openNewPage(pages.pageNull)
             }
         }
         val focus = result.focusElementId?.let { findElementById(it) }
-        selectedElement = focus
+        state.selectedElement = focus
         focus?.invalidate()
         floatingToolbarController.refresh()
     }
@@ -1584,44 +1174,44 @@ class ElementController(private val controllerManager: ControllerManager, layout
         exitCrownEditMode()
     }
 
-    fun isMultiSelectMode(): Boolean = multiSelectMode
+    fun isMultiSelectMode(): Boolean = state.multiSelectMode
 
-    fun isInMultiSelection(element: Element): Boolean = multiSelection.contains(element)
+    fun isInMultiSelection(element: Element): Boolean = state.multiSelection.contains(element)
 
-    fun getMultiSelectionCount(): Int = multiSelection.size
+    fun getMultiSelectionCount(): Int = state.multiSelection.size
 
     fun toggleMultiSelectMode() {
-        multiSelectMode = !multiSelectMode
-        if (multiSelectMode) {
-            tapToBindMode = false
-            armedStyle = null
-            multiSelection.clear()
-            selectedElement?.let { multiSelection.add(it) }
+        state.multiSelectMode = !state.multiSelectMode
+        if (state.multiSelectMode) {
+            state.tapToBindMode = false
+            state.armedStyle = null
+            state.multiSelection.clear()
+            state.selectedElement?.let { state.multiSelection.add(it) }
         } else {
-            multiSelection.clear()
+            state.multiSelection.clear()
         }
-        editGridView.setMarqueeEnabled(multiSelectMode)
+        editGridView.setMarqueeEnabled(state.multiSelectMode)
         for (el in elementList) {
             el.invalidate()
         }
         floatingToolbarController.refresh()
     }
 
-    fun isTapToBindMode(): Boolean = tapToBindMode
+    fun isTapToBindMode(): Boolean = state.tapToBindMode
 
     fun toggleTapToBindMode() {
-        tapToBindMode = !tapToBindMode
-        if (tapToBindMode) {
-            multiSelectMode = false
-            multiSelection.clear()
-            armedStyle = null
+        state.tapToBindMode = !state.tapToBindMode
+        if (state.tapToBindMode) {
+            state.multiSelectMode = false
+            state.multiSelection.clear()
+            state.armedStyle = null
             editGridView.setMarqueeEnabled(false)
         }
         floatingToolbarController.refresh()
     }
 
     private fun handleMarqueeFinished(left: Float, top: Float, right: Float, bottom: Float) {
-        if (armedStyle != null) {
+        if (state.armedStyle != null) {
             applyArmedStyleInRect(left, top, right, bottom)
         } else {
             selectElementsInRect(left, top, right, bottom)
@@ -1629,7 +1219,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
     }
 
     private fun applyArmedStyleInRect(left: Float, top: Float, right: Float, bottom: Float) {
-        val brush = armedStyle ?: return
+        val brush = state.armedStyle ?: return
         if (right - left < 8f || bottom - top < 8f) return
         val db = controllerManager.superConfigDatabaseHelper ?: return
         val before = historyManager.captureConfigSnapshot(db, currentConfigId)
@@ -1648,7 +1238,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
         }
         if (count == 0) return
         val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, selectedElement?.elementId)
+        historyManager.commitFullConfig(before, after, state.selectedElement?.elementId)
         floatingToolbarController.refresh()
         showToast(context.getString(R.string.crown_brush_applied))
     }
@@ -1661,10 +1251,10 @@ class ElementController(private val controllerManager: ControllerManager, layout
             val elRight = elLeft + el.getElementWidth()
             val elBottom = elTop + el.getElementHeight()
             if (elLeft < right && elRight > left && elTop < bottom && elBottom > top) {
-                multiSelection.add(el)
+                state.multiSelection.add(el)
             }
         }
-        multiSelection.lastOrNull()?.let { setSelectedElement(it) }
+        state.multiSelection.lastOrNull()?.let { setSelectedElement(it) }
         for (el in elementList) {
             el.invalidate()
         }
@@ -1685,13 +1275,13 @@ class ElementController(private val controllerManager: ControllerManager, layout
 
     fun notifySafeHazard(element: Element) {
         val inHazard = isElementInSafeHazard(element)
-        if (inHazard && hazardHapticElement !== element) {
+        if (inHazard && state.hazardHapticElement !== element) {
             element.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
-        hazardHapticElement = if (inHazard) element else null
+        state.hazardHapticElement = if (inHazard) element else null
     }
 
-    fun isStyleBrushArmed(): Boolean = armedStyle != null
+    fun isStyleBrushArmed(): Boolean = state.armedStyle != null
 
     fun isElementInSafeHazard(element: Element): Boolean {
         if (mode !== Mode.Edit || !safeAreaEnabled) return false
@@ -1707,15 +1297,15 @@ class ElementController(private val controllerManager: ControllerManager, layout
     }
 
     fun toggleStyleBrushFrom(element: Element) {
-        if (armedStyle != null) {
-            armedStyle = null
-            editGridView.setMarqueeEnabled(multiSelectMode)
+        if (state.armedStyle != null) {
+            state.armedStyle = null
+            editGridView.setMarqueeEnabled(state.multiSelectMode)
             floatingToolbarController.refresh()
             showToast(context.getString(R.string.crown_brush_cancelled))
             return
         }
         val style = element.getCrownStyle() ?: return
-        armedStyle = style
+        state.armedStyle = style
         editGridView.setMarqueeEnabled(true)
         floatingToolbarController.refresh()
         showToast(context.getString(R.string.crown_brush_armed))
@@ -1726,24 +1316,24 @@ class ElementController(private val controllerManager: ControllerManager, layout
             floatingToolbarController.dismissPopovers()
         }
         val now = SystemClock.uptimeMillis()
-        val isDoubleTap = element === lastTapElement && now - lastTapTimeMs <= 320L
-        lastTapElement = element
-        lastTapTimeMs = now
-        if (multiSelectMode) {
-            if (!multiSelection.remove(element)) {
-                multiSelection.add(element)
+        val isDoubleTap = element === state.lastTapElement && now - state.lastTapTimeMs <= 320L
+        state.lastTapElement = element
+        state.lastTapTimeMs = now
+        if (state.multiSelectMode) {
+            if (!state.multiSelection.remove(element)) {
+                state.multiSelection.add(element)
                 setSelectedElement(element)
             } else {
-                setSelectedElement(multiSelection.lastOrNull())
+                setSelectedElement(state.multiSelection.lastOrNull())
             }
             element.invalidate()
             floatingToolbarController.refresh()
             return
         }
 
-        val brush = armedStyle
+        val brush = state.armedStyle
         if (brush != null) {
-            if (element === selectedElement) {
+            if (element === state.selectedElement) {
                 floatingToolbarController.refresh()
                 showToast(context.getString(R.string.crown_brush_armed))
                 return
@@ -1768,7 +1358,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
             floatingToolbarController.refresh()
             return
         }
-        if (!tapToBindMode) {
+        if (!state.tapToBindMode) {
             val pages = controllerManager.superPagesController
             if (pages != null && pages.pageNow !== pages.pageNull && pages.pageNow !== pageEdit) {
                 val targetPage = element.getInfoPage()
@@ -1781,39 +1371,39 @@ class ElementController(private val controllerManager: ControllerManager, layout
     }
 
     fun onBeginElementDrag(element: Element) {
-        val isBatch = multiSelectMode && element in multiSelection
+        val isBatch = state.multiSelectMode && element in state.multiSelection
         val moving = linkedSetOf<Element>()
         fun collect(el: Element) {
             if (el !in elementList || !moving.add(el)) return
             (el as? GroupButton)?.positionFollowers()?.forEach(::collect)
         }
-        if (isBatch) multiSelection.forEach(::collect) else collect(element)
+        if (isBatch) state.multiSelection.forEach(::collect) else collect(element)
         if (isBatch || moving.size > 1) {
             val db = controllerManager.superConfigDatabaseHelper
-            multiDragBeforeSnapshot = db?.let { historyManager.captureConfigSnapshot(it, currentConfigId) }
-            multiDragStartCenters = moving.associateWith { Pair(it.getElementCentralX(), it.getElementCentralY()) }
+            state.multiDragBeforeSnapshot = db?.let { historyManager.captureConfigSnapshot(it, currentConfigId) }
+            state.multiDragStartCenters = moving.associateWith { Pair(it.getElementCentralX(), it.getElementCentralY()) }
         } else {
-            multiDragBeforeSnapshot = null
-            multiDragStartCenters = emptyMap()
+            state.multiDragBeforeSnapshot = null
+            state.multiDragStartCenters = emptyMap()
         }
         setEditorGestureActive("element", true)
     }
 
-    fun isSharedElementDrag(): Boolean = multiDragStartCenters.isNotEmpty()
+    fun isSharedElementDrag(): Boolean = state.multiDragStartCenters.isNotEmpty()
 
     fun moveMultiSelectionBy(dx: Int, dy: Int) {
-        if (multiDragStartCenters.isEmpty()) return
+        if (state.multiDragStartCenters.isEmpty()) return
         var adjustedDx = editGridHandle(dx)
         var adjustedDy = editGridHandle(dy)
         var xGuide = EditGridView.NO_GUIDE
         var yGuide = EditGridView.NO_GUIDE
 
-        if (alignmentSnapEnabled && multiDragStartCenters.isNotEmpty()) {
+        if (alignmentSnapEnabled && state.multiDragStartCenters.isNotEmpty()) {
             var minLeft = Int.MAX_VALUE
             var maxRight = Int.MIN_VALUE
             var minTop = Int.MAX_VALUE
             var maxBottom = Int.MIN_VALUE
-            for ((el, start) in multiDragStartCenters) {
+            for ((el, start) in state.multiDragStartCenters) {
                 minLeft = minOf(minLeft, start.first - el.getElementWidth() / 2)
                 maxRight = maxOf(maxRight, start.first + el.getElementWidth() / 2)
                 minTop = minOf(minTop, start.second - el.getElementHeight() / 2)
@@ -1838,7 +1428,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
                 considerAxisGuides(ySnap, centerY, yOffsets, intArrayOf(0, layoutHeight / 2, layoutHeight), threshold)
             }
             for (el in elementList) {
-                if (el in multiDragStartCenters || el.visibility != View.VISIBLE) {
+                if (el in state.multiDragStartCenters || el.visibility != View.VISIBLE) {
                     continue
                 }
                 val elementHalfWidth = el.getElementWidth() / 2
@@ -1868,35 +1458,35 @@ class ElementController(private val controllerManager: ControllerManager, layout
         }
 
         // Keep each member's offset from the others, including linked group children.
-        val minDx = multiDragStartCenters.maxOf { (el, start) -> minOf(0, el.centralXMin - start.first) }
-        val maxDx = multiDragStartCenters.minOf { (el, start) -> maxOf(0, el.centralXMax - start.first) }
-        val minDy = multiDragStartCenters.maxOf { (el, start) -> minOf(0, el.centralYMin - start.second) }
-        val maxDy = multiDragStartCenters.minOf { (el, start) -> maxOf(0, el.centralYMax - start.second) }
+        val minDx = state.multiDragStartCenters.maxOf { (el, start) -> minOf(0, el.centralXMin - start.first) }
+        val maxDx = state.multiDragStartCenters.minOf { (el, start) -> maxOf(0, el.centralXMax - start.first) }
+        val minDy = state.multiDragStartCenters.maxOf { (el, start) -> minOf(0, el.centralYMin - start.second) }
+        val maxDy = state.multiDragStartCenters.minOf { (el, start) -> maxOf(0, el.centralYMax - start.second) }
         val clampedDx = adjustedDx.coerceIn(minDx, maxDx)
         val clampedDy = adjustedDy.coerceIn(minDy, maxDy)
         updateAlignmentGuides(
             if (clampedDx == adjustedDx) xGuide else EditGridView.NO_GUIDE,
             if (clampedDy == adjustedDy) yGuide else EditGridView.NO_GUIDE
         )
-        for ((el, start) in multiDragStartCenters) {
+        for ((el, start) in state.multiDragStartCenters) {
             el.applySnappedCentralPosition(start.first + clampedDx, start.second + clampedDy)
             el.updatePage()
         }
     }
 
     fun saveMultiSelection() {
-        for (el in multiDragStartCenters.keys) {
+        for (el in state.multiDragStartCenters.keys) {
             el.save()
             el.persistCrownLayoutExtras()
         }
         val db = controllerManager.superConfigDatabaseHelper
-        val before = multiDragBeforeSnapshot
+        val before = state.multiDragBeforeSnapshot
         if (db != null && before != null) {
             val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-            historyManager.commitFullConfig(before, after, selectedElement?.elementId)
+            historyManager.commitFullConfig(before, after, state.selectedElement?.elementId)
         }
-        multiDragBeforeSnapshot = null
-        multiDragStartCenters = emptyMap()
+        state.multiDragBeforeSnapshot = null
+        state.multiDragStartCenters = emptyMap()
         floatingToolbarController.refresh()
     }
 
@@ -1910,16 +1500,19 @@ class ElementController(private val controllerManager: ControllerManager, layout
 
     fun openQuickKeyPicker(element: Element) {
         if (!element.supportsPrimaryKeyBinding()) return
+        val set = contexts.setId
         val callback = PageDeviceController.DeviceCallBack { key ->
+            if (!isContextEditing() || contexts.setId != set) return@DeviceCallBack
             val valueTag = key.tag?.toString() ?: return@DeviceCallBack
             val label = key.text?.toString() ?: pageDeviceController.getKeyNameByValue(valueTag)
             applyQuickKey(element, valueTag, label)
         }
-        pageDeviceController.open(callback, View.VISIBLE, View.VISIBLE, View.VISIBLE, element.getPrimaryKeyValue())
+        val initial = contexts.resolve(element, Element.COLUMN_STRING_ELEMENT_VALUE)?.tag ?: element.getPrimaryKeyValue()
+        pageDeviceController.open(callback, View.VISIBLE, View.VISIBLE, View.VISIBLE, initial)
     }
 
     fun applyQuickKeyToSelected(valueTag: String, label: String) {
-        val target = selectedElement
+        val target = state.selectedElement
         if (target == null) {
             showToast(context.getString(R.string.crown_bind_hint))
             return
@@ -1931,6 +1524,27 @@ class ElementController(private val controllerManager: ControllerManager, layout
         if (target !in elementList) return
         if (!target.supportsPrimaryKeyBinding()) {
             showToast(context.getString(R.string.crown_bind_unsupported))
+            return
+        }
+        val slot = Element.COLUMN_STRING_ELEMENT_VALUE
+        val set = contexts.setId
+        val model = contexts.model
+        val id = target.elementId ?: return
+        if ((model.sets.first().id != set || model.get(id, set, "", slot) != null) && slot in contextSlots(target)) {
+            if (!CrownContexts.supports(valueTag)) {
+                showToast("此动作请在按键属性中设置为原始绑定")
+                return
+            }
+            val updated = try {
+                model.bind(id, set, "", slot, CrownOverride(valueTag, label))
+            } catch (error: IllegalArgumentException) {
+                showToast(error.message ?: "无法绑定此动作")
+                return
+            }
+            if (contexts.save(updated)) {
+                advanceTapBindSelection(target)
+                showToast(context.getString(R.string.crown_bind_applied, label))
+            }
             return
         }
         val before = captureSnapshot(target)
@@ -1982,7 +1596,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
     }
 
     private fun advanceTapBindSelection(current: Element) {
-        if (!tapToBindMode) return
+        if (!state.tapToBindMode) return
         val ordered = elementList.filter { it.visibility == View.VISIBLE && it.supportsPrimaryKeyBinding() }
             .sortedWith(compareBy({ it.getElementCentralY() }, { it.getElementCentralX() }))
         val index = ordered.indexOf(current)
@@ -2030,8 +1644,8 @@ class ElementController(private val controllerManager: ControllerManager, layout
                 pages.openNewPage(pages.pageNull)
             }
         }
-        multiSelection.removeAll(targets.toSet())
-        if (selectedElement in targets) setSelectedElement(null)
+        state.multiSelection.removeAll(targets.toSet())
+        if (state.selectedElement in targets) setSelectedElement(null)
         targets.forEach(::deleteElement)
         val after = historyManager.captureConfigSnapshot(db, currentConfigId)
         historyManager.commitFullConfig(before, after, null)
@@ -2085,7 +1699,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
         elementList.forEach { applyThemeToElement(it, theme) }
         if (db != null && before != null) {
             val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-            historyManager.commitFullConfig(before, after, selectedElement?.elementId, previousTheme.id, theme.id)
+            historyManager.commitFullConfig(before, after, state.selectedElement?.elementId, previousTheme.id, theme.id)
         }
         floatingToolbarController.refresh()
         showThemeFeedback(theme, before.orEmpty(), elementList)
@@ -2099,7 +1713,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
         val classic = elementList.filter { it.crownMaterialPresetId() == null && materialTheme.supports(it.elementType) }
         classic.forEach { applyThemeToElement(it, materialTheme) }
         val after = historyManager.captureConfigSnapshot(db, currentConfigId)
-        historyManager.commitFullConfig(before, after, selectedElement?.elementId)
+        historyManager.commitFullConfig(before, after, state.selectedElement?.elementId)
         floatingToolbarController.refresh()
         showThemeFeedback(materialTheme, before, classic)
     }
@@ -2201,8 +1815,10 @@ class ElementController(private val controllerManager: ControllerManager, layout
 
     /** Releases transient virtual input before backgrounding, switching modes, or disposing. */
     fun cancelActiveInput() {
+        contextEpoch++
         actionRouter.cancelActiveInput()
         elementList.toList().forEach { it.releaseLatchedInput() }
+        contexts.clearLayers()
     }
 
     fun setGameVibrator(gameVibrator: Boolean) {

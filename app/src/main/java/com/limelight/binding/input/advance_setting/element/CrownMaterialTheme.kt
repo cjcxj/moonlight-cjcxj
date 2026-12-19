@@ -157,7 +157,7 @@ enum class CrownMaterialTheme(
         @JvmStatic
         fun fromId(id: String?): CrownMaterialTheme {
             if (id == null) return FROSTED_GLASS
-            return values().firstOrNull { it.id == id } ?: FROSTED_GLASS
+            return entries.firstOrNull { it.id == id } ?: FROSTED_GLASS
         }
 
         @JvmStatic

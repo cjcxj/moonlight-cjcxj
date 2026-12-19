@@ -389,6 +389,28 @@ internal class CrownMultiSelectOps(
         val eligibleIds = multiSelection.filter { it.supportsPrimaryKeyBinding() }.mapNotNull { it.elementId }.toSet()
         val orderedIds = CrownBatchOps.visualOrder(items).map { it.id }.filter { it in eligibleIds }
         val byId = multiSelection.associateBy { it.elementId }
+        val session = elementController.contexts
+        val slot = Element.COLUMN_STRING_ELEMENT_VALUE
+        val set = session.setId
+        if (session.model.sets.first().id != set || orderedIds.any { session.model.get(it, set, "", slot) != null }) {
+            var updated = session.model
+            var count = 0
+            try {
+                for (id in orderedIds) {
+                    if (slot !in contextSlots(byId.getValue(id))) continue
+                    val (tag, label) = entries[count % entries.size]
+                    updated = updated.bind(id, set, "", slot, CrownOverride(tag, label))
+                    count++
+                }
+            } catch (error: IllegalArgumentException) {
+                elementController.showToast(error.message ?: "无法绑定此动作")
+                return
+            }
+            if (count > 0 && session.save(updated)) {
+                elementController.showToast(context.getString(R.string.crown_multi_fill_applied, count))
+            }
+            return
+        }
         var filled = 0
         orderedIds.forEachIndexed { index, id ->
             val el = byId[id] ?: return@forEachIndexed

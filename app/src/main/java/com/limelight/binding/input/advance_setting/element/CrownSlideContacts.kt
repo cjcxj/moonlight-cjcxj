@@ -48,6 +48,13 @@ internal class CrownSlideTracker<T> {
 
     class Delta<E>(val entered: List<E>, val left: List<E>)
 
+    /** A canvas contains each view once. Unchanged MOVE events need no delta or snapshot. */
+    fun matchesDistinct(hits: List<T>): Boolean {
+        if (hits.size != targets.size) return false
+        for (i in hits.indices) if (hits[i] !in targets) return false
+        return true
+    }
+
     fun update(desired: Collection<T>): Delta<T> {
         val desiredSet = LinkedHashSet(desired)
         val left = targets.filter { it !in desiredSet }

@@ -42,6 +42,7 @@ internal class CrownWheelCombinationDialog(
             }
         }
 
+        if ('+' !in value) return pageDeviceController.getKeyNameByValue(value)
         val singleKeyValues = value.split("+")
         val keyNames = ArrayList<String>()
         for (singleKeyValue in singleKeyValues) {

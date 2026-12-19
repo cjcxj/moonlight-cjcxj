@@ -44,7 +44,7 @@ class DigitalStick(attributesMap: Map<String, Any>,
         /**
          * time frame for a double click
          */
-        const val timeoutDoubleClick = 350L
+        const val timeoutDoubleClick = CrownStickTapTracker.DOUBLE_TAP_TIMEOUT_MS
 
         /**
          * touch down time until the deadzone is lifted to allow precise movements with the analog sticks
@@ -152,14 +152,6 @@ class DigitalStick(attributesMap: Map<String, Any>,
     }
 
     /**
-     * Click type states.
-     */
-    private enum class CLICK_STATE {
-        SINGLE,
-        DOUBLE
-    }
-
-    /**
      * configuration if the analog stick should be displayed as circle or square
      */
     private val circle_stick = true // TODO: implement square sick for simulations
@@ -223,10 +215,9 @@ class DigitalStick(attributesMap: Map<String, Any>,
     private val paintEdit = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
     private var stick_state = DigitalStick.STICK_STATE.NO_MOVEMENT
-    private var click_state = DigitalStick.CLICK_STATE.SINGLE
 
     private var listener: DigitalStickListener? = null
-    private var timeLastClick: Long = 0
+    private val tapTracker = CrownStickTapTracker()
     private var middleHeld = false
     private var middlePulseStartedAt = 0L
     private val directions = CrownStickDirections()
@@ -267,11 +258,21 @@ class DigitalStick(attributesMap: Map<String, Any>,
         leftValue = attributesMap.get(COLUMN_STRING_ELEMENT_LEFT_VALUE) as String?
         rightValue = attributesMap.get(COLUMN_STRING_ELEMENT_RIGHT_VALUE) as String?
         text = attributesMap.get(COLUMN_STRING_ELEMENT_TEXT) as String?
-        middleValueSendHandler = controller.getSendEventHandler(middleValue)
-        upValueSendHandler = controller.getSendEventHandler(upValue)
-        downValueSendHandler = controller.getSendEventHandler(downValue)
-        leftValueSendHandler = controller.getSendEventHandler(leftValue)
-        rightValueSendHandler = controller.getSendEventHandler(rightValue)
+        middleValueSendHandler = controller.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_MIDDLE_VALUE, middleValue
+        )
+        upValueSendHandler = controller.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_UP_VALUE, upValue
+        )
+        downValueSendHandler = controller.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_DOWN_VALUE, downValue
+        )
+        leftValueSendHandler = controller.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_LEFT_VALUE, leftValue
+        )
+        rightValueSendHandler = controller.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_RIGHT_VALUE, rightValue
+        )
 
         updateStickGeometry()
 
@@ -307,7 +308,7 @@ class DigitalStick(attributesMap: Map<String, Any>,
         isPressed = false
         middleHeld = false
         middlePulseStartedAt = 0L
-        timeLastClick = 0L
+        tapTracker.reset()
         directions.reset()
         stick_state = STICK_STATE.NO_MOVEMENT
         invalidate()
@@ -428,9 +429,6 @@ class DigitalStick(attributesMap: Map<String, Any>,
     }
 
     override fun onElementTouchEvent(event: MotionEvent): Boolean {
-        // save last click state
-        val lastClickState = click_state
-
         // get absolute way for each axis
         relative_x = event.x - width * 0.5f
         relative_y = event.y - height * 0.5f
@@ -451,30 +449,27 @@ class DigitalStick(attributesMap: Map<String, Any>,
         when (event.actionMasked) {
             // down event (touch event)
             MotionEvent.ACTION_DOWN -> {
+                val epoch = elementController.contextEpoch
                 // set to dead zoned, will be corrected in update position if necessary
                 stick_state = DigitalStick.STICK_STATE.MOVED_IN_DEAD_ZONE
                 // check for double click
-                if (timeLastClick > 0L && lastClickState === DigitalStick.CLICK_STATE.SINGLE &&
-                    event.eventTime - timeLastClick <= timeoutDoubleClick
-                ) {
-                    click_state = DigitalStick.CLICK_STATE.DOUBLE
+                if (tapTracker.onDown(event.eventTime)) {
                     notifyOnDoubleClick()
                 } else {
-                    click_state = DigitalStick.CLICK_STATE.SINGLE
                     notifyOnClick()
                 }
                 // reset last click timestamp
-                if (elementController.getMode() !== ElementController.Mode.Normal) {
+                if (elementController.getMode() !== ElementController.Mode.Normal ||
+                    elementController.contextEpoch != epoch) {
                     releaseLatchedInput()
                     return true
                 }
-                timeLastClick = event.eventTime
                 // set item pressed and update
                 isPressed = true
             }
             // up event (revoke touch)
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
-                if (event.actionMasked == MotionEvent.ACTION_CANCEL) timeLastClick = 0L
+                if (event.actionMasked == MotionEvent.ACTION_CANCEL) tapTracker.reset()
                 isPressed = false
             }
         }
@@ -711,27 +706,37 @@ class DigitalStick(attributesMap: Map<String, Any>,
 
     fun setElementMiddleValue(middleValue: String?) {
         this.middleValue = middleValue
-        middleValueSendHandler = elementController.getSendEventHandler(middleValue)
+        middleValueSendHandler = elementController.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_MIDDLE_VALUE, middleValue
+        )
     }
 
     fun setElementUpValue(upValue: String?) {
         this.upValue = upValue
-        upValueSendHandler = elementController.getSendEventHandler(upValue)
+        upValueSendHandler = elementController.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_UP_VALUE, upValue
+        )
     }
 
     fun setElementDownValue(downValue: String?) {
         this.downValue = downValue
-        downValueSendHandler = elementController.getSendEventHandler(downValue)
+        downValueSendHandler = elementController.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_DOWN_VALUE, downValue
+        )
     }
 
     fun setElementLeftValue(leftValue: String?) {
         this.leftValue = leftValue
-        leftValueSendHandler = elementController.getSendEventHandler(leftValue)
+        leftValueSendHandler = elementController.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_LEFT_VALUE, leftValue
+        )
     }
 
     fun setElementRightValue(rightValue: String?) {
         this.rightValue = rightValue
-        rightValueSendHandler = elementController.getSendEventHandler(rightValue)
+        rightValueSendHandler = elementController.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_RIGHT_VALUE, rightValue
+        )
     }
 
     fun setElementText(text: String) {

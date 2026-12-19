@@ -171,6 +171,87 @@ class CrownWorkbenchRevisionTest {
         assertTrue("Click did not trigger a layout pass", layout.await(5, TimeUnit.SECONDS))
     }
 
+    @Test
+    fun drawingOrderAndSelectionSurviveLayerHistoryAndProfileSwitch() = withEditor { scenario, db, profile ->
+        val other = profile - 1L
+        db.insertConfig(ContentValues().apply { put("config_id", other); put("config_name", "Empty") })
+        try {
+            scenario.onActivity { activity ->
+                val first = element(activity)
+                val ctrl = controller(first)
+                fun checkOrder(vararg ids: Long) {
+                    val canvas = elements(activity)
+                    assertEquals(ids.toList(), canvas.map { it.elementId })
+                    assertEquals(canvas, ctrl.elements)
+                }
+                checkOrder(1L, 2L)
+                ctrl.setSelectedElement(first)
+                ctrl.toggleMultiSelectMode()
+                val before = ctrl.captureSnapshot(first)
+                first.setElementLayer(first.layer + 1)
+                first.save()
+                ctrl.commitElementChange(first, before)
+                checkOrder(2L, 1L)
+                ctrl.undo()
+                checkOrder(1L, 2L)
+                assertNotSame(first, element(activity))
+                assertSame(element(activity), ctrl.getSelectedElement())
+                assertTrue(ctrl.isInMultiSelection(element(activity)))
+                assertFalse(ctrl.isInMultiSelection(first))
+                ctrl.redo()
+                checkOrder(2L, 1L)
+                assertTrue(ctrl.isInMultiSelection(element(activity)))
+                ctrl.loadAllElement(other)
+                checkOrder()
+                assertFalse(ctrl.canUndo())
+                assertFalse(ctrl.canRedo())
+                assertFalse(ctrl.isMultiSelectMode())
+                assertNull(ctrl.getSelectedElement())
+                ctrl.loadAllElement(profile)
+                checkOrder(2L, 1L)
+            }
+        } finally {
+            db.deleteConfig(other)
+        }
+    }
+
+    @Test
+    fun iconPopoverEditsOnlyCurrentSelectionAndRecordsOneUndoPerChoice() = withEditor { scenario, _, _ ->
+        scenario.awaitEditorWindow()
+        fun choose(id: Long, icon: String) {
+            clickAfterLayout(scenario) { activity ->
+                val key = elements(activity).single { it.elementId == id }
+                controller(key).setSelectedElement(key)
+                click(findTextView(activity.window.decorView, activity.getString(R.string.crown_ctx_icon)))
+            }
+            scenario.onActivity { activity ->
+                val title = findTextView(activity.window.decorView, activity.getString(R.string.crown_icon_title))
+                val popup = overlayChildOf(activity, title)
+                val chip = views(popup).single { it.contentDescription == icon }
+                assertShownWithRect(chip, icon)
+                click(chip)
+                click(findTextView(popup, activity.getString(R.string.crown_back)))
+                assertFalse(popup.isShown)
+            }
+        }
+        choose(1L, CrownSurfaceRenderer.ICON_CROSSHAIR)
+        choose(2L, CrownSurfaceRenderer.ICON_JUMP)
+        scenario.onActivity { activity ->
+            val ctrl = controller(element(activity))
+            fun icons() = elements(activity).sortedBy { it.elementId }.map { it.crownIconId() }
+            val both = listOf(CrownSurfaceRenderer.ICON_CROSSHAIR, CrownSurfaceRenderer.ICON_JUMP)
+            assertEquals(both, icons())
+            ctrl.undo()
+            assertEquals(listOf(both.first(), null), icons())
+            ctrl.undo()
+            assertEquals(listOf(null, null), icons())
+            assertFalse(ctrl.canUndo())
+            ctrl.redo()
+            ctrl.redo()
+            assertEquals(both, icons())
+        }
+    }
+
     private fun tapElement(element: Element) {
         val downTime = SystemClock.uptimeMillis()
         val x = element.getElementWidth() / 2f

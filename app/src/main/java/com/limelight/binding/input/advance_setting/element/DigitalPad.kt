@@ -118,10 +118,18 @@ class DigitalPad(attributesMap: Map<String, Any>,
         leftValue = attributesMap.get(COLUMN_STRING_ELEMENT_LEFT_VALUE) as String?
         rightValue = attributesMap.get(COLUMN_STRING_ELEMENT_RIGHT_VALUE) as String?
 
-        upValueSenderHandler = controller.getSendEventHandler(upValue)
-        downValueSenderHandler = controller.getSendEventHandler(downValue)
-        leftValueSenderHandler = controller.getSendEventHandler(leftValue)
-        rightValueSenderHandler = controller.getSendEventHandler(rightValue)
+        upValueSenderHandler = controller.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_UP_VALUE, upValue
+        )
+        downValueSenderHandler = controller.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_DOWN_VALUE, downValue
+        )
+        leftValueSenderHandler = controller.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_LEFT_VALUE, leftValue
+        )
+        rightValueSenderHandler = controller.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_RIGHT_VALUE, rightValue
+        )
         listener = object : DigitalPadListener {
             override fun onDirectionChange(direction: Int) {
                 val directionChange = lastDirection xor direction
@@ -369,22 +377,30 @@ class DigitalPad(attributesMap: Map<String, Any>,
 
     fun setElementUpValue(upValue: String?) {
         this.upValue = upValue
-        upValueSenderHandler = elementController.getSendEventHandler(upValue)
+        upValueSenderHandler = elementController.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_UP_VALUE, upValue
+        )
     }
 
     fun setElementDownValue(downValue: String?) {
         this.downValue = downValue
-        downValueSenderHandler = elementController.getSendEventHandler(downValue)
+        downValueSenderHandler = elementController.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_DOWN_VALUE, downValue
+        )
     }
 
     fun setElementLeftValue(leftValue: String?) {
         this.leftValue = leftValue
-        leftValueSenderHandler = elementController.getSendEventHandler(leftValue)
+        leftValueSenderHandler = elementController.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_LEFT_VALUE, leftValue
+        )
     }
 
     fun setElementRightValue(rightValue: String?) {
         this.rightValue = rightValue
-        rightValueSenderHandler = elementController.getSendEventHandler(rightValue)
+        rightValueSenderHandler = elementController.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_RIGHT_VALUE, rightValue
+        )
     }
 
     fun setElementThick(thick: Int) {

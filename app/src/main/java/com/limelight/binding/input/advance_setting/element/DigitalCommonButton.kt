@@ -53,6 +53,7 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
     private val pressContacts = CrownSlideContacts()
     private val sourceSendHandlers = LinkedHashMap<Any, ElementController.SendEventHandler?>()
     private val slideTargets = CrownSlideTracker<DigitalCommonButton>()
+    private val slideHits = ArrayList<DigitalCommonButton>()
     private var valueSendHandler: ElementController.SendEventHandler? = null
     private var text: String?
     private var value: String?
@@ -70,12 +71,6 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
     private var centralXNumberSeekbar: NumberSeekbar? = null
     private var centralYNumberSeekbar: NumberSeekbar? = null
 
-    private var timerLongClickTimeout = 3000L
-    private val longClickRunnable: Runnable = object : Runnable {
-        override fun run() {
-            onLongClickCallback()
-        }
-    }
     private val paintBorder = Paint()
     private val paintBackground = Paint()
     private val paintText = Paint()
@@ -133,7 +128,9 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
             textSizePercent = 25
         }
 
-        valueSendHandler = controller.getSendEventHandler(value)
+        valueSendHandler = controller.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_VALUE, value
+        )
     }
 
     fun inRange(x: Float, y: Float): Boolean {
@@ -169,7 +166,9 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
         val handler = if (source === DIRECT_SOURCE) {
             valueSendHandler
         } else {
-            elementController.getSendEventHandler(value)
+            elementController.contextHandler(
+                this, Element.COLUMN_STRING_ELEMENT_VALUE, value
+            )
         }
         sourceSendHandlers[source] = handler
         isPressed = true
@@ -177,12 +176,6 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
             elementController.buttonVibrator()
         }
         handler?.sendEvent(true)
-        if (pressContacts.isHeldBy(source) &&
-            elementController.getMode() === ElementController.Mode.Normal) {
-            val handlerInstance = elementController.getHandler()
-            handlerInstance.removeCallbacks(longClickRunnable)
-            handlerInstance.postDelayed(longClickRunnable, timerLongClickTimeout)
-        }
         isPressed = pressContacts.isHeld
         invalidate()
     }
@@ -193,9 +186,6 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
         }
         val handler = sourceSendHandlers.remove(source)
         isPressed = pressContacts.isHeld
-        if (!pressContacts.isHeld) {
-            elementController.getHandler().removeCallbacks(longClickRunnable)
-        }
         handler?.sendEvent(false)
         invalidate()
     }
@@ -205,14 +195,22 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
             clearOutgoingSlides()
             return
         }
-        val insideTargets = LinkedHashSet<DigitalCommonButton>()
-        for (element in elementController.elements.toList()) {
+        // Hit testing is read-only. Finish it before dispatching any action that
+        // could synchronously switch profiles or cancel the current gesture.
+        val elements = elementController.elements
+        for (index in elements.indices) {
+            val element = elements[index]
             if (element !== this && element is DigitalCommonButton &&
                 element.visibility == VISIBLE && element.inRange(x, y)) {
-                insideTargets.add(element)
+                slideHits.add(element)
             }
         }
-        val delta = slideTargets.update(insideTargets)
+        if (slideTargets.matchesDistinct(slideHits)) {
+            slideHits.clear()
+            return
+        }
+        val delta = slideTargets.update(slideHits)
+        slideHits.clear()
         for (target in delta.left) {
             target.setSlideSource(this, false)
             if (!isDirectTouchHeld()) {
@@ -270,9 +268,6 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
         }
     }
 
-    private fun onLongClickCallback() {
-    }
-
     override fun onElementTouchEvent(event: MotionEvent): Boolean {
         // get masked (not specific to a pointer) action
         val x = x + event.x
@@ -304,7 +299,6 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
     }
 
     override fun releaseLatchedInput() {
-        elementController.getHandler().removeCallbacks(longClickRunnable)
         val releasedSources = pressContacts.clear()
         val releasedHandlers = ArrayList<ElementController.SendEventHandler>()
         for (source in releasedSources) {
@@ -326,25 +320,23 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
     }
 
     override fun save() {
-        val contentValues = ContentValues()
-        contentValues.put(COLUMN_STRING_ELEMENT_TEXT, text)
+        val contentValues = CrownButtonInspector.values(this, inspectorProperties())
         contentValues.put(COLUMN_STRING_ELEMENT_VALUE, value)
-        contentValues.put(COLUMN_INT_ELEMENT_WIDTH, getElementWidth())
-        contentValues.put(COLUMN_INT_ELEMENT_HEIGHT, getElementHeight())
-        contentValues.put(COLUMN_INT_ELEMENT_CENTRAL_X, getElementCentralX())
-        contentValues.put(COLUMN_INT_ELEMENT_CENTRAL_Y, getElementCentralY())
-        contentValues.put(COLUMN_INT_ELEMENT_RADIUS, radius)
-        contentValues.put(COLUMN_INT_ELEMENT_THICK, thick)
-        contentValues.put(COLUMN_INT_ELEMENT_LAYER, layer)
-        contentValues.put(COLUMN_INT_ELEMENT_NORMAL_COLOR, normalColor)
-        contentValues.put(COLUMN_INT_ELEMENT_PRESSED_COLOR, pressedColor)
-        contentValues.put(COLUMN_INT_ELEMENT_BACKGROUND_COLOR, backgroundColor)
-        // Save new text properties
-        contentValues.put(COLUMN_INT_ELEMENT_NORMAL_TEXT_COLOR, normalTextColor)
-        contentValues.put(COLUMN_INT_ELEMENT_PRESSED_TEXT_COLOR, pressedTextColor)
-        contentValues.put(COLUMN_INT_ELEMENT_TEXT_SIZE_PERCENT, textSizePercent)
         elementController.updateElement(elementId!!, contentValues)
     }
+
+    private fun inspectorProperties(): CrownButtonInspector.ButtonProperties =
+        CrownButtonInspector.ButtonProperties(
+            text = text,
+            radius = radius,
+            thick = thick,
+            normalColor = normalColor,
+            pressedColor = pressedColor,
+            backgroundColor = backgroundColor,
+            normalTextColor = normalTextColor,
+            pressedTextColor = pressedTextColor,
+            textSizePercent = textSizePercent
+        )
 
     override fun updatePage() {
         if (digitalButtonPage != null) {
@@ -401,51 +393,20 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
             pageDeviceController!!.open(deviceCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE, value)
         }
 
-        centralXNumberSeekbar!!.setProgressMin(centralXMin)
-        centralXNumberSeekbar!!.setProgressMax(centralXMax)
-        centralXNumberSeekbar!!.setValueWithNoCallBack(getElementCentralX())
-        CrownInspectorSeekbarBinder.bind(centralXNumberSeekbar!!, { progress ->
-            setElementCentralX(progress)
-        }, { save() })
-
-        centralYNumberSeekbar!!.setProgressMin(centralYMin)
-        centralYNumberSeekbar!!.setProgressMax(centralYMax)
-        centralYNumberSeekbar!!.setValueWithNoCallBack(getElementCentralY())
-        CrownInspectorSeekbarBinder.bind(centralYNumberSeekbar!!, { progress ->
-            setElementCentralY(progress)
-        }, { save() })
-
-        widthNumberSeekbar.setProgressMax(widthMax)
-        widthNumberSeekbar.setProgressMin(widthMin)
-        widthNumberSeekbar.setValueWithNoCallBack(getElementWidth())
-        CrownInspectorSeekbarBinder.bind(widthNumberSeekbar, { progress ->
-            setElementWidth(progress)
-        }, {
-            radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
-            save()
-        })
-
-        heightNumberSeekbar.setProgressMax(heightMax)
-        heightNumberSeekbar.setProgressMin(heightMin)
-        heightNumberSeekbar.setValueWithNoCallBack(getElementHeight())
-        CrownInspectorSeekbarBinder.bind(heightNumberSeekbar, { progress ->
-            setElementHeight(progress)
-        }, {
-            radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
-            save()
-        })
-
-        layerNumberSeekbar.setValueWithNoCallBack(layer)
-        CrownInspectorSeekbarBinder.bind(layerNumberSeekbar, { }, {
-            setElementLayer(layerNumberSeekbar.value)
-            save()
-        })
-
-        radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
-        radiusNumberSeekbar.setValueWithNoCallBack(radius)
-        CrownInspectorSeekbarBinder.bind(radiusNumberSeekbar, { progress ->
-            setElementRadius(progress)
-        }, { save() })
+        CrownButtonInspector.bindGeometry(
+            this,
+            CrownButtonInspector.GeometryBars(
+                centralX = centralXNumberSeekbar!!,
+                centralY = centralYNumberSeekbar!!,
+                width = widthNumberSeekbar,
+                height = heightNumberSeekbar,
+                radius = radiusNumberSeekbar,
+                layer = layerNumberSeekbar
+            ),
+            radius,
+            CrownButtonInspector.GeometryLimits(widthMin, widthMax, heightMin, heightMax),
+            setRadius = ::setElementRadius
+        )
 
         thickNumberSeekbar.setValueWithNoCallBack(thick)
         CrownInspectorSeekbarBinder.bind(thickNumberSeekbar, { progress ->
@@ -468,24 +429,13 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
         CrownColorPickerBinder.bind(this, pressedTextColorElementEditText, { this.pressedTextColor }, this::setElementPressedTextColor)
 
         copyButton.setOnClickListener {
-            val contentValues = ContentValues()
+            val contentValues = CrownButtonInspector.values(
+                this,
+                inspectorProperties(),
+                centralX = Math.max(Math.min(getElementCentralX() + getElementWidth(), centralXMax), centralXMin)
+            )
             contentValues.put(COLUMN_INT_ELEMENT_TYPE, ELEMENT_TYPE_DIGITAL_COMMON_BUTTON)
-            contentValues.put(COLUMN_STRING_ELEMENT_TEXT, text)
             contentValues.put(COLUMN_STRING_ELEMENT_VALUE, value)
-            contentValues.put(COLUMN_INT_ELEMENT_WIDTH, getElementWidth())
-            contentValues.put(COLUMN_INT_ELEMENT_HEIGHT, getElementHeight())
-            contentValues.put(COLUMN_INT_ELEMENT_LAYER, layer)
-            contentValues.put(COLUMN_INT_ELEMENT_CENTRAL_X, Math.max(Math.min(getElementCentralX() + getElementWidth(), centralXMax), centralXMin))
-            contentValues.put(COLUMN_INT_ELEMENT_CENTRAL_Y, getElementCentralY())
-            contentValues.put(COLUMN_INT_ELEMENT_RADIUS, radius)
-            contentValues.put(COLUMN_INT_ELEMENT_THICK, thick)
-            contentValues.put(COLUMN_INT_ELEMENT_NORMAL_COLOR, normalColor)
-            contentValues.put(COLUMN_INT_ELEMENT_PRESSED_COLOR, pressedColor)
-            contentValues.put(COLUMN_INT_ELEMENT_BACKGROUND_COLOR, backgroundColor)
-            // Add new properties for copy
-            contentValues.put(COLUMN_INT_ELEMENT_NORMAL_TEXT_COLOR, normalTextColor)
-            contentValues.put(COLUMN_INT_ELEMENT_PRESSED_TEXT_COLOR, pressedTextColor)
-            contentValues.put(COLUMN_INT_ELEMENT_TEXT_SIZE_PERCENT, textSizePercent)
             elementController.addElement(contentValues)
         }
 
@@ -504,7 +454,9 @@ class DigitalCommonButton(attributesMap: Map<String, Any>,
 
     protected fun setElementValue(value: String?) {
         this.value = value
-        valueSendHandler = elementController.getSendEventHandler(value)
+        valueSendHandler = elementController.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_VALUE, value
+        )
     }
 
     fun setElementRadius(radius: Int) {

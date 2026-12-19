@@ -432,6 +432,50 @@ class CrownInputDeviceTest {
     }
 
     @Test
+    fun groupLongPressIsCancelledOnTouchCancellationAndPreviewExit() = withEditor(listOf(
+        Binding(1L, "-1", "Group", template = GroupButton.getInitialInfo())
+    )) { ctrl, views ->
+        val group = views.getValue(1L)
+        val callback = GroupButton::class.java.getDeclaredField("longClickRunnable")
+            .apply { isAccessible = true }.get(group) as Runnable
+        val t = SystemClock.uptimeMillis()
+        touchCenter(group, MotionEvent.ACTION_DOWN, t)
+        if (android.os.Build.VERSION.SDK_INT >= 29) assertTrue(ctrl.getHandler().hasCallbacks(callback))
+        touchCenter(group, MotionEvent.ACTION_CANCEL, t, t + 10)
+        assertFalse(group.isPressed)
+        if (android.os.Build.VERSION.SDK_INT >= 29) assertFalse(ctrl.getHandler().hasCallbacks(callback))
+        touchCenter(group, MotionEvent.ACTION_DOWN, t + 20)
+        assertTrue(group.isPressed)
+        ctrl.exitPlaytest()
+        assertFalse(group.isPressed)
+        if (android.os.Build.VERSION.SDK_INT >= 29) assertFalse(ctrl.getHandler().hasCallbacks(callback))
+    }
+
+    @Test
+    fun doubleTapEnteringEditResetsEveryStickBeforePreviewRestarts() = withEditor(listOf(
+        AnalogStick.getInitialInfo(), DigitalStick.getInitialInfo(),
+        InvisibleAnalogStick.getInitialInfo(), InvisibleDigitalStick.getInitialInfo()
+    ).mapIndexed { index, template ->
+        template.put(Element.COLUMN_STRING_ELEMENT_MIDDLE_VALUE, "EMS")
+        Binding(index + 1L, template.getAsString(Element.COLUMN_STRING_ELEMENT_VALUE) ?: "null", "Stick", template = template)
+    }) { ctrl, views ->
+        for (stick in views.values) {
+            val time = SystemClock.uptimeMillis()
+            touchCenter(stick, MotionEvent.ACTION_DOWN, time)
+            touchCenter(stick, MotionEvent.ACTION_UP, time, time + 10)
+            touchCenter(stick, MotionEvent.ACTION_DOWN, time + 350)
+            assertEquals(stick.javaClass.simpleName, ElementController.Mode.Edit, ctrl.getMode())
+            assertFalse(stick.isPressed)
+            assertTrue(activeKeys(ctrl).isEmpty())
+            ctrl.enterPlaytest()
+            touchCenter(stick, MotionEvent.ACTION_DOWN, time + 370)
+            assertTrue(ctrl.isPlaytestMode())
+            touchCenter(stick, MotionEvent.ACTION_CANCEL, time + 370, time + 380)
+            assertFalse(stick.isPressed)
+        }
+    }
+
+    @Test
     fun switchEnteringEditDoesNotRearmItsLongClickTimer() = withEditor(listOf(
         Binding(1L, "EMS", "Edit", toggle = true)
     )) { ctrl, views ->

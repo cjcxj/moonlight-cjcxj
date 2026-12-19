@@ -73,12 +73,10 @@ class DigitalSwitchButton(attributesMap: Map<String, Any>,
     private var centralXNumberSeekbar: NumberSeekbar? = null
     private var centralYNumberSeekbar: NumberSeekbar? = null
 
-    private var timerLongClickTimeout = 3000L
-    private val longClickRunnable: Runnable = object : Runnable {
-        override fun run() {
-            onLongClickCallback()
-        }
-    }
+    private val longClickRunnable = CrownLongPress(
+        elementController.getHandler(),
+        3000L
+    ) { onLongClickCallback() }
     private val paintBorder = Paint()
     private val paintBackground = Paint()
     private val paintText = Paint()
@@ -136,7 +134,9 @@ class DigitalSwitchButton(attributesMap: Map<String, Any>,
             textSizePercent = 25
         }
 
-        valueSendHandler = controller.getSendEventHandler(value)
+        valueSendHandler = controller.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_VALUE, value
+        )
         listener = object : DigitalSwitchButtonListener {
             override fun onClick() {
                 valueSendHandler?.sendDigitalSwitchEvent(true, false)
@@ -196,9 +196,8 @@ class DigitalSwitchButton(attributesMap: Map<String, Any>,
         // notify listenersbuttonListener.onClick();
         println("onClickCallback")
         listener!!.onClick()
-        if (!isPressed || elementController.getMode() !== ElementController.Mode.Normal) return
-        elementController.getHandler().removeCallbacks(longClickRunnable)
-        elementController.getHandler().postDelayed(longClickRunnable, timerLongClickTimeout)
+        longClickRunnable.arm(isPressed &&
+            elementController.getMode() === ElementController.Mode.Normal)
     }
 
     private fun onLongClickCallback() {
@@ -212,7 +211,7 @@ class DigitalSwitchButton(attributesMap: Map<String, Any>,
         listener!!.onRelease()
 
         // We may be called for a release without a prior click
-        elementController.getHandler().removeCallbacks(longClickRunnable)
+        longClickRunnable.cancel()
     }
 
     override fun onElementTouchEvent(event: MotionEvent): Boolean {
@@ -250,7 +249,7 @@ class DigitalSwitchButton(attributesMap: Map<String, Any>,
     }
 
     private fun clearLatchedState() {
-        elementController.getHandler().removeCallbacks(longClickRunnable)
+        longClickRunnable.cancel()
         val wasLatched = switchLatch.clear()
         isPressed = false
         if (wasLatched) {
@@ -264,25 +263,23 @@ class DigitalSwitchButton(attributesMap: Map<String, Any>,
     }
 
     override fun save() {
-        val contentValues = ContentValues()
-        contentValues.put(COLUMN_STRING_ELEMENT_TEXT, text)
+        val contentValues = CrownButtonInspector.values(this, inspectorProperties())
         contentValues.put(COLUMN_STRING_ELEMENT_VALUE, value)
-        contentValues.put(COLUMN_INT_ELEMENT_WIDTH, getElementWidth())
-        contentValues.put(COLUMN_INT_ELEMENT_HEIGHT, getElementHeight())
-        contentValues.put(COLUMN_INT_ELEMENT_CENTRAL_X, getElementCentralX())
-        contentValues.put(COLUMN_INT_ELEMENT_CENTRAL_Y, getElementCentralY())
-        contentValues.put(COLUMN_INT_ELEMENT_RADIUS, radius)
-        contentValues.put(COLUMN_INT_ELEMENT_THICK, thick)
-        contentValues.put(COLUMN_INT_ELEMENT_LAYER, layer)
-        contentValues.put(COLUMN_INT_ELEMENT_NORMAL_COLOR, normalColor)
-        contentValues.put(COLUMN_INT_ELEMENT_PRESSED_COLOR, pressedColor)
-        contentValues.put(COLUMN_INT_ELEMENT_BACKGROUND_COLOR, backgroundColor)
-        // Save new text properties
-        contentValues.put(COLUMN_INT_ELEMENT_NORMAL_TEXT_COLOR, normalTextColor)
-        contentValues.put(COLUMN_INT_ELEMENT_PRESSED_TEXT_COLOR, pressedTextColor)
-        contentValues.put(COLUMN_INT_ELEMENT_TEXT_SIZE_PERCENT, textSizePercent)
         elementController.updateElement(elementId!!, contentValues)
     }
+
+    private fun inspectorProperties(): CrownButtonInspector.ButtonProperties =
+        CrownButtonInspector.ButtonProperties(
+            text = text,
+            radius = radius,
+            thick = thick,
+            normalColor = normalColor,
+            pressedColor = pressedColor,
+            backgroundColor = backgroundColor,
+            normalTextColor = normalTextColor,
+            pressedTextColor = pressedTextColor,
+            textSizePercent = textSizePercent
+        )
 
     override fun updatePage() {
         if (digitalSwitchButtonPage != null) {
@@ -344,55 +341,25 @@ class DigitalSwitchButton(attributesMap: Map<String, Any>,
             }
         })
 
-        centralXNumberSeekbar!!.setProgressMin(centralXMin)
-        centralXNumberSeekbar!!.setProgressMax(centralXMax)
-        centralXNumberSeekbar!!.setValueWithNoCallBack(getElementCentralX())
-        CrownInspectorSeekbarBinder.bind(centralXNumberSeekbar!!, { progress ->
-            setElementCentralX(progress)
-        }, { save() })
-        centralYNumberSeekbar!!.setProgressMin(centralYMin)
-        centralYNumberSeekbar!!.setProgressMax(centralYMax)
-        centralYNumberSeekbar!!.setValueWithNoCallBack(getElementCentralY())
-        CrownInspectorSeekbarBinder.bind(centralYNumberSeekbar!!, { progress ->
-            setElementCentralY(progress)
-        }, { save() })
-
-        widthNumberSeekbar.setProgressMax(widthMax)
-        widthNumberSeekbar.setProgressMin(widthMin)
-        widthNumberSeekbar.setValueWithNoCallBack(getElementWidth())
-        CrownInspectorSeekbarBinder.bind(widthNumberSeekbar, { progress ->
-            setElementWidth(progress)
-        }, {
-            radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
-            save()
-        })
-
-        heightNumberSeekbar.setProgressMax(heightMax)
-        heightNumberSeekbar.setProgressMin(heightMin)
-        heightNumberSeekbar.setValueWithNoCallBack(getElementHeight())
-        CrownInspectorSeekbarBinder.bind(heightNumberSeekbar, { progress ->
-            setElementHeight(progress)
-        }, {
-            radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
-            save()
-        })
-
-        radiusNumberSeekbar.setProgressMax(Math.min(getElementWidth(), getElementHeight()) / 2)
-        radiusNumberSeekbar.setValueWithNoCallBack(radius)
-        CrownInspectorSeekbarBinder.bind(radiusNumberSeekbar, { progress ->
-            setElementRadius(progress)
-        }, { save() })
+        CrownButtonInspector.bindGeometry(
+            this,
+            CrownButtonInspector.GeometryBars(
+                centralX = centralXNumberSeekbar!!,
+                centralY = centralYNumberSeekbar!!,
+                width = widthNumberSeekbar,
+                height = heightNumberSeekbar,
+                radius = radiusNumberSeekbar,
+                layer = layerNumberSeekbar
+            ),
+            radius,
+            CrownButtonInspector.GeometryLimits(widthMin, widthMax, heightMin, heightMax),
+            setRadius = ::setElementRadius
+        )
 
         thickNumberSeekbar.setValueWithNoCallBack(thick)
         CrownInspectorSeekbarBinder.bind(thickNumberSeekbar, { progress ->
             setElementThick(progress)
         }, { save() })
-
-        layerNumberSeekbar.setValueWithNoCallBack(layer)
-        CrownInspectorSeekbarBinder.bind(layerNumberSeekbar, { }, {
-            setElementLayer(layerNumberSeekbar.value)
-            save()
-        })
 
         // Setup for new text size seekbar
         textSizeNumberSeekbar.setProgressMin(10) // 10%
@@ -411,23 +378,13 @@ class DigitalSwitchButton(attributesMap: Map<String, Any>,
 
         copyButton.setOnClickListener(object : OnClickListener {
             override fun onClick(v: View) {
-                val contentValues = ContentValues()
+                val contentValues = CrownButtonInspector.values(
+                    this@DigitalSwitchButton,
+                    inspectorProperties(),
+                    centralX = Math.max(Math.min(getElementCentralX() + getElementWidth(), centralXMax), centralXMin)
+                )
                 contentValues.put(COLUMN_INT_ELEMENT_TYPE, ELEMENT_TYPE_DIGITAL_SWITCH_BUTTON)
-                contentValues.put(COLUMN_STRING_ELEMENT_TEXT, text)
                 contentValues.put(COLUMN_STRING_ELEMENT_VALUE, value)
-                contentValues.put(COLUMN_INT_ELEMENT_WIDTH, getElementWidth())
-                contentValues.put(COLUMN_INT_ELEMENT_HEIGHT, getElementHeight())
-                contentValues.put(COLUMN_INT_ELEMENT_LAYER, layer)
-                contentValues.put(COLUMN_INT_ELEMENT_CENTRAL_X, Math.max(Math.min(getElementCentralX() + getElementWidth(), centralXMax), centralXMin))
-                contentValues.put(COLUMN_INT_ELEMENT_CENTRAL_Y, getElementCentralY())
-                contentValues.put(COLUMN_INT_ELEMENT_RADIUS, radius)
-                contentValues.put(COLUMN_INT_ELEMENT_THICK, thick)
-                contentValues.put(COLUMN_INT_ELEMENT_NORMAL_COLOR, normalColor)
-                contentValues.put(COLUMN_INT_ELEMENT_PRESSED_COLOR, pressedColor)
-                contentValues.put(COLUMN_INT_ELEMENT_BACKGROUND_COLOR, backgroundColor)
-                contentValues.put(COLUMN_INT_ELEMENT_NORMAL_TEXT_COLOR, normalTextColor)
-                contentValues.put(COLUMN_INT_ELEMENT_PRESSED_TEXT_COLOR, pressedTextColor)
-                contentValues.put(COLUMN_INT_ELEMENT_TEXT_SIZE_PERCENT, textSizePercent)
                 elementController.addElement(contentValues)
             }
         })
@@ -449,7 +406,9 @@ class DigitalSwitchButton(attributesMap: Map<String, Any>,
 
     protected fun setElementValue(value: String?) {
         this.value = value
-        valueSendHandler = elementController.getSendEventHandler(value)
+        valueSendHandler = elementController.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_VALUE, value
+        )
     }
 
     fun setElementRadius(radius: Int) {

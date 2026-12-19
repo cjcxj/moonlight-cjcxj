@@ -2,12 +2,10 @@ package com.limelight.binding.input.advance_setting.element
 
 import android.content.ContentValues
 import android.content.Context
-import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.StateListDrawable
-import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.KeyEvent
@@ -18,14 +16,11 @@ import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
 import android.widget.ImageView
 import android.widget.LinearLayout
-import android.widget.ScrollView
 import android.widget.SeekBar
 import android.widget.TextView
-import androidx.appcompat.widget.SwitchCompat
 import androidx.core.view.doOnLayout
 import com.limelight.R
 import com.limelight.ui.UiDismissKeyHandler
-import com.limelight.utils.AppSwitchStyle
 import kotlin.math.roundToInt
 
 /**
@@ -90,6 +85,9 @@ class CrownFloatingToolbarController(
     private lateinit var addChip: LinearLayout
     private lateinit var multiChip: TextView
     private lateinit var tapBindChip: TextView
+    private lateinit var contextsChip: TextView
+    private lateinit var contextStatus: TextView
+    private var contextsPanel: CrownContextsPanel? = null
     private lateinit var themeChip: LinearLayout
     private lateinit var gridChip: TextView
     private lateinit var undoButton: ImageView
@@ -116,18 +114,16 @@ class CrownFloatingToolbarController(
     private var sizePopoverVisible = false
     private var popoverElement: Element? = null
 
-    // Theme & Visuals popover
-    private lateinit var themePopover: LinearLayout
-    private lateinit var themePopoverScroll: ScrollView
-    private val themeChipMap = LinkedHashMap<CrownMaterialTheme, TextView>()
-    private lateinit var idleFadeSwitch: SwitchCompat
-    private lateinit var safeAreaSwitch: SwitchCompat
-    private lateinit var upgradeClassicChip: TextView
+    // Theme & Visuals popover / Icon & content mode popover
+    private val appearancePopovers = CrownAppearancePopovers(
+        overlayRoot = overlayRoot,
+        elementController = elementController,
+        createTextChip = ::createTextChip,
+        createIconTextChip = ::createIconTextChip,
+        onDismissPopovers = ::dismissPopovers,
+        onRefresh = ::refresh
+    )
     private var themePopoverVisible = false
-
-    // Icon & content mode popover
-    private lateinit var iconPopover: LinearLayout
-    private val iconModeChips = LinkedHashMap<Int, TextView>()
     private var iconPopoverVisible = false
 
     // Multi-select batch bar & popups
@@ -144,11 +140,11 @@ class CrownFloatingToolbarController(
             }
             if (themePopoverVisible) {
                 themePopoverVisible = false
-                themePopoverScroll.visibility = View.GONE
+                appearancePopovers.themeRoot.visibility = View.GONE
             }
             if (iconPopoverVisible) {
                 iconPopoverVisible = false
-                iconPopover.visibility = View.GONE
+                appearancePopovers.iconRoot.visibility = View.GONE
             }
             focusPopover(popup, opener)
             updateTopBarStates()
@@ -188,8 +184,7 @@ class CrownFloatingToolbarController(
         buildTopMiniBar()
         buildContextualBar()
         buildSizePopover()
-        buildThemePopover()
-        buildIconPopover()
+        appearancePopovers.build()
         multiPopups.build()
         buildQuickBindBar()
         buildPlaytestHud()
@@ -208,6 +203,8 @@ class CrownFloatingToolbarController(
     }
 
     fun onModeChanged(mode: ElementController.Mode) {
+        if (mode != ElementController.Mode.Edit) dismissContexts()
+        refreshContexts()
         if (mode == ElementController.Mode.Edit) {
             CrownUnifiedActionPicker.dismiss()
             overlayRoot.visibility = View.VISIBLE
@@ -272,12 +269,12 @@ class CrownFloatingToolbarController(
         }
         if (themePopoverVisible) {
             themePopoverVisible = false
-            themePopoverScroll.visibility = View.GONE
+            appearancePopovers.themeRoot.visibility = View.GONE
             changed = true
         }
         if (iconPopoverVisible) {
             iconPopoverVisible = false
-            iconPopover.visibility = View.GONE
+            appearancePopovers.iconRoot.visibility = View.GONE
             changed = true
         }
         if (multiPopups.isAnyVisible()) {
@@ -288,6 +285,24 @@ class CrownFloatingToolbarController(
             refresh()
             restorePopoverFocus(opener)
         }
+    }
+
+    internal fun dismissContexts() {
+        contextsPanel?.dismiss()
+        contextsPanel = null
+    }
+
+    internal fun refreshContexts() {
+        val session = elementController.contexts
+        val model = session.model
+        val current = model.sets.firstOrNull { it.id == session.setId } ?: return
+        val configured = model.sets.size > 1 || current.layers.isNotEmpty() || model.overrides.isNotEmpty()
+        contextsChip.text = if (configured) "动作集 · ${current.name}" else "动作集"
+        contextsChip.setTextColor(color(if (configured) R.color.ui_shell_accent else R.color.crown_text_primary))
+        val active = session.activeLayers.mapNotNull { id -> current.layers.find { it.id == id }?.name }
+        contextStatus.text = (listOf(current.name) + active).joinToString(" › ")
+        contextStatus.visibility = if (configured) View.VISIBLE else View.GONE
+        if (elementController.isContextEditing()) refresh()
     }
 
     private fun clearPopoverFocus(): View? {
@@ -426,7 +441,7 @@ class CrownFloatingToolbarController(
         }
 
         if (themePopoverVisible) {
-            syncThemePopover()
+            appearancePopovers.syncTheme()
         }
     }
 
@@ -540,6 +555,16 @@ class CrownFloatingToolbarController(
             dismissPopovers()
             elementController.toggleTapToBindMode()
         }
+        contextsChip = createTextChip("动作集") {
+            dismissPopovers()
+            if (elementController.isContextEditing() && contextsPanel?.isShowing() != true) {
+                contextsPanel = CrownContextsPanel(context, elementController).also { it.show() }
+            }
+        }.apply {
+            contentDescription = "动作集"
+            maxWidth = dp(132)
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
         gridChip = createTextChip(context.getString(R.string.crown_toolbar_grid)) {
             dismissPopovers()
             elementController.toggleGridSnap()
@@ -584,6 +609,7 @@ class CrownFloatingToolbarController(
         compactTopChip(addChip)
         compactTopChip(multiChip)
         compactTopChip(tapBindChip)
+        compactTopChip(contextsChip)
         compactTopChip(gridChip)
         compactTopChip(themeChip)
         compactTopChip(undoButton)
@@ -594,6 +620,7 @@ class CrownFloatingToolbarController(
         topMiniBar.addView(addChip, compactTopChipParams())
         topMiniBar.addView(multiChip, compactTopChipParams())
         topMiniBar.addView(tapBindChip, compactTopChipParams())
+        topMiniBar.addView(contextsChip, compactTopChipParams())
         topMiniBar.addView(gridChip, compactTopChipParams())
         topMiniBar.addView(themeChip, compactTopChipParams())
         topMiniBar.addView(undoButton, compactTopIconParams())
@@ -903,214 +930,18 @@ class CrownFloatingToolbarController(
         updateTopBarStates()
     }
 
-    private fun buildThemePopover() {
-        themePopover = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.crown_floating_bar_bg)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            elevation = dp(12).toFloat()
-            isClickable = true
-        }
-
-        val header = TextView(context).apply {
-            text = context.getString(R.string.crown_theme_section)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(color(R.color.crown_text_primary))
-        }
-        themePopover.addView(header, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(6) })
-
-        // Let the last row use the available width for longer preset names.
-        val themes = CrownMaterialTheme.values()
-        val columns = 3
-        for (rowStart in themes.indices step columns) {
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-            }
-            for (idx in rowStart until minOf(rowStart + columns, themes.size)) {
-                val theme = themes[idx]
-                val chip = createTextChip(context.getString(theme.labelRes)) {
-                    elementController.applyMaterialThemeToAll(theme)
-                    syncThemePopover()
-                }.apply {
-                    gravity = Gravity.CENTER
-                    maxLines = 1
-                    ellipsize = TextUtils.TruncateAt.END
-                }
-                themeChipMap[theme] = chip
-                val lp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    marginStart = dp(2)
-                    marginEnd = dp(2)
-                }
-                row.addView(chip, lp)
-            }
-            themePopover.addView(row, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = dp(6) })
-        }
-
-        // Screen auto-color button
-        val autoColorBtn = createIconTextChip(
-            R.drawable.phc_action_auto_color,
-            context.getString(R.string.crown_auto_color_all_action),
-            false
-        ) {
-            dismissPopovers()
-            elementController.applyCrownAutoColorsToAllFromToolbar()
-        }
-        themePopover.addView(autoColorBtn, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(8) })
-
-        upgradeClassicChip = createTextChip(context.getString(R.string.crown_theme_upgrade_classic)) {
-            dismissPopovers()
-            elementController.upgradeClassicElements()
-        }
-        themePopover.addView(upgradeClassicChip, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(8) })
-
-        // Idle fade toggle row
-        idleFadeSwitch = SwitchCompat(context).apply {
-            AppSwitchStyle.apply(this)
-            setOnCheckedChangeListener { _, isChecked ->
-                elementController.setIdleFadeEnabled(isChecked)
-            }
-        }
-        themePopover.addView(
-            createToggleRow(context.getString(R.string.crown_idle_fade_switch), idleFadeSwitch),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-                .apply { bottomMargin = dp(4) }
-        )
-
-        // Safe area toggle row
-        safeAreaSwitch = SwitchCompat(context).apply {
-            AppSwitchStyle.apply(this)
-            setOnCheckedChangeListener { _, isChecked ->
-                elementController.setSafeAreaEnabled(isChecked)
-            }
-        }
-        themePopover.addView(
-            createToggleRow(context.getString(R.string.crown_safe_area_switch), safeAreaSwitch),
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-        )
-
-        themePopoverScroll = ScrollView(context).apply {
-            isVerticalScrollBarEnabled = false
-            visibility = View.GONE
-            addView(themePopover)
-        }
-        val availableHeight = context.resources.displayMetrics.heightPixels - dp(90)
-        val popoverHeight = maxOf(dp(200), minOf(availableHeight, dp(380)))
-        val params = FrameLayout.LayoutParams(
-            dp(268),
-            popoverHeight,
-            Gravity.TOP or Gravity.CENTER_HORIZONTAL
-        ).apply {
-            topMargin = dp(62)
-        }
-        overlayRoot.addView(themePopoverScroll, params)
-    }
-
-    private fun buildIconPopover() {
-        iconPopover = LinearLayout(context).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundResource(R.drawable.crown_floating_bar_bg)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-            elevation = dp(12).toFloat()
-            visibility = View.GONE
-            isClickable = true
-        }
-
-        val headerRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        headerRow.addView(createTextChip(context.getString(R.string.crown_back)) {
-            dismissPopovers()
-            refresh()
-        }, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { marginEnd = dp(6) })
-        headerRow.addView(TextView(context).apply {
-            text = context.getString(R.string.crown_icon_title)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-            setTypeface(typeface, Typeface.BOLD)
-            setTextColor(color(R.color.crown_text_primary))
-        })
-        iconPopover.addView(headerRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(6) })
-
-        val modeRow = LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-        val modes = listOf(
-            Element.CROWN_CONTENT_MODE_TEXT to R.string.crown_content_mode_text,
-            Element.CROWN_CONTENT_MODE_ICON to R.string.crown_content_mode_icon,
-            Element.CROWN_CONTENT_MODE_ICON_TEXT to R.string.crown_content_mode_icon_text
-        )
-        for ((mode, labelRes) in modes) {
-            val chip = createTextChip(context.getString(labelRes)) {
-                val selected = elementController.getSelectedElement() ?: return@createTextChip
-                val before = elementController.captureSnapshot(selected)
-                selected.setCrownContentMode(mode)
-                elementController.commitElementChange(selected, before)
-                syncIconPopover()
-            }
-            iconModeChips[mode] = chip
-            modeRow.addView(chip, LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { marginEnd = dp(4) })
-        }
-        iconPopover.addView(modeRow, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        ).apply { bottomMargin = dp(8) })
-
-        val grid = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
-        for (rowIcons in CrownSurfaceRenderer.ALL_ICONS.chunked(6)) {
-            val row = LinearLayout(context).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-            }
-            for (icon in rowIcons) {
-                row.addView(IconChipView(icon), LinearLayout.LayoutParams(dp(40), dp(40)).apply {
-                    marginEnd = dp(4)
-                    bottomMargin = dp(4)
-                })
-            }
-            grid.addView(row)
-        }
-        val scroller = ScrollView(context).apply {
-            isVerticalScrollBarEnabled = false
-            addView(grid)
-        }
-        iconPopover.addView(scroller, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, dp(152)
-        ))
-
-        val params = FrameLayout.LayoutParams(
-            dp(300),
-            ViewGroup.LayoutParams.WRAP_CONTENT,
-            Gravity.TOP or Gravity.START
-        )
-        overlayRoot.addView(iconPopover, params)
-    }
-
     private fun repositionIconPopover() {
         val selected = elementController.getSelectedElement() ?: return
         val hostW = overlayRoot.width
         val hostH = overlayRoot.height
         if (hostW <= 0 || hostH <= 0) return
-        iconPopover.measure(
+        val iconRoot = appearancePopovers.iconRoot
+        iconRoot.measure(
             View.MeasureSpec.makeMeasureSpec(dp(300), View.MeasureSpec.EXACTLY),
             View.MeasureSpec.makeMeasureSpec(hostH, View.MeasureSpec.AT_MOST)
         )
-        val popW = iconPopover.measuredWidth
-        val popH = iconPopover.measuredHeight
+        val popW = iconRoot.measuredWidth
+        val popH = iconRoot.measuredHeight
         val topSafe = topMiniBar.height.coerceAtLeast(dp(44)) + dp(16)
         val elCenterX = selected.x + selected.width * 0.5f
         val preferredLeft = if (elCenterX > hostW * 0.5f) {
@@ -1122,19 +953,20 @@ class CrownFloatingToolbarController(
         val top = (selected.y + selected.height * 0.5f - popH * 0.5f)
             .roundToInt()
             .coerceIn(topSafe, (hostH - popH - dp(14)).coerceAtLeast(topSafe))
-        val lp = iconPopover.layoutParams as FrameLayout.LayoutParams
+        val lp = iconRoot.layoutParams as FrameLayout.LayoutParams
         lp.leftMargin = left
         lp.topMargin = top
-        iconPopover.layoutParams = lp
+        iconRoot.layoutParams = lp
     }
 
     fun showIconPicker() {
         if (elementController.getMode() != ElementController.Mode.Edit) return
-        if (elementController.getSelectedElement()?.supportsCrownIcon() != true) return
+        val selected = elementController.getSelectedElement()
+        if (selected == null || !selected.supportsCrownIcon()) return
         if (!iconPopoverVisible) {
             toggleIconPopover()
         } else {
-            syncIconPopover()
+            appearancePopovers.syncIcon(selected)
         }
     }
 
@@ -1147,53 +979,13 @@ class CrownFloatingToolbarController(
         if (show) {
             popoverElement = selected
             iconPopoverVisible = true
-            syncIconPopover()
-            iconPopover.visibility = View.VISIBLE
+            appearancePopovers.syncIcon(selected)
+            appearancePopovers.iconRoot.visibility = View.VISIBLE
             contextualBar.visibility = View.GONE
-            focusPopover(iconPopover, opener)
+            focusPopover(appearancePopovers.iconRoot, opener)
             overlayRoot.post { repositionIconPopover() }
         }
         updateTopBarStates()
-    }
-
-    private fun syncIconPopover() {
-        val selected = elementController.getSelectedElement() ?: return
-        val mode = selected.crownContentMode()
-        for ((chipMode, chip) in iconModeChips) {
-            val active = chipMode == mode ||
-                (mode == Element.CROWN_CONTENT_MODE_AUTO && chipMode == Element.CROWN_CONTENT_MODE_ICON_TEXT)
-            chip.setBackgroundResource(
-                if (active) R.drawable.crown_chip_selected_bg else R.drawable.crown_chip_bg
-            )
-        }
-    }
-
-    private inner class IconChipView(private val icon: String) : View(context) {
-        init {
-            setBackgroundResource(R.drawable.crown_chip_bg)
-            contentDescription = icon.replace('_', ' ')
-            isClickable = true
-            isFocusable = true
-            setOnClickListener {
-                val selected = elementController.getSelectedElement() ?: return@setOnClickListener
-                val before = elementController.captureSnapshot(selected)
-                selected.setCrownIcon(icon)
-                if (selected.crownContentMode() == Element.CROWN_CONTENT_MODE_AUTO) {
-                    selected.setCrownContentMode(Element.CROWN_CONTENT_MODE_ICON_TEXT)
-                }
-                elementController.commitElementChange(selected, before)
-                syncIconPopover()
-            }
-        }
-
-        override fun onDraw(canvas: Canvas) {
-            super.onDraw(canvas)
-            val density = resources.displayMetrics.density
-            elementController.surfaceRenderer.drawIcon(
-                canvas, icon, width / 2f, height / 2f,
-                minOf(width, height).toFloat(), density, color(R.color.crown_text_primary)
-            )
-        }
     }
 
     private fun toggleThemePopover() {
@@ -1201,31 +993,11 @@ class CrownFloatingToolbarController(
         dismissPopovers()
         if (show) {
             themePopoverVisible = true
-            syncThemePopover()
-            themePopoverScroll.visibility = View.VISIBLE
-            focusPopover(themePopoverScroll, themeChip)
+            appearancePopovers.syncTheme()
+            appearancePopovers.themeRoot.visibility = View.VISIBLE
+            focusPopover(appearancePopovers.themeRoot, themeChip)
         }
         updateTopBarStates()
-    }
-
-    private fun syncThemePopover() {
-        val activeTheme = elementController.materialTheme
-        for ((theme, chip) in themeChipMap) {
-            chip.setBackgroundResource(
-                if (theme == activeTheme) R.drawable.crown_chip_selected_bg else R.drawable.crown_chip_bg
-            )
-        }
-        idleFadeSwitch.setOnCheckedChangeListener(null)
-        idleFadeSwitch.isChecked = CrownMaterialTheme.isIdleFadeEnabled(context)
-        idleFadeSwitch.setOnCheckedChangeListener { _, isChecked ->
-            elementController.setIdleFadeEnabled(isChecked)
-        }
-        safeAreaSwitch.setOnCheckedChangeListener(null)
-        safeAreaSwitch.isChecked = CrownMaterialTheme.isSafeAreaEnabled(context)
-        safeAreaSwitch.setOnCheckedChangeListener { _, isChecked ->
-            elementController.setSafeAreaEnabled(isChecked)
-        }
-        upgradeClassicChip.visibility = if (elementController.hasClassicElements()) View.VISIBLE else View.GONE
     }
 
     private fun buildQuickBindBar() {
@@ -1335,6 +1107,16 @@ class CrownFloatingToolbarController(
         }
         topLeft.addView(liveDot)
         topLeft.addView(liveLabel)
+        contextStatus = TextView(context).apply {
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+            setTextColor(color(R.color.ui_shell_accent))
+            setPadding(0, 0, dp(10), 0)
+            maxWidth = dp(144)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.START
+            visibility = View.GONE
+        }
+        topLeft.addView(contextStatus)
         topLeft.addView(exitButton)
         playtestOverlay.addView(topLeft, FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
@@ -1445,24 +1227,6 @@ class CrownFloatingToolbarController(
             isClickable = true
             isFocusable = true
             setOnClickListener { onClick() }
-        }
-    }
-
-    private fun createToggleRow(label: String, toggle: SwitchCompat): LinearLayout {
-        return LinearLayout(context).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            isClickable = true
-            setOnClickListener { toggle.isChecked = !toggle.isChecked }
-            val tv = TextView(context).apply {
-                text = label
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
-                setTextColor(color(R.color.crown_text_primary))
-            }
-            toggle.minimumWidth = dp(56)
-            toggle.minimumHeight = dp(40)
-            addView(tv, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-            addView(toggle)
         }
     }
 

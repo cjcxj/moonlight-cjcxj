@@ -290,6 +290,60 @@ class CrownInspectorPersistenceTest {
     }
 
     @Test
+    fun originalCopyActionsKeepSwitchComboAndTrackpadFields() {
+        val templates = listOf(
+            DigitalSwitchButton.getInitialInfo().apply {
+                put(Element.COLUMN_STRING_ELEMENT_VALUE, "k60")
+            } to R.id.page_digital_switch_button_copy,
+            DigitalCombineButton.getInitialInfo().apply {
+                put(Element.COLUMN_STRING_ELEMENT_VALUE, "k59")
+                put(Element.COLUMN_STRING_ELEMENT_UP_VALUE, "k31")
+                put(Element.COLUMN_STRING_ELEMENT_DOWN_VALUE, "k32")
+                put(Element.COLUMN_STRING_ELEMENT_LEFT_VALUE, "m1")
+                put(Element.COLUMN_STRING_ELEMENT_RIGHT_VALUE, "k33")
+            } to R.id.page_digital_combine_button_copy,
+            DigitalMovableButton.getInitialInfo().apply {
+                put(Element.COLUMN_INT_ELEMENT_SENSE, 123)
+                put(Element.COLUMN_STRING_EXTRA_ATTRIBUTES, """{"isTrackpadMode":true,"custom":"keep"}""")
+            } to R.id.page_digital_movable_button_copy
+        ).associateBy { newElementId() }
+        withEditor(seed = { db, profile ->
+            templates.forEach { (id, pair) ->
+                insertElement(db, profile, id, pair.first) {
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 300)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 260)
+                    put(Element.COLUMN_INT_ELEMENT_WIDTH, 120)
+                    put(Element.COLUMN_INT_ELEMENT_HEIGHT, 110)
+                    put(Element.COLUMN_INT_ELEMENT_LAYER, 42)
+                }
+            }
+        }) { scenario, db, profile ->
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                for ((id, pair) in templates) {
+                    val (template, action) = pair
+                    val source = requireNotNull(ctrl.findElementById(id))
+                    val before = db.queryAllElementIds(profile).toSet()
+                    // Exercise the per-control action before the workbench promotes its shared footer.
+                    assertTrue(source.getInfoPage().findViewById<View>(action).performClick())
+                    val copyId = (db.queryAllElementIds(profile).toSet() - before).single()
+                    val row = db.queryAllElementAttributes(profile, copyId)
+                    val original = db.queryAllElementAttributes(profile, id)
+                    for (column in template.keySet() - setOf(Element.COLUMN_INT_ELEMENT_CENTRAL_X, Element.COLUMN_STRING_EXTRA_ATTRIBUTES)) {
+                        assertEquals("${source.javaClass.simpleName} $column", original[column], row[column])
+                    }
+                    assertEquals(420L, row[Element.COLUMN_INT_ELEMENT_CENTRAL_X])
+                    if (source is DigitalMovableButton) {
+                        val extras = JSONObject(row[Element.COLUMN_STRING_EXTRA_ATTRIBUTES] as String)
+                        assertTrue(extras.getBoolean("isTrackpadMode"))
+                        assertEquals("keep", extras.getString("custom"))
+                    }
+                }
+            }
+        }
+    }
+
+    @Test
     fun inspectorCopyPreservesExtrasAndClosesTheOldPage() {
         val sourceId = newElementId()
         withEditor(

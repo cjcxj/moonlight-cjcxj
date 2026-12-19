@@ -1,0 +1,65 @@
+// Host-side replay of plain A/W/Q only. No platform keyboard or asynchronous repeats.
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <memory>
+#include <unordered_map>
+
+using key_press_id_t = uint32_t;
+struct Packet { struct { uint32_t magic; } header; uint8_t flags; uint16_t keyCode; uint8_t modifiers; };
+using PNV_KEYBOARD_PACKET = Packet*;
+constexpr int KEY_UP_EVENT_MAGIC = 4, MODIFIER_SHIFT = 1, MODIFIER_CTRL = 2, MODIFIER_ALT = 4,
+              MODIFIER_EXTENDED = 16, VKEY_SHIFT = 16, VKEY_CONTROL = 17, VKEY_MENU = 18;
+namespace config {
+    struct {
+        bool keyboard = true, key_rightalt_to_key_win = false;
+        std::unordered_map<short, short> keybindings;
+        std::chrono::milliseconds key_repeat_delay{0};
+    } input;
+}
+namespace util::endian { uint32_t little(uint32_t v) { return v; } }
+struct input_t {
+    enum { SHIFT = 1, CTRL = 2, ALT = 4, SHORTCUT = 7 };
+    int shortcutFlags = 0;
+    struct { bool left_pressed = false, right_pressed = false; } alt_keys;
+    void *mouse_left_button_timeout = nullptr;
+};
+struct Pool {
+    void cancel(void*) {}
+    template<class F> void push(F fn, const std::shared_ptr<input_t>& input) { fn(input); }
+    struct Task { void* task_id; };
+    template<class... Args> Task pushDelayed(Args...) { std::abort(); }
+} task_pool;
+void* key_press_repeat_id = nullptr;
+void repeat_key() { std::abort(); }
+void update_modifier_state(input_t&, short, bool) {}
+void update_shortcutFlags(input_t&, short, bool) {}
+bool is_modifier(short) { return false; }
+int apply_shortcut(short) { std::abort(); }
+void reset_mouse_buttons() {}
+void reset_gamepads(const std::shared_ptr<input_t>&) {}
+void emit_keyboard_update(uint16_t key, bool release, uint8_t, bool = false) {
+    std::printf("%c%c ", key, release ? '-' : '+');
+}
+
+// SUNSHINE_INPUT
+
+int main() {
+    auto input = std::make_shared<input_t>();
+    int action, vk, modifiers, flags;
+    while (std::scanf("%d%d%d%d", &action, &vk, &modifiers, &flags) == 4) {
+        if (action == 0) {
+            std::printf("reset ");
+            reset(input);
+            for (const auto &[id, state] : key_press) if (state.pressed) return 2;
+            std::printf("idle ");
+            continue;
+        }
+        if ((action != 3 && action != 4) || (vk != 'A' && vk != 'W' && vk != 'Q') || modifiers != 0) return 3;
+        Packet p{{uint32_t(action)}, uint8_t(flags), uint16_t(vk), uint8_t(modifiers)};
+        passthrough(input, &p);
+    }
+    for (const auto &[id, state] : key_press) if (state.pressed) return 4;
+    std::puts("idle");
+}

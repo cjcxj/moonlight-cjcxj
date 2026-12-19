@@ -252,6 +252,24 @@ class SuperConfigDatabaseHelper(context: Context?) :
             check(rows == 1) { "Expected one Crown element to restore, found $rows" }
         }
 
+    /** Replaces only extra_attributes for a batch of elements in one transaction. */
+    internal fun updateElementExtraAttributes(configId: Long, updates: Map<Long, String>): Boolean {
+        if (updates.isEmpty()) return true
+        return writeConfigTransaction {
+            check(configExists(configId)) { "Crown config no longer exists" }
+            for ((elementId, extraAttributes) in updates) {
+                val values = ContentValues().apply {
+                    put(Element.COLUMN_STRING_EXTRA_ATTRIBUTES, extraAttributes)
+                }
+                val rows = writableDataBase.update(
+                    "element", values, "config_id = ? AND element_id = ?",
+                    arrayOf(configId.toString(), elementId.toString())
+                )
+                check(rows == 1) { "Expected one Crown element to update, found $rows" }
+            }
+        }
+    }
+
     internal fun restoreElements(configId: Long, rows: List<ContentValues>): Boolean =
         writeConfigTransaction {
             check(configExists(configId))

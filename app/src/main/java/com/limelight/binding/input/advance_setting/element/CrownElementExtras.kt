@@ -11,6 +11,8 @@ import com.google.gson.reflect.TypeToken
  */
 internal class CrownElementExtras(rawJson: String?) {
     private val map: MutableMap<String, Any> = parse(rawJson)
+    // Surface and label drawing read the same immutable settings on every frame.
+    private var materialParams: CrownMaterialParams? = null
 
     private fun parse(raw: String?): MutableMap<String, Any> {
         if (raw.isNullOrBlank()) return mutableMapOf()
@@ -46,6 +48,7 @@ internal class CrownElementExtras(rawJson: String?) {
     }
 
     fun set(key: String, value: Any?) {
+        materialParams = null
         if (value == null) map.remove(key) else map[key] = value
     }
 
@@ -56,6 +59,7 @@ internal class CrownElementExtras(rawJson: String?) {
     fun mergeJson(rawJson: String?) {
         if (rawJson.isNullOrBlank()) return
         map.putAll(parse(rawJson))
+        materialParams = null
     }
 
     fun materialPresetId(): String? =
@@ -66,13 +70,14 @@ internal class CrownElementExtras(rawJson: String?) {
     }
 
     fun getMaterialParams(): CrownMaterialParams =
-        CrownMaterialParams.fromExtras { key -> map[key] }
+        materialParams ?: CrownMaterialParams.fromMap(map).also { materialParams = it }
 
     fun setMaterialParams(params: CrownMaterialParams) {
         val normalized = params.normalize()
         for ((key, value) in normalized.toExtras()) {
             set(key, value)
         }
+        materialParams = normalized
     }
 
     fun iconId(): String? = getString(Element.CROWN_EXTRA_ICON)

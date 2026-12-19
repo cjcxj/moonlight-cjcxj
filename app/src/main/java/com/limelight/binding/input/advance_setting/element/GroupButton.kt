@@ -134,8 +134,10 @@ class GroupButton(attributesMap: Map<String, Any>,
     private var resizeXBorder = true
     private var resizeYBorder = true
 
-    private var timerLongClickTimeout = 250L
-    private val longClickRunnable = Runnable { onLongClickCallback() }
+    private val longClickRunnable = CrownLongPress(
+        elementController.getHandler(),
+        250L
+    ) { onLongClickCallback() }
     private val paintBorder = Paint()
     private val paintBackground = Paint()
     private val paintText = Paint()
@@ -320,8 +322,7 @@ class GroupButton(attributesMap: Map<String, Any>,
     private fun onClickCallback() {
         // notify listenersbuttonListener.onClick();
         listener!!.onClick()
-        elementController.getHandler().removeCallbacks(longClickRunnable)
-        elementController.getHandler().postDelayed(longClickRunnable, timerLongClickTimeout)
+        longClickRunnable.arm()
     }
 
     private fun onLongClickCallback() {
@@ -343,11 +344,11 @@ class GroupButton(attributesMap: Map<String, Any>,
         // notify listeners
         listener!!.onRelease()
         // We may be called for a release without a prior click
-        elementController.getHandler().removeCallbacks(longClickRunnable)
+        longClickRunnable.cancel()
     }
 
     override fun releaseLatchedInput() {
-        elementController.getHandler().removeCallbacks(longClickRunnable)
+        longClickRunnable.cancel()
         if (movable && childPositionAttributeFollow) childElementList.forEach { it.alpha = 1f }
         movable = false
         isPressed = false

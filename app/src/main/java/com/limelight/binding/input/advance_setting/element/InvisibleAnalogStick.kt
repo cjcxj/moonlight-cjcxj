@@ -47,7 +47,7 @@ class InvisibleAnalogStick(attributesMap: Map<String, Any>,
         /**
          * time frame for a double click
          */
-        const val timeoutDoubleClick = 350L
+        const val timeoutDoubleClick = CrownStickTapTracker.DOUBLE_TAP_TIMEOUT_MS
 
         /**
          * touch down time until the deadzone is lifted to allow precise movements with the analog sticks
@@ -149,14 +149,6 @@ class InvisibleAnalogStick(attributesMap: Map<String, Any>,
     }
 
     /**
-     * Click type states.
-     */
-    private enum class CLICK_STATE {
-        SINGLE,
-        DOUBLE
-    }
-
-    /**
      * configuration if the analog stick should be displayed as circle or square
      */
     private val circle_stick = true // TODO: implement square sick for simulations
@@ -216,11 +208,10 @@ class InvisibleAnalogStick(attributesMap: Map<String, Any>,
     private val rect = RectF()
 
     private var stick_state = InvisibleAnalogStick.STICK_STATE.NO_MOVEMENT
-    private var click_state = InvisibleAnalogStick.CLICK_STATE.SINGLE
 
     private var listener: InvisibleAnalogStickListener? = null
     private val listeners = ArrayList<InvisibleAnalogStickListener>()
-    private var timeLastClick: Long = 0
+    private val tapTracker = CrownStickTapTracker()
 
     init {
         // reset stick position
@@ -257,7 +248,9 @@ class InvisibleAnalogStick(attributesMap: Map<String, Any>,
         value = attributesMap.get(COLUMN_STRING_ELEMENT_VALUE) as String?
         middleValue = attributesMap.get(COLUMN_STRING_ELEMENT_MIDDLE_VALUE) as String?
         valueSendHandler = controller.getSendEventHandler(value)
-        middleValueSendHandler = controller.getSendEventHandler(middleValue)
+        middleValueSendHandler = controller.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_MIDDLE_VALUE, middleValue
+        )
 
         listener = object : InvisibleAnalogStickListener {
             override fun onMovement(x: Float, y: Float) {
@@ -563,7 +556,7 @@ class InvisibleAnalogStick(attributesMap: Map<String, Any>,
         // We also release the deadzone if the user keeps the stick pressed for a bit to allow
         // them to make precise movements.
         stick_state = if (stick_state === InvisibleAnalogStick.STICK_STATE.MOVED_ACTIVE ||
-            eventTime - timeLastClick > timeoutDeadzone ||
+            eventTime - tapTracker.lastDownTime > timeoutDeadzone ||
             movement_radius > radius_dead_zone
         ) InvisibleAnalogStick.STICK_STATE.MOVED_ACTIVE else InvisibleAnalogStick.STICK_STATE.MOVED_IN_DEAD_ZONE
 
@@ -575,7 +568,7 @@ class InvisibleAnalogStick(attributesMap: Map<String, Any>,
 
     override fun releaseLatchedInput() {
         isPressed = false
-        timeLastClick = 0L
+        tapTracker.reset()
         stick_state = STICK_STATE.NO_MOVEMENT
         invalidate()
     }
@@ -588,8 +581,6 @@ class InvisibleAnalogStick(attributesMap: Map<String, Any>,
             circleCenterY = event.y
             invalidate()
         }
-        // save last click state
-        val lastClickState = click_state
 
         // get absolute way for each axis
         relative_x = -(circleCenterX - event.x)
@@ -611,30 +602,27 @@ class InvisibleAnalogStick(attributesMap: Map<String, Any>,
         when (event.actionMasked) {
             // down event (touch event)
             MotionEvent.ACTION_DOWN -> {
+                val epoch = elementController.contextEpoch
                 // set to dead zoned, will be corrected in update position if necessary
                 stick_state = InvisibleAnalogStick.STICK_STATE.MOVED_IN_DEAD_ZONE
                 // check for double click
-                if (timeLastClick > 0L && lastClickState === InvisibleAnalogStick.CLICK_STATE.SINGLE &&
-                    event.eventTime - timeLastClick <= timeoutDoubleClick
-                ) {
-                    click_state = InvisibleAnalogStick.CLICK_STATE.DOUBLE
+                if (tapTracker.onDown(event.eventTime)) {
                     notifyOnDoubleClick()
                 } else {
-                    click_state = InvisibleAnalogStick.CLICK_STATE.SINGLE
                     notifyOnClick()
                 }
                 // reset last click timestamp
-                if (elementController.getMode() !== ElementController.Mode.Normal) {
+                if (elementController.getMode() !== ElementController.Mode.Normal ||
+                    elementController.contextEpoch != epoch) {
                     releaseLatchedInput()
                     return true
                 }
-                timeLastClick = event.eventTime
                 // set item pressed and update
                 isPressed = true
             }
             // up event (revoke touch)
             MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_UP -> {
-                if (event.actionMasked == MotionEvent.ACTION_CANCEL) timeLastClick = 0L
+                if (event.actionMasked == MotionEvent.ACTION_CANCEL) tapTracker.reset()
                 isPressed = false
             }
         }
@@ -662,7 +650,9 @@ class InvisibleAnalogStick(attributesMap: Map<String, Any>,
 
     fun setElementMiddleValue(middleValue: String?) {
         this.middleValue = middleValue
-        middleValueSendHandler = elementController.getSendEventHandler(middleValue)
+        middleValueSendHandler = elementController.contextHandler(
+            this, Element.COLUMN_STRING_ELEMENT_MIDDLE_VALUE, middleValue
+        )
     }
 
     private fun updateStickGeometry() {

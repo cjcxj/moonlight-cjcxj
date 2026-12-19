@@ -378,14 +378,36 @@ class CrownEditorGestureTest {
             dropScreenY = canvasLocation[1] + dropLocalY.toFloat()
         }
 
-        val downTime = SystemClock.uptimeMillis()
-        injectMotion(downTime, downTime, MotionEvent.ACTION_DOWN, startX, startY)
-        SystemClock.sleep(32L)
         val firstMoveX = startX + (touchSlop * 2f + 8f * density)
-        injectTouch(downTime, MotionEvent.ACTION_MOVE, firstMoveX, startY)
-        waitFor(scenario, "Dragging the add card did not start system drag", 3000L) { activity ->
-            !chromeShown(activity)
+        fun startDrag(): Long {
+            val downTime = SystemClock.uptimeMillis()
+            injectMotion(downTime, downTime, MotionEvent.ACTION_DOWN, startX, startY)
+            SystemClock.sleep(32L)
+            injectTouch(downTime, MotionEvent.ACTION_MOVE, firstMoveX, startY)
+            waitFor(scenario, "Dragging the add card did not start system drag", 3000L) { activity ->
+                !chromeShown(activity)
+            }
+            return downTime
         }
+        if (android.os.Build.VERSION.SDK_INT >= 24) {
+            startDrag()
+            // Once Android owns the drag, its input receiver can translate a raw
+            // touch CANCEL into DROP. Cancel the drag through its originating view.
+            scenario.onActivity { activity ->
+                activity.findViewById<View>(R.id.page_edit_add_digital_common_button).cancelDragAndDrop()
+            }
+            waitFor(scenario, "Cancelled drag did not restore the drawer and toolbar") { activity ->
+                chromeShown(activity) && controllerOf(activity).superPagesController.chromeAlpha > 0.99f
+            }
+            // ACTION_DRAG_ENDED has already removed the receiving input window.
+            // A second terminal touch would target a window that no longer exists.
+            scenario.onActivity { activity ->
+                assertEquals(1, elements(activity).size)
+                assertFalse(controllerOf(activity).canUndo())
+            }
+            assertEquals(setOf(1L), db.queryAllElementIds(profile).toSet())
+        }
+        val downTime = startDrag()
         val steps = 10
         for (step in 1..steps) {
             val fraction = step.toFloat() / steps
