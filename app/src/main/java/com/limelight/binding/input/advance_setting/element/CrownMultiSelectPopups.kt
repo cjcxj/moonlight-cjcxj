@@ -26,6 +26,7 @@ internal class CrownMultiSelectPopups(
     private val onFocusPopover: (ViewGroup, View?) -> Unit,
     private val onClearPopoverFocus: () -> View?,
     private val onRestorePopoverFocus: (View?) -> Unit,
+    private val onToggleNudge: (View?) -> Unit,
     private val createTextChip: (String, () -> Unit) -> TextView,
     @Suppress("unused")
     private val createIconTextChip: (Int, String, Boolean, () -> Unit) -> LinearLayout,
@@ -34,6 +35,7 @@ internal class CrownMultiSelectPopups(
     private var built = false
     private var scroller: HorizontalScrollView? = null
     private var countChip: TextView? = null
+    private lateinit var multiMoveChip: TextView
 
     private lateinit var multiOpacitySeek: SeekBar
     private lateinit var multiOpacityLabel: TextView
@@ -91,6 +93,10 @@ internal class CrownMultiSelectPopups(
         bar.addView(createTextChip(context.getString(R.string.crown_multi_popup_align) + " ▴") {
             toggleMultiPopup(multiAlignPopup, bar.findFocus())
         }, chipMarginParams())
+        multiMoveChip = createTextChip(context.getString(R.string.crown_ctx_nudge)) {
+            onToggleNudge(bar.findFocus())
+        }
+        bar.addView(multiMoveChip, chipMarginParams())
         bar.addView(createTextChip(context.getString(R.string.crown_multi_popup_size) + " ▴") {
             toggleMultiPopup(multiSizePopup, bar.findFocus())
         }, chipMarginParams())
@@ -152,6 +158,13 @@ internal class CrownMultiSelectPopups(
             multiSizePopup.visibility == View.VISIBLE ||
             multiAppearancePopup.visibility == View.VISIBLE ||
             multiFillPopup.visibility == View.VISIBLE
+    }
+
+    fun setMoveActive(active: Boolean) {
+        if (!built || !::multiMoveChip.isInitialized) return
+        multiMoveChip.setBackgroundResource(
+            if (active) R.drawable.crown_chip_selected_bg else R.drawable.crown_chip_bg
+        )
     }
 
     fun hideAll() {

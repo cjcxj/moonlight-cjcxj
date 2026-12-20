@@ -21,29 +21,48 @@ internal class CrownMultiSelectOps(
     private val refreshToolbar: () -> Unit
 ) {
 
+    private fun geometryEditableSelection(notify: Boolean = true): List<Element> =
+        filterEditableSelection(notify, elementController.layerEditPolicy::filterGeometryEditable)
+
+    private fun appearanceEditableSelection(notify: Boolean = true): List<Element> =
+        filterEditableSelection(notify, elementController.layerEditPolicy::filterAppearanceEditable)
+
+    private fun filterEditableSelection(
+        notify: Boolean,
+        filter: (Iterable<Element>) -> List<Element>
+    ): List<Element> {
+        val current = multiSelectionProvider()
+        if (current.isEmpty()) return emptyList()
+        val filtered = filter(current)
+        if (filtered.isEmpty() && notify) {
+            elementController.showToast(CrownLayerEditPolicy.INHERITED_LOCK_HINT)
+        }
+        return filtered
+    }
+
     fun alignMultiSelectionLeft() {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = geometryEditableSelection()
         if (multiSelection.size < 2) return
         val left = multiSelection.minOf { it.getElementCentralX() - it.getElementWidth() / 2 }
         moveSelectedElements(multiSelection) { el -> Pair(left + el.getElementWidth() / 2, el.getElementCentralY()) }
     }
 
     fun alignMultiSelectionBottom() {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = geometryEditableSelection()
         if (multiSelection.size < 2) return
         val bottom = multiSelection.maxOf { it.getElementCentralY() + (it.getElementHeight() + 1) / 2 }
         moveSelectedElements(multiSelection) { el -> Pair(el.getElementCentralX(), bottom - (el.getElementHeight() + 1) / 2) }
     }
 
     fun alignMultiSelectionTop() {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = geometryEditableSelection()
         if (multiSelection.size < 2) return
         val top = multiSelection.minOf { it.getElementCentralY() - it.getElementHeight() / 2 }
         moveSelectedElements(multiSelection) { el -> Pair(el.getElementCentralX(), top + el.getElementHeight() / 2) }
     }
 
     fun alignMultiSelectionRight() {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = geometryEditableSelection()
         if (multiSelection.size < 2) return
         val right = multiSelection.maxOf { it.getElementCentralX() + (it.getElementWidth() + 1) / 2 }
         moveSelectedElements(multiSelection) { el -> Pair(right - (el.getElementWidth() + 1) / 2, el.getElementCentralY()) }
@@ -54,7 +73,7 @@ internal class CrownMultiSelectOps(
     fun distributeMultiSelectionVertically() = distributeMultiSelection(horizontal = false)
 
     private fun distributeMultiSelection(horizontal: Boolean) {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = geometryEditableSelection()
         if (multiSelection.size < 3) return
         fun center(el: Element) = if (horizontal) el.getElementCentralX() else el.getElementCentralY()
         val sorted = multiSelection.sortedBy(::center)
@@ -68,7 +87,7 @@ internal class CrownMultiSelectOps(
     }
 
     fun mirrorMultiSelectionHorizontally() {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = geometryEditableSelection()
         if (multiSelection.isEmpty()) return
         val canvasW = elementsLayout.width.takeIf { it > 0 } ?: context.resources.displayMetrics.widthPixels
         val byId = multiSelection.associateBy { it.elementId }
@@ -80,7 +99,7 @@ internal class CrownMultiSelectOps(
         }
     }
 
-    private fun moveSelectedElements(multiSelection: MutableSet<Element>, position: (Element) -> Pair<Int, Int>) =
+    private fun moveSelectedElements(multiSelection: List<Element>, position: (Element) -> Pair<Int, Int>) =
         applyLayoutPositions(multiSelection.associateWith(position))
 
     private fun batchItem(el: Element): CrownBatchOps.Item? {
@@ -89,12 +108,40 @@ internal class CrownMultiSelectOps(
             el.getElementWidth(), el.getElementHeight())
     }
 
-    private fun applyLayoutPositions(targets: Map<Element, Pair<Int, Int>>): Boolean {
-        if (targets.isEmpty()) return false
-        val db = controllerManager.superConfigDatabaseHelper ?: return false
-        val before = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
+    fun nudgeMultiSelection(
+        dx: Int,
+        dy: Int,
+        recordHistory: Boolean = true,
+        deferPersist: Boolean = false,
+        onMoved: ((Element) -> Unit)? = null
+    ): Boolean {
+        val multiSelection = geometryEditableSelection(notify = recordHistory)
+        if (multiSelection.isEmpty()) return false
+        if (dx == 0 && dy == 0) return false
+        val targets = multiSelection.associateWith { el ->
+            Pair(el.getElementCentralX() + dx, el.getElementCentralY() + dy)
+        }
+        return applyLayoutPositions(targets, recordHistory, deferPersist, onMoved)
+    }
+
+    private fun applyLayoutPositions(
+        targets: Map<Element, Pair<Int, Int>>,
+        recordHistory: Boolean = true,
+        deferPersist: Boolean = false,
+        onMoved: ((Element) -> Unit)? = null
+    ): Boolean {
+        val validTargets = targets.filterKeys(elementController.layerEditPolicy::canEditGeometry)
+        if (validTargets.isEmpty()) return false
+        val db = if (recordHistory) {
+            controllerManager.superConfigDatabaseHelper ?: return false
+        } else {
+            null
+        }
+        val before = db?.let { historyManager.captureConfigSnapshot(it, currentConfigIdProvider()) }
         val visited = HashSet<Element>()
+        var movedAny = false
         fun move(el: Element, x: Int, y: Int) {
+            if (!elementController.layerEditPolicy.canEditGeometry(el)) return
             if (!visited.add(el)) return
             val oldX = el.getElementCentralX()
             val oldY = el.getElementCentralY()
@@ -102,25 +149,34 @@ internal class CrownMultiSelectOps(
             val dx = el.getElementCentralX() - oldX
             val dy = el.getElementCentralY() - oldY
             if (dx == 0 && dy == 0) return
-            el.updatePage()
-            el.save()
-            el.persistCrownLayoutExtras()
+            movedAny = true
+            if (deferPersist) {
+                onMoved?.invoke(el)
+            } else {
+                el.updatePage()
+                el.save()
+                el.persistCrownLayoutExtras()
+            }
             (el as? GroupButton)?.positionFollowers()?.forEach { child ->
+                if (!elementController.layerEditPolicy.canEditGeometry(child)) return@forEach
                 // A selected child has its own target. Apply that target exactly once.
-                if (child !in targets) move(child, child.getElementCentralX() + dx, child.getElementCentralY() + dy)
+                if (child !in validTargets) move(child, child.getElementCentralX() + dx, child.getElementCentralY() + dy)
             }
         }
-        for ((el, position) in targets) move(el, position.first, position.second)
-        val after = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
-        historyManager.commitFullConfig(before, after, selectedElementProvider()?.elementId)
-        refreshToolbar()
+        for ((el, position) in validTargets) move(el, position.first, position.second)
+        if (!movedAny) return false
+        if (db != null && before != null) {
+            val after = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
+            historyManager.commitFullConfig(before, after, selectedElementProvider()?.elementId)
+            refreshToolbar()
+        }
         return true
     }
 
     fun unifyMultiSelectionOpacity() {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = appearanceEditableSelection()
         if (multiSelection.size < 2) return
-        val reference = selectedElementProvider()?.getOverallOpacityPercent()
+        val reference = selectedElementProvider()?.takeIf { it in multiSelection }?.getOverallOpacityPercent()
             ?: multiSelection.firstOrNull()?.getOverallOpacityPercent()
             ?: 100
         val db = controllerManager.superConfigDatabaseHelper ?: return
@@ -136,7 +192,7 @@ internal class CrownMultiSelectOps(
     }
 
     fun scaleMultiSelectionBy(factor: Float) {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = appearanceEditableSelection()
         if (multiSelection.isEmpty()) return
         val db = controllerManager.superConfigDatabaseHelper ?: return
         val before = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
@@ -185,28 +241,80 @@ internal class CrownMultiSelectOps(
         val multiSelection = multiSelectionProvider()
         if (multiSelection.isEmpty()) return
         val db = controllerManager.superConfigDatabaseHelper ?: return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
-        val targets = multiSelection.toList()
+        val targets = multiSelection.filter { it.visibility == android.view.View.VISIBLE }
         multiSelection.clear()
+        if (targets.isEmpty()) {
+            refreshToolbar()
+            return
+        }
+        val before = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
         val selected = selectedElementProvider()
         if (selected != null && targets.contains(selected)) {
             setSelectedElement(null)
         }
-        for (el in targets) {
-            controllerManager.superPagesController?.let { pages ->
-                if (pages.pageNow === el.getInfoPage()) {
-                    pages.openNewPage(pages.pageNull)
+        val session = elementController.contexts
+        val editingLayer = session.editingLayerId
+        var updatedModel = session.model
+        var hiddenCount = 0
+        val deletedIds = LinkedHashSet<Long>()
+        val eligibleTargets = targets.filter { el ->
+            val ownerLayer = el.elementId?.let { updatedModel.ownerLayer(it) }.orEmpty()
+            ownerLayer.isEmpty() || ownerLayer == editingLayer
+        }
+        val partition = elementController.layerEditPolicy.partitionForDelete(eligibleTargets)
+        try {
+            for (el in partition.toHide) {
+                controllerManager.superPagesController?.let { pages ->
+                    if (pages.pageNow === el.getInfoPage()) {
+                        pages.openNewPage(pages.pageNull)
+                    }
                 }
+                val id = el.elementId ?: continue
+                updatedModel = updatedModel.setHiddenInLayer(id, session.setId, editingLayer, true)
+                hiddenCount++
             }
-            elementController.deleteElement(el)
+            for (el in partition.toDelete) {
+                controllerManager.superPagesController?.let { pages ->
+                    if (pages.pageNow === el.getInfoPage()) {
+                        pages.openNewPage(pages.pageNull)
+                    }
+                }
+                el.elementId?.let { deletedIds.add(it) }
+                elementController.deleteElement(el)
+            }
+        } catch (_: Exception) {
+            rollbackMultiDelete(db, before)
+            return
+        }
+        if (deletedIds.isNotEmpty()) updatedModel = updatedModel.removeElements(deletedIds)
+        if (hiddenCount > 0 && !session.saveWithoutHistory(updatedModel, allowEmptyRows = true)) {
+            rollbackMultiDelete(db, before)
+            return
         }
         val after = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
         historyManager.commitFullConfig(before, after, null)
         refreshToolbar()
+        if (hiddenCount > 0) {
+            elementController.showToast("已在当前按键层隐藏 $hiddenCount 个基础按键")
+        }
+    }
+
+    private fun rollbackMultiDelete(
+        db: com.limelight.binding.input.advance_setting.sqlite.SuperConfigDatabaseHelper,
+        before: List<ContentValues>
+    ) {
+        val configId = currentConfigIdProvider()
+        try {
+            db.restoreElements(configId, before)
+        } catch (_: Exception) {
+        }
+        elementController.loadAllElement(configId)
+        elementController.showToast("删除失败，已恢复")
+        refreshToolbar()
     }
 
     fun centerMultiSelectionHorizontally() {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = geometryEditableSelection()
         if (multiSelection.size < 2) return
         val db = controllerManager.superConfigDatabaseHelper ?: return
         val canvasW = elementsLayout.width.takeIf { it > 0 } ?: context.resources.displayMetrics.widthPixels
@@ -227,7 +335,7 @@ internal class CrownMultiSelectOps(
     }
 
     fun centerMultiSelectionVertically() {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = geometryEditableSelection()
         if (multiSelection.size < 2) return
         val db = controllerManager.superConfigDatabaseHelper ?: return
         val canvasH = elementsLayout.height.takeIf { it > 0 } ?: context.resources.displayMetrics.heightPixels
@@ -259,7 +367,8 @@ internal class CrownMultiSelectOps(
     }
 
     fun previewMultiSelectionOpacity(percent: Int) {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = appearanceEditableSelection()
+        if (multiSelection.isEmpty()) return
         val p = percent.coerceIn(10, 100)
         for (el in multiSelection) {
             el.setOverallOpacityPercent(p)
@@ -269,7 +378,8 @@ internal class CrownMultiSelectOps(
 
     fun commitMultiBatch(before: List<ContentValues>?) {
         if (before == null) return
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = appearanceEditableSelection()
+        if (multiSelection.isEmpty()) return
         val db = controllerManager.superConfigDatabaseHelper ?: return
         for (el in multiSelection) {
             el.updatePage()
@@ -282,13 +392,15 @@ internal class CrownMultiSelectOps(
     }
 
     fun setMultiSelectionOpacity(percent: Int) {
+        if (multiSelectionProvider().isEmpty()) return
+        if (appearanceEditableSelection().isEmpty()) return
         val before = beginMultiBatch() ?: return
         previewMultiSelectionOpacity(percent)
         commitMultiBatch(before)
     }
 
     fun applyRadiusPresetToMultiSelection(preset: Int) {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = appearanceEditableSelection()
         if (multiSelection.isEmpty()) return
         val db = controllerManager.superConfigDatabaseHelper ?: return
         val before = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
@@ -304,7 +416,7 @@ internal class CrownMultiSelectOps(
     }
 
     fun applyContentModeToMultiSelection(mode: Int) {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = appearanceEditableSelection()
         if (multiSelection.isEmpty()) return
         val db = controllerManager.superConfigDatabaseHelper ?: return
         val before = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
@@ -330,7 +442,7 @@ internal class CrownMultiSelectOps(
     }
 
     fun applyAnchorStyleToMultiSelection() {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = appearanceEditableSelection()
         if (multiSelection.isEmpty()) return
         val anchor = selectedElementProvider()?.takeIf { multiSelection.contains(it) } ?: multiSelection.firstOrNull() ?: return
         val style = anchor.getCrownStyle() ?: return
@@ -354,6 +466,10 @@ internal class CrownMultiSelectOps(
 
     fun applyMaterialThemeToSelected(theme: CrownMaterialTheme) {
         val el = selectedElementProvider() ?: return
+        if (!elementController.layerEditPolicy.canEditAppearance(el)) {
+            elementController.showToast(CrownLayerEditPolicy.INHERITED_LOCK_HINT)
+            return
+        }
         if (!theme.supports(el.elementType)) return
         val before = elementController.captureSnapshot(el)
         elementController.applyThemeToElement(el, theme)
@@ -363,7 +479,7 @@ internal class CrownMultiSelectOps(
     }
 
     fun applyMaterialThemeToSelection(theme: CrownMaterialTheme) {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = appearanceEditableSelection()
         if (multiSelection.isEmpty()) return
         val db = controllerManager.superConfigDatabaseHelper ?: return
         val before = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
@@ -378,7 +494,6 @@ internal class CrownMultiSelectOps(
         val multiSelection = multiSelectionProvider()
         if (multiSelection.isEmpty() || entries.isEmpty()) return
         val db = controllerManager.superConfigDatabaseHelper ?: return
-        val before = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
         val items = multiSelection.mapNotNull { el ->
             val id = el.elementId ?: return@mapNotNull null
             CrownBatchOps.Item(
@@ -392,39 +507,63 @@ internal class CrownMultiSelectOps(
         val session = elementController.contexts
         val slot = Element.COLUMN_STRING_ELEMENT_VALUE
         val set = session.setId
-        if (session.model.sets.first().id != set || orderedIds.any { session.model.get(it, set, "", slot) != null }) {
-            var updated = session.model
-            var count = 0
+        val layerId = session.editingLayerId
+        val model = session.model
+        val targets = ArrayList<Triple<Long, String, String>>()
+        var assigned = 0
+        for (id in orderedIds) {
+            val el = byId[id] ?: continue
+            if (slot !in contextSlots(el)) continue
+            val (tag, label) = entries[assigned % entries.size]
+            assigned++
+            targets.add(Triple(id, tag, label))
+        }
+        if (targets.isEmpty()) return
+        fun needsOverride(id: Long): Boolean {
+            val isLayerOwned = layerId.isNotEmpty() && model.ownerLayer(id) == layerId
+            return (layerId.isNotEmpty() && !isLayerOwned) ||
+                model.sets.first().id != set || model.get(id, set, "", slot) != null
+        }
+        val overrideTargets = targets.filter { needsOverride(it.first) }
+        val rawTargets = targets.filterNot { needsOverride(it.first) }
+        var count = 0
+        if (overrideTargets.isNotEmpty() ||
+            (layerId.isNotEmpty() && rawTargets.any { model.get(it.first, set, layerId, slot) != null })) {
+            var updated = model
             try {
-                for (id in orderedIds) {
-                    if (slot !in contextSlots(byId.getValue(id))) continue
-                    val (tag, label) = entries[count % entries.size]
-                    updated = updated.bind(id, set, "", slot, CrownOverride(tag, label))
-                    count++
+                for ((id, _, _) in rawTargets) {
+                    if (layerId.isNotEmpty() && updated.get(id, set, layerId, slot) != null) {
+                        updated = updated.bind(id, set, layerId, slot, null)
+                    }
+                }
+                for ((id, tag, label) in overrideTargets) {
+                    val storedLabel = if (CrownContexts.parseLayerAction(tag) != null) "" else label
+                    updated = updated.bind(id, set, layerId, slot, CrownOverride(tag, storedLabel))
                 }
             } catch (error: IllegalArgumentException) {
                 elementController.showToast(error.message ?: "无法绑定此动作")
                 return
             }
-            if (count > 0 && session.save(updated)) {
-                elementController.showToast(context.getString(R.string.crown_multi_fill_applied, count))
+            if (updated != model && !session.save(updated)) return
+            count += overrideTargets.size
+        }
+        if (rawTargets.isNotEmpty()) {
+            val rawBefore = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
+            for ((id, tag, label) in rawTargets) {
+                val el = byId[id] ?: continue
+                el.bindPrimaryKey(tag, label)
+                applySmartBindIcon(el, tag, label)
+                el.updatePage()
+                el.save()
+                count++
             }
-            return
+            val rawAfter = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
+            historyManager.commitFullConfig(rawBefore, rawAfter, selectedElementProvider()?.elementId)
+            refreshToolbar()
         }
-        var filled = 0
-        orderedIds.forEachIndexed { index, id ->
-            val el = byId[id] ?: return@forEachIndexed
-            val (tag, label) = entries[index % entries.size]
-            el.bindPrimaryKey(tag, label)
-            applySmartBindIcon(el, tag, label)
-            el.updatePage()
-            el.save()
-            filled++
+        if (count > 0) {
+            elementController.showToast(context.getString(R.string.crown_multi_fill_applied, count))
         }
-        val after = historyManager.captureConfigSnapshot(db, currentConfigIdProvider())
-        historyManager.commitFullConfig(before, after, selectedElementProvider()?.elementId)
-        refreshToolbar()
-        elementController.showToast(context.getString(R.string.crown_multi_fill_applied, filled))
     }
 
     fun layoutMultiSelectionAsRow() = layoutMultiSelection(LayoutMode.ROW)
@@ -436,7 +575,7 @@ internal class CrownMultiSelectOps(
     private enum class LayoutMode { ROW, COLUMN, GRID }
 
     private fun layoutMultiSelection(mode: LayoutMode) {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = geometryEditableSelection()
         if (multiSelection.size < 2) return
         if (mode == LayoutMode.GRID && multiSelection.size < 4) return
         val canvasW = elementsLayout.width.takeIf { it > 0 } ?: context.resources.displayMetrics.widthPixels
@@ -455,7 +594,7 @@ internal class CrownMultiSelectOps(
     }
 
     fun alignMultiSelectionCenterH() {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = geometryEditableSelection()
         if (multiSelection.size < 2) return
         val center = (multiSelection.minOf { it.getElementCentralX() - it.getElementWidth() / 2 } +
             multiSelection.maxOf { it.getElementCentralX() + (it.getElementWidth() + 1) / 2 }) / 2f
@@ -463,7 +602,7 @@ internal class CrownMultiSelectOps(
     }
 
     fun alignMultiSelectionCenterV() {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = geometryEditableSelection()
         if (multiSelection.size < 2) return
         val center = (multiSelection.minOf { it.getElementCentralY() - it.getElementHeight() / 2 } +
             multiSelection.maxOf { it.getElementCentralY() + (it.getElementHeight() + 1) / 2 }) / 2f
@@ -471,7 +610,7 @@ internal class CrownMultiSelectOps(
     }
 
     fun unifyMultiSelectionSize() {
-        val multiSelection = multiSelectionProvider()
+        val multiSelection = appearanceEditableSelection()
         if (multiSelection.size < 2) return
         val reference = selectedElementProvider()?.takeIf { multiSelection.contains(it) } ?: multiSelection.first()
         val targetW = reference.getElementWidth()

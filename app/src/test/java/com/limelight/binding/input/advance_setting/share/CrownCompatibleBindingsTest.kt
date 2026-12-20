@@ -363,6 +363,70 @@ class CrownCompatibleBindingsTest {
     }
 
     @Test
+    fun keyLayerActionsAreProjectedAndRestored() {
+        val layerActions = listOf(
+            "@hold:l1",
+            "@hold:l1|k29",
+            "@toggle:l1",
+            "@toggle:l1|m1",
+            "@switch:",
+            "@switch:l1|k48"
+        )
+        for (action in layerActions) {
+            val elements = JSONArray().put(
+                JSONObject()
+                    .put("element_id", 11)
+                    .put("element_type", 0)
+                    .put("element_value", action)
+                    .put("element_text", "切层键")
+                    .put("extra_attributes", """{"crownContextsV1":"{\"v\":1,\"sets\":[{\"id\":\"base\",\"name\":\"默认\",\"layers\":[{\"id\":\"l1\",\"name\":\"瞄准\"}]}]}"}""")
+            )
+            val payload = payload(elements)
+            assertTrue(CrownCompatibleBindings.mayNeedProjection(payload))
+            assertEquals(listOf("切层键"), CrownCompatibleBindings.affectedLabels(payload))
+
+            val encoded = CrownCompatibleBindings.encode(payload)
+            val encodedElement = elementsOf(JSONObject(encoded)).getJSONObject(0)
+            assertEquals("null", encodedElement.getString("element_value"))
+            assertTrue(encodedElement.getString("extra_attributes").contains("crownContextsV1"))
+
+            val decoded = CrownCompatibleBindings.decode(encoded)
+            val decodedElement = elementsOf(JSONObject(decoded)).getJSONObject(0)
+            assertEquals(action, decodedElement.getString("element_value"))
+            assertTrue(decodedElement.getString("extra_attributes").contains("crownContextsV1"))
+            CrownProfileShareManager.validatePayload(decoded)
+        }
+    }
+
+    @Test
+    fun wheelKeyLayerSectorsAreProjectedAndRestoredWithoutMistakingLabels() {
+        val extra = JSONObject()
+            .put("segmentNames", JSONArray().put("普攻").put("切瞄准").put("组合切层").put("普通标签"))
+            .toString()
+        val originalValue = "k29|普攻,@switch:l1|切瞄准,k1+@hold:l1|组合切层,k30|@hold:普通标签"
+        val elements = JSONArray().put(
+            JSONObject()
+                .put("element_id", 54)
+                .put("element_type", 54)
+                .put("element_value", originalValue)
+                .put("extra_attributes", extra)
+                .put("element_text", "轮盘")
+        )
+        val payload = payload(elements)
+
+        assertEquals(listOf("切瞄准", "组合切层"), CrownCompatibleBindings.affectedLabels(payload))
+        val encoded = CrownCompatibleBindings.encode(payload)
+        val encodedElement = elementsOf(JSONObject(encoded)).getJSONObject(0)
+        assertEquals(
+            "k29|普攻,null|切瞄准,null|组合切层,k30|@hold:普通标签",
+            encodedElement.getString("element_value")
+        )
+
+        val restored = elementsOf(JSONObject(CrownCompatibleBindings.decode(encoded))).getJSONObject(0)
+        assertEquals(originalValue, restored.getString("element_value"))
+    }
+
+    @Test
     fun schemaVersionsReadOneAndTwoAndRejectOthers() {
         val elements = JSONArray().put(
             JSONObject()

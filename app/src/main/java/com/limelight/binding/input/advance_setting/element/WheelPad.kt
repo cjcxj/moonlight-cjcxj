@@ -324,7 +324,13 @@ class WheelPad(attributesMap: Map<String, Any>,
 
         val keyValues = value.split("+")
         for (singleKeyValue in keyValues) {
-            val handler = elementController.getSendEventHandler(singleKeyValue.trim())
+            val tag = singleKeyValue.trim()
+            if (tag.isEmpty()) continue
+            val handler = if (CrownContexts.parseLayerAction(tag) != null) {
+                elementController.contextHandler(this, "", tag)
+            } else {
+                elementController.getSendEventHandler(tag)
+            }
             if (handler != null) {
                 handlers.add(handler)
             }

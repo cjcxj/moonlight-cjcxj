@@ -64,7 +64,8 @@ class CrownFloatingToolbarController(
 
     private val overlayRoot = object : FrameLayout(context) {
         override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-            if (activePopover != null && UiDismissKeyHandler.handle(event.action, event.keyCode, ::dismissPopovers)) {
+            if ((activePopover != null || nudgePopover.isVisible) &&
+                UiDismissKeyHandler.handle(event.action, event.keyCode, ::dismissPopovers)) {
                 return true
             }
             return super.dispatchKeyEvent(event)
@@ -96,6 +97,7 @@ class CrownFloatingToolbarController(
     // Contextual capsule views
     private lateinit var contextualBar: LinearLayout
     private lateinit var ctxKeyBtn: TextView
+    private lateinit var ctxMoveBtn: TextView
     private lateinit var ctxSizeBtn: TextView
     private lateinit var ctxIconBtn: TextView
     private lateinit var ctxBrushBtn: TextView
@@ -126,6 +128,19 @@ class CrownFloatingToolbarController(
     private var themePopoverVisible = false
     private var iconPopoverVisible = false
 
+    // Compact pixel nudge pad for single and multi selection
+    private val nudgePopover: CrownNudgePopover = CrownNudgePopover(
+        overlayRoot = overlayRoot,
+        elementController = elementController,
+        createTextChip = { label, onClick -> createTextChip(label, onClick) },
+        onDismissPopovers = ::dismissPopovers,
+        onRefresh = ::refresh,
+        onStepCommitted = {
+            updateTopBarStates()
+            repositionContextualBar()
+        }
+    )
+
     // Multi-select batch bar & popups
     private val multiPopups = CrownMultiSelectPopups(
         context = context,
@@ -146,11 +161,15 @@ class CrownFloatingToolbarController(
                 iconPopoverVisible = false
                 appearancePopovers.iconRoot.visibility = View.GONE
             }
+            if (nudgePopover.isVisible) {
+                nudgePopover.hide()
+            }
             focusPopover(popup, opener)
             updateTopBarStates()
         },
         onClearPopoverFocus = { clearPopoverFocus() },
         onRestorePopoverFocus = { restorePopoverFocus(it) },
+        onToggleNudge = { opener -> toggleMultiNudge(opener) },
         createTextChip = { label, onClick -> createTextChip(label, onClick) },
         createIconTextChip = { icon, label, accent, onClick -> createIconTextChip(icon, label, accent, onClick) },
         chipMarginParams = { chipMarginParams() }
@@ -186,6 +205,7 @@ class CrownFloatingToolbarController(
         buildSizePopover()
         appearancePopovers.build()
         multiPopups.build()
+        nudgePopover.build()
         buildQuickBindBar()
         buildPlaytestHud()
     }
@@ -277,6 +297,10 @@ class CrownFloatingToolbarController(
             appearancePopovers.iconRoot.visibility = View.GONE
             changed = true
         }
+        if (nudgePopover.isVisible) {
+            nudgePopover.hide()
+            changed = true
+        }
         if (multiPopups.isAnyVisible()) {
             multiPopups.hideAll()
             changed = true
@@ -295,13 +319,30 @@ class CrownFloatingToolbarController(
     internal fun refreshContexts() {
         val session = elementController.contexts
         val model = session.model
-        val current = model.sets.firstOrNull { it.id == session.setId } ?: return
-        val configured = model.sets.size > 1 || current.layers.isNotEmpty() || model.overrides.isNotEmpty()
-        contextsChip.text = if (configured) "动作集 · ${current.name}" else "动作集"
-        contextsChip.setTextColor(color(if (configured) R.color.ui_shell_accent else R.color.crown_text_primary))
-        val active = session.activeLayers.mapNotNull { id -> current.layers.find { it.id == id }?.name }
-        contextStatus.text = (listOf(current.name) + active).joinToString(" › ")
-        contextStatus.visibility = if (configured) View.VISIBLE else View.GONE
+        val current = model.sets.firstOrNull { it.id == session.setId } ?: model.sets.firstOrNull()
+        val editingId = session.editingLayerId
+        val editingName = if (editingId.isNotEmpty()) {
+            current?.layers?.firstOrNull { it.id == editingId }?.name ?: editingId
+        } else {
+            ""
+        }
+        val hasLayers = current?.layers?.isNotEmpty() == true
+        val configured = hasLayers || model.overrides.isNotEmpty() || model.elementMeta.isNotEmpty()
+        val highlighted = editingId.isNotEmpty() || configured
+        contextsChip.text = if (editingId.isNotEmpty()) "按键层 · $editingName" else "按键层"
+        contextsChip.setTextColor(color(if (highlighted) R.color.ui_shell_accent else R.color.crown_text_primary))
+        val activeNames = session.activeLayers.mapNotNull { id ->
+            current?.layers?.firstOrNull { it.id == id }?.name
+        }
+        val showStatus = session.activeLayers.isNotEmpty() || hasLayers
+        contextStatus.visibility = if (showStatus) View.VISIBLE else View.GONE
+        if (showStatus) {
+            contextStatus.text = if (session.activeLayers.isNotEmpty()) {
+                activeNames.joinToString(" › ").ifEmpty { "基础层" }
+            } else {
+                "基础层"
+            }
+        }
         if (elementController.isContextEditing()) refresh()
     }
 
@@ -355,7 +396,7 @@ class CrownFloatingToolbarController(
     }
 
     fun hasOpenPopovers(): Boolean = sizePopoverVisible || themePopoverVisible || iconPopoverVisible ||
-        multiPopups.isAnyVisible()
+        nudgePopover.isVisible || multiPopups.isAnyVisible()
 
     fun refresh() {
         if (isDraggingElement) {
@@ -398,11 +439,16 @@ class CrownFloatingToolbarController(
         contextualBar.alpha = 1f
         multiPopups.multiSelectScroller.alpha = 1f
         quickBindBar.view.alpha = 1f
-        updateTopBarStates()
 
         val multi = elementController.isMultiSelectMode()
         val tapBind = elementController.isTapToBindMode()
         val selected = elementController.getSelectedElement()
+
+        if (nudgePopover.isVisible &&
+            (inspectorOpen || tapBind || !nudgePopover.matchesSelection(selected, multi))) {
+            nudgePopover.hide()
+        }
+        updateTopBarStates()
 
         multiPopups.multiSelectScroller.visibility = if (multi && !inspectorOpen) View.VISIBLE else View.GONE
         if (multi) {
@@ -464,14 +510,35 @@ class CrownFloatingToolbarController(
         undoButton.alpha = if (canUndo) 1f else 0.35f
         redoButton.isEnabled = canRedo
         redoButton.alpha = if (canRedo) 1f else 0.35f
+        multiPopups.setMoveActive(nudgePopover.isMultiMode)
     }
 
     private fun bindContextualActions(element: Element) {
+        val policy = elementController.layerEditPolicy
+        val canEditGeometry = policy.canEditGeometry(element)
+        val canEditAppearance = policy.canEditAppearance(element)
         ctxKeyBtn.visibility = if (element.supportsPrimaryKeyBinding()) View.VISIBLE else View.GONE
-        ctxIconBtn.visibility = if (element.supportsCrownIcon()) View.VISIBLE else View.GONE
+        ctxMoveBtn.visibility = if (canEditGeometry) View.VISIBLE else View.GONE
+        ctxSizeBtn.visibility = if (canEditGeometry) View.VISIBLE else View.GONE
+        ctxIconBtn.visibility = if (canEditAppearance && element.supportsCrownIcon()) View.VISIBLE else View.GONE
+        ctxBrushBtn.visibility = if (canEditAppearance) View.VISIBLE else View.GONE
+        ctxCopyBtn.visibility = if (policy.canDuplicate(element)) View.VISIBLE else View.GONE
+        ctxMoreBtn.visibility = View.VISIBLE
         ctxBrushBtn.setBackgroundResource(
             if (elementController.isStyleBrushArmed()) R.drawable.crown_chip_selected_bg else R.drawable.crown_chip_bg
         )
+        ctxMoveBtn.setBackgroundResource(
+            if (nudgePopover.isVisible && !nudgePopover.isMultiMode) {
+                R.drawable.crown_chip_selected_bg
+            } else {
+                R.drawable.crown_chip_bg
+            }
+        )
+        ctxDeleteBtn.text = if (policy.deleteAction(element) == CrownLayerEditPolicy.DeleteAction.HIDE_IN_LAYER) {
+            "隐藏"
+        } else {
+            context.getString(R.string.crown_ctx_delete)
+        }
     }
 
     fun repositionContextualBar() {
@@ -555,13 +622,13 @@ class CrownFloatingToolbarController(
             dismissPopovers()
             elementController.toggleTapToBindMode()
         }
-        contextsChip = createTextChip("动作集") {
+        contextsChip = createTextChip("按键层") {
             dismissPopovers()
             if (elementController.isContextEditing() && contextsPanel?.isShowing() != true) {
                 contextsPanel = CrownContextsPanel(context, elementController).also { it.show() }
             }
         }.apply {
-            contentDescription = "动作集"
+            contentDescription = "按键层"
             maxWidth = dp(132)
             ellipsize = android.text.TextUtils.TruncateAt.END
         }
@@ -694,6 +761,9 @@ class CrownFloatingToolbarController(
             dismissPopovers()
             showUnifiedActionPicker()
         }
+        ctxMoveBtn = createTextChip(context.getString(R.string.crown_ctx_nudge)) {
+            toggleElementNudge()
+        }
         ctxSizeBtn = createTextChip(context.getString(R.string.crown_ctx_size)) {
             toggleSizePopover()
         }
@@ -723,7 +793,7 @@ class CrownFloatingToolbarController(
             elementController.toggleInfoPage(selected.getInfoPage())
         }
 
-        listOf(ctxKeyBtn, ctxSizeBtn, ctxIconBtn, ctxBrushBtn, ctxCopyBtn, ctxDeleteBtn, ctxMoreBtn).forEach { item ->
+        listOf(ctxKeyBtn, ctxMoveBtn, ctxSizeBtn, ctxIconBtn, ctxBrushBtn, ctxCopyBtn, ctxDeleteBtn, ctxMoreBtn).forEach { item ->
             item.gravity = Gravity.CENTER
             item.minimumWidth = dp(62)
             item.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
@@ -898,6 +968,34 @@ class CrownFloatingToolbarController(
             Gravity.TOP or Gravity.START
         )
         overlayRoot.addView(sizePopover, params)
+    }
+
+    private fun toggleElementNudge() {
+        val selected = elementController.getSelectedElement() ?: return
+        if (!elementController.layerEditPolicy.canEditGeometry(selected)) return
+        if (nudgePopover.isVisible && !nudgePopover.isMultiMode) {
+            nudgePopover.hide()
+            refresh()
+            return
+        }
+        dismissPopovers()
+        val topSafe = topMiniBar.height.coerceAtLeast(dp(44)) + dp(14)
+        nudgePopover.showForElement(selected, topSafe)
+        refresh()
+    }
+
+    @Suppress("UNUSED_PARAMETER")
+    private fun toggleMultiNudge(opener: View?) {
+        if (!elementController.isMultiSelectMode()) return
+        if (nudgePopover.isMultiMode) {
+            nudgePopover.hide()
+            refresh()
+            return
+        }
+        dismissPopovers()
+        val topSafe = topMiniBar.height.coerceAtLeast(dp(44)) + dp(14)
+        nudgePopover.showForMultiSelect(topSafe)
+        refresh()
     }
 
     private fun toggleSizePopover() {

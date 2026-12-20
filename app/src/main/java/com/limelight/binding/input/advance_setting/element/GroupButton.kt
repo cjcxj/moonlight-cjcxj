@@ -797,8 +797,12 @@ class GroupButton(attributesMap: Map<String, Any>,
         }
     }
 
+    override fun isSelfHidden(): Boolean =
+        elementController.getMode() === ElementController.Mode.Normal && hidden
+
     fun setHidden(hidden: Boolean) {
         this.hidden = hidden
+        refreshEffectiveVisibility()
         onModeChanged(elementController.getMode())
         save()
     }
@@ -807,7 +811,7 @@ class GroupButton(attributesMap: Map<String, Any>,
         super.onModeChanged(newMode)
 
         // 首先处理可见性逻辑，确保在不同模式下显示正确
-        setVisibility(if (newMode === ElementController.Mode.Normal && hidden) View.INVISIBLE else View.VISIBLE)
+        refreshEffectiveVisibility()
 
         // 然后处理边框颜色的逻辑
         when (newMode) {

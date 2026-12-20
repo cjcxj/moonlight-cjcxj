@@ -17,7 +17,10 @@ object CrownUnifiedActionPickerData {
         GAMEPAD(R.string.crown_picker_tab_gamepad),
         MACRO(R.string.crown_picker_tab_macro),
         MOUSE(R.string.crown_picker_tab_mouse),
-        SYSTEM(R.string.crown_picker_tab_system);
+        SYSTEM(R.string.crown_picker_tab_system),
+
+        /** Conditional tab shown only when the current profile has key layers. */
+        LAYER(0);
 
         companion object {
             /** Source compatibility alias for callers compiled against the old four-tab model. */
@@ -192,24 +195,27 @@ object CrownUnifiedActionPickerData {
         )
     )
 
-    val allTabs: List<Tab> = Tab.values().toList()
+    /** Tabs always available in the picker; [Tab.LAYER] is appended conditionally. */
+    val allTabs: List<Tab> = listOf(Tab.KEYBOARD, Tab.GAMEPAD, Tab.MACRO, Tab.MOUSE, Tab.SYSTEM)
 
     val defaultKeyboardItem: ActionItem
         get() = keycapItems.first { it.id == "key_w" }
 
     private val emptyItem = ActionItem("system_null", "null", R.string.empty_value, "None", Group.SYSTEM)
 
-    /** Tabs in §11 order: keyboard, gamepad, macro, mouse, system (filtered by visibility). */
+    /** Tabs in §11 order: keyboard, gamepad, macro, mouse, system, plus optional layer tab. */
     fun displayTabs(
         allowMacro: Boolean = true,
         keyboardVisible: Boolean = true,
         mouseVisible: Boolean = true,
-        gamepadVisible: Boolean = true
+        gamepadVisible: Boolean = true,
+        layerVisible: Boolean = false
     ): List<Tab> = buildList {
         if (keyboardVisible) add(Tab.KEYBOARD)
         if (gamepadVisible) add(Tab.GAMEPAD)
         if (allowMacro) add(Tab.MACRO)
         if (mouseVisible) add(Tab.MOUSE)
+        if (layerVisible) add(Tab.LAYER)
         add(Tab.SYSTEM)
     }
 
@@ -218,14 +224,16 @@ object CrownUnifiedActionPickerData {
         allowMacro: Boolean = true,
         keyboardVisible: Boolean = true,
         mouseVisible: Boolean = true,
-        gamepadVisible: Boolean = true
-    ): Boolean = displayTabs(allowMacro, keyboardVisible, mouseVisible, gamepadVisible).contains(tab)
+        gamepadVisible: Boolean = true,
+        layerVisible: Boolean = false
+    ): Boolean = displayTabs(allowMacro, keyboardVisible, mouseVisible, gamepadVisible, layerVisible)
+        .contains(tab)
 
     fun itemsForTab(tab: Tab): List<ActionItem> = when (tab) {
         Tab.KEYBOARD -> keycapItems
         Tab.GAMEPAD -> gamepadItems
         Tab.MOUSE -> mouseWheelItems
-        Tab.MACRO, Tab.SYSTEM -> emptyList()
+        Tab.MACRO, Tab.SYSTEM, Tab.LAYER -> emptyList()
     }
 
     fun tabForItem(item: ActionItem): Tab = when (item.group) {
@@ -242,6 +250,7 @@ object CrownUnifiedActionPickerData {
         Tab.MACRO -> ActionItem("macro_new", "", R.string.crown_picker_tab_macro, "Macro", Group.MACRO)
         Tab.MOUSE -> mouseItems.first { it.tag == "m1" }
         Tab.SYSTEM -> emptyItem
+        Tab.LAYER -> ActionItem("layer", "", null, "按键层", Group.SYSTEM)
     }
 
     fun findByTag(tag: String?, allowMacro: Boolean = true): ActionItem? {
@@ -276,9 +285,19 @@ object CrownUnifiedActionPickerData {
         allowMacro: Boolean = true,
         keyboardVisible: Boolean = true,
         mouseVisible: Boolean = true,
-        gamepadVisible: Boolean = true
+        gamepadVisible: Boolean = true,
+        layerVisible: Boolean = false
     ): InitialSelection {
-        val tabs = displayTabs(allowMacro, keyboardVisible, mouseVisible, gamepadVisible)
+        val tabs = displayTabs(allowMacro, keyboardVisible, mouseVisible, gamepadVisible, layerVisible)
+        val normalizedTag = initialTag?.trim().orEmpty()
+        if (layerVisible && (
+                normalizedTag.startsWith("@hold:") ||
+                    normalizedTag.startsWith("@toggle:") ||
+                    normalizedTag.startsWith("@switch:")
+                )
+        ) {
+            return InitialSelection(Tab.LAYER, defaultItemForTab(Tab.LAYER))
+        }
         val found = findByTag(initialTag, allowMacro)
         if (found != null) {
             val tab = tabForItem(found)

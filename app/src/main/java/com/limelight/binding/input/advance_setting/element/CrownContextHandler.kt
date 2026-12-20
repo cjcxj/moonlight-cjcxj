@@ -1,16 +1,16 @@
 package com.limelight.binding.input.advance_setting.element
 
 private const val CONTEXT_DISABLED_TAG = "null"
-private const val CONTEXT_ACTION_SET = "@set:"
 private const val CONTEXT_ACTION_HOLD = "@hold:"
 private const val CONTEXT_ACTION_TOGGLE = "@toggle:"
+private const val CONTEXT_ACTION_SWITCH = "@switch:"
 
 private const val ROUTE_NONE = 0
 private const val ROUTE_DISABLED = 1
 private const val ROUTE_NORMAL = 2
 private const val ROUTE_HOLD = 3
 private const val ROUTE_TOGGLE = 4
-private const val ROUTE_SET = 5
+private const val ROUTE_SWITCH = 5
 
 /**
  * Returns a handler for one logical control slot.
@@ -35,12 +35,21 @@ internal fun ElementController.contextOverrideLabel(override: CrownOverride): St
     if (tag == CONTEXT_DISABLED_TAG) return label.ifBlank { "禁用" }
     val trimmed = label.trim()
     if (trimmed.isNotEmpty() && trimmed != tag) return trimmed
-    val session = contexts
-    return when {
-        tag.startsWith(CONTEXT_ACTION_SET) -> {
-            val id = tag.substring(CONTEXT_ACTION_SET.length)
-            session.model.sets.firstOrNull { it.id == id }?.name ?: "切换动作集"
+    val action = CrownContexts.parseLayerAction(tag)
+    if (action != null) {
+        val layerName = when {
+            action.layerId.isEmpty() -> "基础层"
+            else -> currentLayerName(action.layerId) ?: when (action.prefix) {
+                CONTEXT_ACTION_HOLD -> "按住层"
+                CONTEXT_ACTION_TOGGLE -> "锁定层"
+                CONTEXT_ACTION_SWITCH -> "切换层"
+                else -> action.layerId
+            }
         }
+        val keyTag = action.keyTag
+        return if (keyTag != null) "$layerName + ${contextKeyName(keyTag)}" else layerName
+    }
+    return when {
         tag.startsWith(CONTEXT_ACTION_HOLD) -> {
             val id = tag.substring(CONTEXT_ACTION_HOLD.length)
             currentLayerName(id) ?: "按住层"
@@ -103,8 +112,7 @@ private class CrownContextSlotHandler(
             return
         }
         val tag = override.tag
-        if (tag == CONTEXT_DISABLED_TAG || tag.startsWith(CONTEXT_ACTION_SET) ||
-            tag.startsWith(CONTEXT_ACTION_HOLD) || tag.startsWith(CONTEXT_ACTION_TOGGLE)) {
+        if (tag == CONTEXT_DISABLED_TAG || CrownContexts.parseLayerAction(tag) != null) {
             return
         }
         overrideTarget(tag)?.sendEvent(analog1, analog2)
@@ -173,17 +181,77 @@ private class CrownContextSlotHandler(
             clearCapture()
         }
         val override = resolvedOverride()
-        if (override == null) {
+        val effectiveTag = override?.tag ?: original
+        val layerAction = effectiveTag?.let { CrownContexts.parseLayerAction(it) }
+        if (override == null && layerAction == null) {
             val target = originalTarget()
             capture(ROUTE_NORMAL, epoch, target, null)
             target?.sendEvent(true)
             clearCaptureIfEpochChanged(epoch)
             return
         }
-        val tag = override.tag
+        val tag = effectiveTag ?: return
         when {
             tag == CONTEXT_DISABLED_TAG -> {
                 capture(ROUTE_DISABLED, epoch, null, null)
+            }
+            layerAction != null -> {
+                when (layerAction.prefix) {
+                    CONTEXT_ACTION_HOLD -> {
+                        val id = layerAction.layerId
+                        if (id.isEmpty() || !layerExists(id)) {
+                            capture(ROUTE_DISABLED, epoch, null, null)
+                        } else {
+                            capture(ROUTE_HOLD, epoch, null, id)
+                            controller.preserveElementPressDuringCancel(element) {
+                                controller.contexts.hold(id, this, true)
+                            }
+                            if (activeKind == ROUTE_HOLD && activeEpoch == epoch &&
+                                controller.contextEpoch == epoch) {
+                                val target = layerAction.keyTag?.let { overrideTarget(it) }
+                                activeTarget = target
+                                target?.sendEvent(true)
+                                clearCaptureIfEpochChanged(epoch)
+                            }
+                        }
+                    }
+                    CONTEXT_ACTION_TOGGLE -> {
+                        val id = layerAction.layerId
+                        if (id.isEmpty() || !layerExists(id)) {
+                            capture(ROUTE_DISABLED, epoch, null, null)
+                        } else {
+                            capture(ROUTE_TOGGLE, epoch, null, id)
+                            controller.preserveElementPressDuringCancel(element) {
+                                controller.contexts.toggle(id)
+                            }
+                            if (activeKind == ROUTE_TOGGLE && activeEpoch == epoch &&
+                                controller.contextEpoch == epoch) {
+                                val target = layerAction.keyTag?.let { overrideTarget(it) }
+                                activeTarget = target
+                                target?.sendEvent(true)
+                                clearCaptureIfEpochChanged(epoch)
+                            }
+                        }
+                    }
+                    CONTEXT_ACTION_SWITCH -> {
+                        val id = layerAction.layerId
+                        if (id.isNotEmpty() && !layerExists(id)) {
+                            capture(ROUTE_DISABLED, epoch, null, null)
+                        } else {
+                            controller.preserveElementPressDuringCancel(element) {
+                                controller.contexts.switchLayerExclusive(id)
+                            }
+                            val newEpoch = controller.contextEpoch
+                            val target = layerAction.keyTag?.let { overrideTarget(it) }
+                            capture(ROUTE_SWITCH, newEpoch, target, id)
+                            target?.sendEvent(true)
+                            clearCaptureIfEpochChanged(newEpoch)
+                        }
+                    }
+                    else -> {
+                        capture(ROUTE_DISABLED, epoch, null, null)
+                    }
+                }
             }
             tag.startsWith(CONTEXT_ACTION_HOLD) -> {
                 val id = tag.substring(CONTEXT_ACTION_HOLD.length)
@@ -191,7 +259,9 @@ private class CrownContextSlotHandler(
                     capture(ROUTE_DISABLED, epoch, null, null)
                 } else {
                     capture(ROUTE_HOLD, epoch, null, id)
-                    controller.contexts.hold(id, this, true)
+                    controller.preserveElementPressDuringCancel(element) {
+                        controller.contexts.hold(id, this, true)
+                    }
                     clearCaptureIfEpochChanged(epoch)
                 }
             }
@@ -201,19 +271,8 @@ private class CrownContextSlotHandler(
                     capture(ROUTE_DISABLED, epoch, null, null)
                 } else {
                     capture(ROUTE_TOGGLE, epoch, null, id)
-                    controller.contexts.toggle(id)
-                    clearCaptureIfEpochChanged(epoch)
-                }
-            }
-            tag.startsWith(CONTEXT_ACTION_SET) -> {
-                val id = tag.substring(CONTEXT_ACTION_SET.length)
-                if (id.isEmpty()) {
-                    capture(ROUTE_DISABLED, epoch, null, null)
-                } else {
-                    capture(ROUTE_SET, epoch, null, id)
-                    if (id != controller.contexts.setId &&
-                        controller.contexts.model.sets.any { it.id == id }) {
-                        controller.contexts.select(id)
+                    controller.preserveElementPressDuringCancel(element) {
+                        controller.contexts.toggle(id)
                     }
                     clearCaptureIfEpochChanged(epoch)
                 }
@@ -244,14 +303,28 @@ private class CrownContextSlotHandler(
                 }
             }
             ROUTE_HOLD -> {
+                if (target != null) releaseTarget(target, cleanup, switchRelease)
                 if (id != null) controller.contexts.hold(id, this, false)
             }
             ROUTE_TOGGLE -> {
+                if (target != null) releaseTarget(target, cleanup, switchRelease)
                 // Both a second tap and a local CANCEL clear the switch latch.
                 // Global cleanup already returned above on the epoch change.
                 if (switchRelease && id != null) controller.contexts.toggle(id)
             }
+            ROUTE_SWITCH -> {
+                if (target != null) releaseTarget(target, cleanup, switchRelease)
+            }
             else -> Unit
         }
+    }
+
+    private fun releaseTarget(
+        target: ElementController.SendEventHandler,
+        cleanup: Boolean,
+        switchRelease: Boolean
+    ) {
+        if (switchRelease) target.sendDigitalSwitchEvent(false, cleanup)
+        else target.sendEvent(false)
     }
 }

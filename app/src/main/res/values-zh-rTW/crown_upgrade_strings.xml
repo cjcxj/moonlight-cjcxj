@@ -26,12 +26,16 @@
     <string name="crown_toolbar_done">完成</string>
 
     <string name="crown_ctx_bind">改鍵</string>
+    <string name="crown_ctx_nudge">移動</string>
     <string name="crown_ctx_size">尺寸</string>
     <string name="crown_ctx_brush">樣式刷</string>
     <string name="crown_ctx_copy">複製</string>
     <string name="crown_ctx_delete">刪除</string>
     <string name="crown_ctx_more">更多</string>
     <string name="crown_back">‹ 返回</string>
+    <string name="crown_nudge_selected_count">已選 %1$d 項</string>
+    <string name="crown_move_done">關閉</string>
+    <string name="crown_move_active_prefix">移動中</string>
 
     <string name="crown_brush_armed">已吸取樣式，點擊任意按鍵即可套用</string>
     <string name="crown_brush_applied">已套用樣式</string>

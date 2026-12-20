@@ -27,7 +27,7 @@ internal object CrownCompatibleBindings {
         "element_left_value",
         "element_right_value"
     )
-    private val UNSUPPORTED_PREFIXES = listOf("CMAC:", "CLYR:", "CHLD:")
+    private val UNSUPPORTED_PREFIXES = listOf("CMAC:", "CLYR:", "CHLD:", "@hold:", "@toggle:", "@switch:")
 
     fun mayNeedProjection(databaseExport: String): Boolean =
         UNSUPPORTED_PREFIXES.any { databaseExport.contains(it) }

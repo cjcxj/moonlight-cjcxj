@@ -55,7 +55,8 @@ object CrownUnifiedActionPicker {
         allowMacro: Boolean = true,
         keyboardVisible: Boolean = true,
         mouseVisible: Boolean = true,
-        gamepadVisible: Boolean = true
+        gamepadVisible: Boolean = true,
+        keyLayers: List<Pair<String, String>> = emptyList()
     ) {
         current?.cancel()
         lateinit var session: PickerSession
@@ -69,6 +70,7 @@ object CrownUnifiedActionPicker {
             keyboardVisible = keyboardVisible,
             mouseVisible = mouseVisible,
             gamepadVisible = gamepadVisible,
+            keyLayers = keyLayers,
             scrimDismiss = scrimDismiss,
             onSelected = onSelected,
             onDismiss = onDismiss,
@@ -95,6 +97,7 @@ private class PickerSession(
     private val keyboardVisible: Boolean,
     private val mouseVisible: Boolean,
     private val gamepadVisible: Boolean,
+    private val keyLayers: List<Pair<String, String>>,
     private val scrimDismiss: Boolean,
     private val onSelected: (tag: String, label: String) -> Unit,
     private val onDismiss: () -> Unit,
@@ -109,17 +112,24 @@ private class PickerSession(
         allowMacro = allowMacro,
         keyboardVisible = keyboardVisible,
         mouseVisible = mouseVisible,
-        gamepadVisible = gamepadVisible
+        gamepadVisible = gamepadVisible,
+        layerVisible = keyLayers.isNotEmpty()
     )
     private val initial = CrownUnifiedActionPickerData.resolveInitialSelection(
         initialTag = initialTag,
         allowMacro = allowMacro,
         keyboardVisible = keyboardVisible,
         mouseVisible = mouseVisible,
-        gamepadVisible = gamepadVisible
+        gamepadVisible = gamepadVisible,
+        layerVisible = keyLayers.isNotEmpty()
     )
     private var currentTab: Tab = initial.tab
     private val initialSelectedTag: String? = initial.item.tag.takeIf { it.isNotEmpty() }
+    private var layerModePrefix: String = when {
+        initialTag?.trim()?.startsWith("@toggle:") == true -> "@toggle:"
+        initialTag?.trim()?.startsWith("@switch:") == true -> "@switch:"
+        else -> "@hold:"
+    }
 
     private val metrics = context.resources.displayMetrics
     private var availableWidth = metrics.widthPixels
@@ -276,7 +286,7 @@ private class PickerSession(
         }
         tabs.forEachIndexed { index, tab ->
             val tabView = TextView(context).apply {
-                text = context.getString(tab.titleRes)
+                text = if (tab == Tab.LAYER) "按键层" else context.getString(tab.titleRes)
                 gravity = Gravity.CENTER
                 setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
                 setTypeface(typeface, Typeface.BOLD)
@@ -345,7 +355,122 @@ private class PickerSession(
             Tab.GAMEPAD -> addScrollablePage(buildLegacyRegion(R.id.gamepad_drawing))
             Tab.SYSTEM -> addScrollablePage(buildLegacyRegion(R.id.device_actions))
             Tab.MACRO -> showMacroEditor()
+            Tab.LAYER -> addScrollablePage(buildLayerPage())
         }
+    }
+
+    private fun buildLayerPage(): View {
+        val root = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        val modes = listOf(
+            "@hold:" to "按住层",
+            "@toggle:" to "锁定层",
+            "@switch:" to "独占切换"
+        )
+        val modeRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        modes.forEachIndexed { index, (prefix, label) ->
+            val active = prefix == layerModePrefix
+            val chip = TextView(context).apply {
+                text = label
+                gravity = Gravity.CENTER
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                setTypeface(typeface, Typeface.BOLD)
+                setBackgroundResource(R.drawable.crown_picker_segment_bg)
+                setTextColor(color(if (active) R.color.ui_shell_accent else R.color.crown_text_secondary))
+                isSelected = active
+                minimumHeight = dp(34)
+                setPadding(dp(4), 0, dp(4), 0)
+                isSingleLine = true
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    if (layerModePrefix != prefix) {
+                        layerModePrefix = prefix
+                        renderContent()
+                    }
+                }
+            }
+            modeRow.addView(
+                chip,
+                LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                    if (index < modes.lastIndex) marginEnd = dp(4)
+                }
+            )
+        }
+        root.addView(
+            modeRow,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+
+        val initialLayerAction = initialTag?.trim()?.let { CrownContexts.parseLayerAction(it) }
+        val layerVerb = when (layerModePrefix) {
+            "@hold:" -> "按住层"
+            "@toggle:" -> "锁定层"
+            "@switch:" -> "独占切层"
+            else -> "按键层"
+        }
+        val list = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+        fun addRow(label: String, tag: String, callbackLabel: String, rowLayerId: String) {
+            val selected = initialLayerAction != null &&
+                initialLayerAction.prefix == layerModePrefix &&
+                initialLayerAction.layerId == rowLayerId
+            val row = TextView(context).apply {
+                text = label
+                gravity = Gravity.CENTER_VERTICAL
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
+                setTypeface(typeface, if (selected) Typeface.BOLD else Typeface.NORMAL)
+                setTextColor(color(if (selected) R.color.ui_shell_accent else R.color.crown_text_primary))
+                setBackgroundResource(
+                    if (selected) R.drawable.crown_picker_row_selected_bg
+                    else R.drawable.crown_picker_row_normal_bg
+                )
+                isSelected = selected
+                minimumHeight = dp(42)
+                setPadding(dp(12), dp(6), dp(12), dp(6))
+                isSingleLine = true
+                isClickable = true
+                isFocusable = true
+                setOnClickListener {
+                    submitSelection(tag, callbackLabel)
+                }
+            }
+            list.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            )
+        }
+
+        if (layerModePrefix == "@switch:") {
+            addRow("基础层（清空所有层）", "@switch:", "独占切层：基础层", "")
+        }
+        for ((id, name) in keyLayers) {
+            addRow(
+                name,
+                CrownContexts.encodeLayerAction(layerModePrefix, id, null),
+                "$layerVerb：$name",
+                id
+            )
+        }
+        root.addView(
+            list,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        return root
     }
 
     private fun addScrollablePage(content: View) {
@@ -395,6 +520,7 @@ private class PickerSession(
         visitTextViews(region) { view ->
             val tag = view.tag as? String ?: return@visitTextViews
             val label = view.text?.toString()?.trim().orEmpty().ifBlank { tag }
+            view.setTextColor(color(R.color.crown_text_primary))
             view.isClickable = true
             view.isFocusable = true
             view.isSelected = isLegacyViewSelected(tag)

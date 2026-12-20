@@ -52,15 +52,23 @@ internal class CrownContextSession(
     private var currentModel = CrownContexts()
     private var currentSetId = currentModel.sets.firstOrNull()?.id ?: DEFAULT_SET_ID
     private val layerStack = CrownLayerStack()
+    private var currentEditingLayerId: String = ""
+    private var previewingInEditMode = false
 
     val model: CrownContexts
         get() = currentModel
+
+    val isPreviewing: Boolean
+        get() = previewingInEditMode
 
     val setId: String
         get() = currentSetId
 
     val activeLayers: List<String>
         get() = layerStack.active
+
+    val editingLayerId: String
+        get() = currentEditingLayerId
 
     fun load(keepSelection: Boolean) {
         val encodedRows = LinkedHashMap<Long, String>()
@@ -80,6 +88,7 @@ internal class CrownContextSession(
         }
         val previousSetId = currentSetId
         currentModel = decoded
+        previewingInEditMode = false
         currentSetId = if (keepSelection && decoded.sets.any { it.id == previousSetId }) {
             previousSetId
         } else {
@@ -90,16 +99,9 @@ internal class CrownContextSession(
         } else {
             pruneActiveLayers()
         }
-        updateCanvas()
-        refresh()
-    }
-
-    fun select(id: String) {
-        if (id == currentSetId) return
-        if (currentModel.sets.none { it.id == id }) return
-        controller.cancelActiveInput()
-        currentSetId = id
-        layerStack.clear()
+        if (!keepSelection || (currentEditingLayerId.isNotEmpty() && !isCurrentLayer(currentEditingLayerId))) {
+            currentEditingLayerId = ""
+        }
         updateCanvas()
         refresh()
     }
@@ -113,11 +115,13 @@ internal class CrownContextSession(
 
     fun hold(id: String, owner: Any, down: Boolean) {
         if (!isCurrentLayer(id)) return
+        val wasPreviewing = previewingInEditMode
+        if (controller.isContextEditing()) previewingInEditMode = true
         val wasActive = id in layerStack.active
         val beforeSize = layerStack.active.size
         layerStack.hold(id, owner, down)
         val nowActive = layerStack.active
-        if (nowActive.size != beforeSize || (id in nowActive) != wasActive) {
+        if (!wasPreviewing || nowActive.size != beforeSize || (id in nowActive) != wasActive) {
             updateCanvas()
             refresh()
         }
@@ -125,11 +129,24 @@ internal class CrownContextSession(
 
     fun toggle(id: String) {
         if (!isCurrentLayer(id)) return
+        val wasPreviewing = previewingInEditMode
+        if (controller.isContextEditing()) previewingInEditMode = true
         val wasActive = id in layerStack.active
         val beforeSize = layerStack.active.size
         layerStack.toggle(id)
         val nowActive = layerStack.active
-        if (nowActive.size != beforeSize || (id in nowActive) != wasActive) {
+        if (!wasPreviewing || nowActive.size != beforeSize || (id in nowActive) != wasActive) {
+            updateCanvas()
+            refresh()
+        }
+    }
+
+    fun clearPreview() {
+        val wasPreviewing = previewingInEditMode
+        previewingInEditMode = false
+        val hadLayers = layerStack.active.isNotEmpty()
+        layerStack.clear()
+        if (wasPreviewing || hadLayers) {
             updateCanvas()
             refresh()
         }
@@ -138,7 +155,69 @@ internal class CrownContextSession(
     fun resolve(element: Element, slot: String): CrownOverride? {
         val elementId = element.elementId ?: return null
         if (slot !in contextSlots(element)) return null
-        return currentModel.resolve(elementId, currentSetId, layerStack.active, slot)
+        return currentModel.resolve(elementId, currentSetId, effectiveLayersForCanvas(), slot)
+    }
+
+    fun resolveForEditingLayer(element: Element, slot: String): CrownOverride? {
+        val elementId = element.elementId ?: return null
+        if (slot !in contextSlots(element)) return null
+        val layers = if (currentEditingLayerId.isEmpty()) emptyList() else listOf(currentEditingLayerId)
+        return currentModel.resolve(elementId, currentSetId, layers, slot)
+    }
+
+    fun setEditingLayer(layerId: String) {
+        if (layerId.isNotEmpty() && !isCurrentLayer(layerId)) return
+        currentEditingLayerId = layerId
+        previewingInEditMode = false
+        layerStack.clear()
+        controller.clearContextSelection()
+        applyCanvasLayerState()
+        refresh()
+    }
+
+    fun resetEditingLayer() {
+        currentEditingLayerId = ""
+        previewingInEditMode = false
+        layerStack.clear()
+        applyCanvasLayerState()
+        refresh()
+    }
+
+    fun effectiveLayersForCanvas(): List<String> {
+        if (controller.isContextEditing()) {
+            if (previewingInEditMode) return layerStack.active
+            return if (currentEditingLayerId.isEmpty()) emptyList() else listOf(currentEditingLayerId)
+        }
+        return layerStack.active
+    }
+
+    fun isBaseElementInEditingLayer(element: Element): Boolean {
+        if (!controller.isContextEditing() || currentEditingLayerId.isEmpty()) return false
+        val elementId = element.elementId ?: return false
+        return currentModel.ownerLayer(elementId).isEmpty()
+    }
+
+    fun switchLayerExclusive(layerId: String) {
+        if (layerId.isNotEmpty() && !isCurrentLayer(layerId)) return
+        controller.cancelActiveInput()
+        if (controller.isContextEditing()) previewingInEditMode = true
+        layerStack.switchExclusive(layerId)
+        updateCanvas()
+        refresh()
+    }
+
+    fun applyCanvasLayerState() {
+        val layers = effectiveLayersForCanvas()
+        for (element in controller.elements) {
+            val id = element.elementId
+            val visible = id == null || currentModel.resolveVisibility(id, currentSetId, layers)
+            element.setLayerHidden(!visible)
+            element.invalidate()
+        }
+        if (controller.isContextEditing() && controller.getSelectedElement()?.visibility != android.view.View.VISIBLE) {
+            controller.clearContextSelection()
+        }
+        controller.pruneHiddenContextSelection()
     }
 
     fun originals(): Map<Long, Map<String, CrownOverride>> {
@@ -163,10 +242,24 @@ internal class CrownContextSession(
         return result
     }
 
-    fun save(next: CrownContexts, selectedId: String = currentSetId): Boolean {
+    fun save(next: CrownContexts, selectedId: String = currentSetId): Boolean =
+        saveInternal(next, selectedId, recordHistory = true)
+
+    internal fun saveWithoutHistory(
+        next: CrownContexts,
+        selectedId: String = currentSetId,
+        allowEmptyRows: Boolean = false
+    ): Boolean = saveInternal(next, selectedId, recordHistory = false, allowEmptyRows = allowEmptyRows)
+
+    private fun saveInternal(
+        next: CrownContexts,
+        selectedId: String,
+        recordHistory: Boolean,
+        allowEmptyRows: Boolean = false
+    ): Boolean {
         if (!controller.isContextEditing()) return false
         if (next.sets.isEmpty()) {
-            showSaveFailure("动作集不能为空")
+            showSaveFailure("按键层配置无效")
             return false
         }
         val targetSetId = when {
@@ -186,16 +279,20 @@ internal class CrownContextSession(
             showSaveFailure()
             return false
         }
-        if (beforeRows.isEmpty()) {
+        if (beforeRows.isEmpty() && !allowEmptyRows) {
             showSaveFailure("请先添加控件")
             return false
         }
         if (next == currentModel) {
             if (targetSetId != currentSetId) {
                 currentSetId = targetSetId
+                currentEditingLayerId = ""
+                previewingInEditMode = false
                 layerStack.clear()
                 updateCanvas()
                 refresh()
+            } else {
+                applyCanvasLayerState()
             }
             return true
         }
@@ -215,7 +312,7 @@ internal class CrownContextSession(
                 showSaveFailure()
                 return false
             }
-            if (updates.isNotEmpty()) {
+            if (updates.isNotEmpty() && recordHistory) {
                 val afterRows = beforeRows.map { row ->
                     val extras = updates[row.getAsLong(Element.COLUMN_LONG_ELEMENT_ID)] ?: return@map row
                     ContentValues(row).apply { put(Element.COLUMN_STRING_EXTRA_ATTRIBUTES, extras) }
@@ -230,7 +327,17 @@ internal class CrownContextSession(
         val selectionChanged = targetSetId != currentSetId
         currentModel = next
         currentSetId = targetSetId
-        if (selectionChanged) layerStack.clear() else pruneActiveLayers()
+        if (selectionChanged) {
+            currentEditingLayerId = ""
+            previewingInEditMode = false
+            layerStack.clear()
+        } else {
+            if (currentEditingLayerId.isNotEmpty() && !isCurrentLayer(currentEditingLayerId)) {
+                currentEditingLayerId = ""
+                previewingInEditMode = false
+            }
+            pruneActiveLayers()
+        }
         for (element in controller.elements) {
             val encoded = encodedRows[element.elementId] ?: continue
             element.setCrownExtra(CrownContexts.EXTRA, encoded)
@@ -247,7 +354,8 @@ internal class CrownContextSession(
     fun prepareNew(values: ContentValues) {
         val rawExtras = values.getAsString(Element.COLUMN_STRING_EXTRA_ATTRIBUTES)
         val existingEncoded = contextExtraFromRaw(rawExtras)
-        if (existingEncoded == null && currentModel == DEFAULT_CONTEXTS) return
+        val editingLayer = currentEditingLayerId.takeIf { controller.isContextEditing() && it.isNotEmpty() }
+        if (existingEncoded == null && currentModel == DEFAULT_CONTEXTS && editingLayer == null) return
         val elementId = values.getAsLong(Element.COLUMN_LONG_ELEMENT_ID) ?: return
         var prepared = currentModel
         if (existingEncoded != null) {
@@ -273,6 +381,32 @@ internal class CrownContextSession(
                         }
                     }
                 }
+                val sourceMeta = source.elementMeta[elementId]
+                if (sourceMeta != null && source.ownerLayer(elementId).isEmpty() &&
+                    sourceMeta.hiddenLayers.isNotEmpty()) {
+                    val validLayerIds = HashSet<String>()
+                    for (set in prepared.sets) {
+                        for (layer in set.layers) validLayerIds.add(layer.id)
+                    }
+                    for (layerId in sourceMeta.hiddenLayers) {
+                        if (layerId !in validLayerIds) continue
+                        val targetSet = prepared.sets.firstOrNull { set ->
+                            set.layers.any { it.id == layerId }
+                        } ?: continue
+                        prepared = try {
+                            prepared.setHiddenInLayer(elementId, targetSet.id, layerId, true)
+                        } catch (_: IllegalArgumentException) {
+                            prepared
+                        }
+                    }
+                }
+            }
+        }
+        if (editingLayer != null) {
+            prepared = try {
+                prepared.setOwnerLayer(elementId, currentSetId, editingLayer)
+            } catch (_: IllegalArgumentException) {
+                prepared
             }
         }
         values.put(Element.COLUMN_STRING_EXTRA_ATTRIBUTES, mergeContextExtra(rawExtras, prepared.encode(elementId)))
@@ -290,10 +424,10 @@ internal class CrownContextSession(
     }
 
     private fun updateCanvas() {
-        for (element in controller.elements) element.invalidate()
+        applyCanvasLayerState()
     }
 
-    private fun showSaveFailure(reason: String = "动作集修改未写入") {
+    private fun showSaveFailure(reason: String = "按键层修改未写入") {
         controller.showToast("保存失败：$reason")
     }
 }

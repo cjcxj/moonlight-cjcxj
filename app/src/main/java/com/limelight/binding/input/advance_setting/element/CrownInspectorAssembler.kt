@@ -7,6 +7,7 @@ import android.content.res.Configuration
 import android.content.res.Resources
 import android.graphics.Typeface
 import android.os.Build
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
@@ -24,6 +25,7 @@ import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.widget.SwitchCompat
+import androidx.core.content.ContextCompat
 import com.limelight.Game
 import com.limelight.R
 import com.limelight.binding.input.advance_setting.ControllerManager
@@ -66,6 +68,388 @@ internal class CrownInspectorAssembler(
             CrownInspectorTabs.install(root, scroll)
         }
         refreshCrownInspectorControls(page)
+        normalizeInspectorValueTextColors(page)
+        syncLayerOverrideLock(page, owner)
+    }
+
+    private fun normalizeInspectorValueTextColors(root: View) {
+        if (root is TextView && root !is android.widget.Button && root !is androidx.appcompat.widget.SwitchCompat &&
+            root.id != View.NO_ID
+        ) {
+            val entryName = runCatching { context.resources.getResourceEntryName(root.id) }.getOrNull()
+            if (entryName != null && entryName.contains("_value")) {
+                root.setTextColor(androidx.core.content.ContextCompat.getColor(context, R.color.crown_text_primary))
+            }
+        }
+        if (root is ViewGroup) {
+            for (i in 0 until root.childCount) {
+                normalizeInspectorValueTextColors(root.getChildAt(i))
+            }
+        }
+    }
+
+    private fun syncLayerOverrideLock(page: SuperPageLayout, owner: Element?) {
+        val policy = elementController.layerEditPolicy
+        val usesOverride = owner != null && policy.usesLayerBindingOverride(owner)
+        syncCrownDetailActionBar(page, owner)
+        val root = findCrownDetailScrollView(page)?.getChildAt(0) as? ViewGroup ?: return
+        root.findViewWithTag<View>(TAG_LAYER_OVERRIDE_CARD)?.let { existing ->
+            (existing.parent as? ViewGroup)?.removeView(existing)
+        }
+        if (!usesOverride || owner == null) {
+            setInspectorPropertyControlsLocked(root, null, false)
+            if (owner != null) refreshCrownCombineBadgeRow(page, owner)
+            return
+        }
+        val card = buildLayerOverrideCard(page, owner)
+        root.addView(card, 0, LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT
+        ).apply { bottomMargin = dp(8) })
+        val lockProperties = !policy.canEditGeometry(owner) || !policy.canEditAppearance(owner)
+        setInspectorPropertyControlsLocked(root, card, lockProperties)
+    }
+
+    private fun buildLayerOverrideCard(page: SuperPageLayout, owner: Element): LinearLayout {
+        val layerName = currentEditingLayerName()
+        val textPrimary = ContextCompat.getColor(context, R.color.crown_text_primary)
+        val textSecondary = ContextCompat.getColor(context, R.color.crown_text_secondary)
+        val accentColor = ContextCompat.getColor(context, R.color.ui_shell_accent)
+        val card = LinearLayout(context).apply {
+            tag = TAG_LAYER_OVERRIDE_CARD
+            orientation = LinearLayout.VERTICAL
+            setBackgroundResource(
+                if (isNightMode()) R.drawable.crown_inspector_card_bg else R.drawable.crown_config_section_bg
+            )
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        card.addView(CrownContextPanelUi.text(
+            context, "当前按键层重写", 13f, textPrimary, true
+        ))
+        card.addView(
+            CrownContextPanelUi.text(
+                context, "当前按键层：$layerName", 11.5f, accentColor, true
+            ),
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(3) }
+        )
+        card.addView(
+            CrownContextPanelUi.text(
+                context,
+                "基础层继承按键：仅可重写本层键值与显示文本，位置与外观请切回基础层修改",
+                11.5f,
+                textSecondary
+            ).apply { setLineSpacing(0f, 1.15f) },
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(4) }
+        )
+
+        val slots = contextSlots(owner)
+        val multiSlot = slots.size > 1
+        for ((slot, slotLabel) in slots) {
+            val stateText = layerOverrideStateText(owner, slot)
+            card.addView(
+                CrownContextPanelUi.text(
+                    context,
+                    if (multiSlot) "$slotLabel：$stateText" else stateText,
+                    11.5f,
+                    textPrimary,
+                    true
+                ),
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            )
+            val actions = LinearLayout(context).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+            }
+            val keyButton = createLayerOverrideActionButton(
+                "改键值",
+                if (multiSlot) "$slotLabel · 改键值" else "改键值",
+                LayerOverrideButtonStyle.NORMAL
+            ) {
+                elementController.openQuickKeyPicker(owner, slot) {
+                    syncLayerOverrideLock(page, owner)
+                }
+            }
+            val labelButton = createLayerOverrideActionButton(
+                "改显示文本",
+                if (multiSlot) "$slotLabel · 改显示文本" else "改显示文本",
+                LayerOverrideButtonStyle.NORMAL
+            ) {
+                promptLayerOverrideLabel(page, owner, slot)
+            }
+            val disableButton = createLayerOverrideActionButton(
+                "禁用",
+                if (multiSlot) "$slotLabel · 禁用" else "禁用",
+                LayerOverrideButtonStyle.DANGER
+            ) {
+                saveLayerOverride(page, owner, slot, CrownOverride("null", "禁用"), "已在本层禁用")
+            }
+            val inheritButton = createLayerOverrideActionButton(
+                "恢复继承",
+                if (multiSlot) "$slotLabel · 恢复继承" else "恢复继承",
+                LayerOverrideButtonStyle.SECONDARY
+            ) {
+                saveLayerOverride(page, owner, slot, null, "已恢复继承基础层")
+            }
+            actions.addView(keyButton, layerOverrideActionParams())
+            actions.addView(labelButton, layerOverrideActionParams())
+            actions.addView(disableButton, layerOverrideActionParams())
+            actions.addView(inheritButton, layerOverrideActionParams())
+            card.addView(
+                actions,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { topMargin = dp(6) }
+            )
+        }
+        return card
+    }
+
+    private enum class LayerOverrideButtonStyle { NORMAL, DANGER, SECONDARY }
+
+    private fun createLayerOverrideActionButton(
+        label: String,
+        description: String,
+        style: LayerOverrideButtonStyle,
+        onClick: () -> Unit
+    ): TextView {
+        val textPrimary = ContextCompat.getColor(context, R.color.crown_text_primary)
+        val textSecondary = ContextCompat.getColor(context, R.color.crown_text_secondary)
+        val danger = ContextCompat.getColor(context, R.color.app_action_sheet_danger)
+        return TextView(context).apply {
+            text = label
+            contentDescription = description
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+            setTypeface(typeface, Typeface.BOLD)
+            setTextColor(when (style) {
+                LayerOverrideButtonStyle.NORMAL -> textPrimary
+                LayerOverrideButtonStyle.DANGER -> danger
+                LayerOverrideButtonStyle.SECONDARY -> textSecondary
+            })
+            isSingleLine = true
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+            minimumHeight = dp(34)
+            setPadding(dp(4), 0, dp(4), 0)
+            isClickable = true
+            isFocusable = true
+            if (style == LayerOverrideButtonStyle.DANGER) {
+                background = CrownContextPanelUi.stateful(
+                    context,
+                    ContextCompat.getColor(context, R.color.app_action_sheet_danger_soft),
+                    CrownContextPanelUi.withAlpha(danger, 0x44),
+                    ContextCompat.getColor(context, R.color.app_action_sheet_danger_border),
+                    10,
+                    danger
+                )
+            } else {
+                setBackgroundResource(R.drawable.crown_chip_bg)
+            }
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun layerOverrideActionParams(): LinearLayout.LayoutParams =
+        LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+            marginStart = dp(2)
+            marginEnd = dp(2)
+        }
+
+    private fun currentEditingLayerName(): String {
+        val session = elementController.contexts
+        val layerId = session.editingLayerId
+        val set = session.model.sets.firstOrNull { it.id == session.setId }
+            ?: session.model.sets.firstOrNull()
+        return set?.layers?.firstOrNull { it.id == layerId }?.name ?: layerId
+    }
+
+    private fun layerOverrideStateText(owner: Element, slot: String): String {
+        val session = elementController.contexts
+        val elementId = owner.elementId
+        val layerOverride = elementId?.let {
+            session.model.get(it, session.setId, session.editingLayerId, slot)
+        }
+        val effective = session.resolveForEditingLayer(owner, slot)
+        return when {
+            layerOverride == null -> {
+                val inheritedLabel = effective?.let { elementController.contextOverrideLabel(it) }
+                if (inheritedLabel.isNullOrBlank()) {
+                    "本层状态：继承基础层"
+                } else {
+                    "本层状态：继承基础层（当前生效：$inheritedLabel）"
+                }
+            }
+            layerOverride.tag == "null" -> "本层状态：已禁用（阻断下层）"
+            else -> "本层状态：已重写为 ${elementController.contextOverrideLabel(layerOverride)}"
+        }
+    }
+
+    private fun saveLayerOverride(
+        page: SuperPageLayout,
+        owner: Element,
+        slot: String,
+        value: CrownOverride?,
+        successText: String
+    ) {
+        val session = elementController.contexts
+        val elementId = owner.elementId ?: return
+        if (slot !in contextSlots(owner)) {
+            Toast.makeText(context, "控件或槽位已变化，请重新选择", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!elementController.layerEditPolicy.usesLayerBindingOverride(owner)) {
+            syncLayerOverrideLock(page, owner)
+            return
+        }
+        val layerId = session.editingLayerId
+        if (layerId.isEmpty()) return
+        if (value != null && value.tag != "null" && !CrownContexts.supports(value.tag)) {
+            Toast.makeText(context, "不支持的动作：${value.label.ifBlank { value.tag }}", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val next = try {
+            session.model.bind(elementId, session.setId, layerId, slot, value)
+        } catch (error: IllegalArgumentException) {
+            Toast.makeText(context, error.message ?: "无法保存该按键层重写", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (!session.save(next)) {
+            Toast.makeText(context, "保存失败：仅编辑模式可修改按键层", Toast.LENGTH_SHORT).show()
+            return
+        }
+        Toast.makeText(context, successText, Toast.LENGTH_SHORT).show()
+        syncLayerOverrideLock(page, owner)
+    }
+
+    private fun promptLayerOverrideLabel(page: SuperPageLayout, owner: Element, slot: String) {
+        val session = elementController.contexts
+        val elementId = owner.elementId ?: return
+        val setId = session.setId
+        val layerId = session.editingLayerId
+        if (layerId.isEmpty() || slot !in contextSlots(owner)) return
+        val existing = session.model.get(elementId, setId, layerId, slot)
+        val effective = session.resolveForEditingLayer(owner, slot)
+        val original = try {
+            session.originals()[elementId]?.get(slot)
+        } catch (_: Exception) {
+            null
+        } ?: if (slot == Element.COLUMN_STRING_ELEMENT_VALUE) {
+            owner.getPrimaryKeyValue()?.takeIf { it.isNotBlank() }?.let { value ->
+                CrownOverride(value, runCatching { elementController.contextKeyName(value) }.getOrDefault(value))
+            }
+        } else {
+            null
+        }
+        val fallback = existing ?: effective ?: original
+        val tag = fallback?.tag?.takeIf { it.isNotBlank() }
+        if (tag == null || !CrownContexts.supports(tag)) {
+            Toast.makeText(context, "请先为本层绑定按键，再修改显示文本", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val initial = existing?.label?.trim()?.takeIf { it.isNotEmpty() && it != tag }
+            ?: fallback?.let { elementController.contextOverrideLabel(it) }
+            ?: tag
+        CrownContextPanelUi.showInputDialog(
+            context = context,
+            title = "修改显示文本",
+            message = "仅修改该按键在当前按键层画布上显示的文字，不影响基础层原文本。",
+            hint = "输入显示文本（留空则恢复默认按键名）",
+            initial = initial,
+            maxLength = 24,
+            confirmLabel = "保存"
+        ) { raw ->
+            val liveOwner = elementController.elements.firstOrNull { it.elementId == elementId }
+                ?: return@showInputDialog "控件已不存在"
+            val liveSession = elementController.contexts
+            if (liveSession.setId != setId || liveSession.editingLayerId != layerId) {
+                return@showInputDialog "当前按键层已切换，请重新打开"
+            }
+            if (!elementController.layerEditPolicy.usesLayerBindingOverride(liveOwner) || slot !in contextSlots(liveOwner)) {
+                return@showInputDialog "控件或槽位已变化，请重新选择"
+            }
+            val liveExisting = liveSession.model.get(elementId, setId, layerId, slot)
+            val liveEffective = liveSession.resolveForEditingLayer(liveOwner, slot)
+            val liveTag = liveExisting?.tag ?: liveEffective?.tag ?: tag
+            if (!CrownContexts.supports(liveTag)) return@showInputDialog "不支持的动作"
+            val trimmed = raw.trim()
+            if (trimmed.any { it.isISOControl() }) return@showInputDialog "显示文本不能包含控制字符"
+            val nextLabel = trimmed.ifEmpty {
+                runCatching { elementController.contextKeyName(liveTag) }
+                    .getOrDefault(liveTag).ifBlank { liveTag }
+            }
+            val next = try {
+                liveSession.model.bind(elementId, setId, layerId, slot, CrownOverride(liveTag, nextLabel))
+            } catch (error: IllegalArgumentException) {
+                return@showInputDialog error.message ?: "无法保存该显示文本"
+            }
+            if (!liveSession.save(next)) {
+                return@showInputDialog "保存失败：仅编辑模式可修改按键层"
+            }
+            Toast.makeText(context, "已更新显示文本：$nextLabel", Toast.LENGTH_SHORT).show()
+            syncLayerOverrideLock(page, owner)
+            null
+        }
+    }
+
+    private fun setInspectorPropertyControlsLocked(root: ViewGroup, card: View?, locked: Boolean) {
+        for (i in 0 until root.childCount) {
+            val child = root.getChildAt(i)
+            if (card != null && child === card) continue
+            updateInspectorPropertyControlState(child, card, locked)
+        }
+    }
+
+    private fun updateInspectorPropertyControlState(view: View, card: View?, locked: Boolean) {
+        if (card != null && view === card) return
+        if (view.tag == TAG_LAYER_OVERRIDE_CARD) return
+        if (isSharedInspectorChrome(view)) return
+        if (isInspectorPropertyControl(view)) {
+            if (locked) {
+                if (view.getTag(TAG_LAYER_LOCK_PREV_STATE) == null) {
+                    view.setTag(TAG_LAYER_LOCK_PREV_STATE, Pair(view.isEnabled, view.alpha))
+                }
+                view.isEnabled = false
+                view.alpha = 0.45f
+            } else {
+                val previous = view.getTag(TAG_LAYER_LOCK_PREV_STATE)
+                if (previous is Pair<*, *>) {
+                    view.isEnabled = previous.first as? Boolean ?: true
+                    view.alpha = previous.second as? Float ?: 1f
+                    view.setTag(TAG_LAYER_LOCK_PREV_STATE, null)
+                }
+            }
+        }
+        if (view is ViewGroup) {
+            for (i in 0 until view.childCount) {
+                updateInspectorPropertyControlState(view.getChildAt(i), card, locked)
+            }
+        }
+    }
+
+    private fun isSharedInspectorChrome(view: View): Boolean {
+        val tag = view.tag
+        if (tag == "crown_inspector_header" || tag == CrownInspectorTabsClassifier.TAG_BAR ||
+            tag == "crown_inspector_close" || tag == "crown_header_delete" ||
+            tag == "crown_inspector_preview") {
+            return true
+        }
+        if (view.id == R.id.crown_inspector_preview_view) return true
+        return false
+    }
+
+    private fun isInspectorPropertyControl(view: View): Boolean {
+        if (view is EditText || view is SeekBar || view is SwitchCompat || view is Button ||
+            view is RadioButton || view is ImageButton || view is NumberSeekbar) {
+            return true
+        }
+        return view.isClickable
     }
 
     private fun bindCrownInspectorHeader(page: SuperPageLayout, element: Element?) {
@@ -597,7 +981,9 @@ internal class CrownInspectorAssembler(
             val autoColorButton = createCrownIconActionButton(
                 R.drawable.phc_action_auto_color,
                 context.getString(R.string.crown_auto_color_action)
-            ) { applyCrownAutoColors(autoColorOwner, page) }
+            ) { applyCrownAutoColors(autoColorOwner, page) }.apply {
+                tag = TAG_ACTION_AUTO_COLOR
+            }
             actionBar.addView(autoColorButton, createCrownIconActionParams())
         }
 
@@ -608,6 +994,8 @@ internal class CrownInspectorAssembler(
             ) {
                 elementController.duplicateElement(copyOwner)
                 page.pageReturn()
+            }.apply {
+                tag = TAG_ACTION_COPY
             }
             actionBar.addView(copyAction, LinearLayout.LayoutParams(
                 0, dp(42), 1f))
@@ -617,13 +1005,18 @@ internal class CrownInspectorAssembler(
         }
 
         if (deleteButton != null) {
-            val deleteLabel = if (isGroupOwner) {
-                context.getString(R.string.crown_inspector_delete_group_only)
-            } else {
-                deleteButton.text ?: context.getString(R.string.crown_ctx_delete)
+            val hideInLayer = copyOwner != null &&
+                elementController.layerEditPolicy.deleteAction(copyOwner) == CrownLayerEditPolicy.DeleteAction.HIDE_IN_LAYER
+            val originalDeleteLabel: CharSequence = when {
+                isGroupOwner -> context.getString(R.string.crown_inspector_delete_group_only)
+                else -> deleteButton.text ?: context.getString(R.string.crown_ctx_delete)
             }
+            val deleteLabel = if (hideInLayer) "在本层隐藏" else originalDeleteLabel
             val deleteAction = createCrownTextActionButton(deleteLabel, false) {
                 deleteInspectorElement(page)
+            }.apply {
+                tag = TAG_ACTION_DELETE
+                setTag(TAG_ACTION_ORIGINAL_LABEL, originalDeleteLabel)
             }
             (deleteAction.getChildAt(0) as? TextView)?.setTextColor(
                 context.resources.getColor(R.color.app_action_sheet_danger)
@@ -649,6 +1042,32 @@ internal class CrownInspectorAssembler(
         val root = findCrownDetailScrollView(page)?.getChildAt(0) as? ViewGroup
         if (root != null) {
             hideEmptySectionCards(root, emptySet())
+        }
+    }
+
+    private fun syncCrownDetailActionBar(page: SuperPageLayout, owner: Element?) {
+        val actionBar = page.findViewWithTag<View>(CROWN_DETAIL_ACTION_BAR_TAG) as? ViewGroup ?: return
+        val policy = elementController.layerEditPolicy
+        val lockAppearance = owner != null && !policy.canEditAppearance(owner)
+        val lockDuplicate = owner != null && !policy.canDuplicate(owner)
+        val hideInLayer = owner != null &&
+            policy.deleteAction(owner) == CrownLayerEditPolicy.DeleteAction.HIDE_IN_LAYER
+        actionBar.findViewWithTag<View>(TAG_ACTION_AUTO_COLOR)?.let { button ->
+            button.visibility = if (lockAppearance) View.GONE else View.VISIBLE
+            button.isEnabled = !lockAppearance
+            button.alpha = if (lockAppearance) 0.45f else 1f
+        }
+        actionBar.findViewWithTag<View>(TAG_ACTION_COPY)?.let { action ->
+            action.visibility = if (lockDuplicate) View.GONE else View.VISIBLE
+            action.isEnabled = !lockDuplicate
+            action.alpha = if (lockDuplicate) 0.45f else 1f
+        }
+        actionBar.findViewWithTag<View>(TAG_ACTION_DELETE)?.let { action ->
+            val labelView = (action as? ViewGroup)?.getChildAt(0) as? TextView ?: return@let
+            val originalLabel = action.getTag(TAG_ACTION_ORIGINAL_LABEL) as? CharSequence
+                ?: context.getString(R.string.crown_ctx_delete)
+            labelView.text = if (hideInLayer) "在本层隐藏" else originalLabel
+            labelView.setTextColor(ContextCompat.getColor(context, R.color.app_action_sheet_danger))
         }
     }
 
@@ -704,12 +1123,19 @@ internal class CrownInspectorAssembler(
         if (header == null || page.findViewWithTag<View>("crown_header_delete") != null) {
             return
         }
+        val owner = getCrownAutoColorOwner(page) ?: elementController.getSelectedElement()
+        val deleteDescription: CharSequence = if (owner != null &&
+            elementController.layerEditPolicy.deleteAction(owner) == CrownLayerEditPolicy.DeleteAction.HIDE_IN_LAYER
+        ) {
+            "在本层隐藏"
+        } else if (originalDelete.contentDescription != null) {
+            originalDelete.contentDescription
+        } else {
+            originalDelete.text
+        }
         val deleteButton = createCrownIconActionButton(
             R.drawable.phc_action_trash,
-            if (originalDelete.contentDescription != null)
-                originalDelete.contentDescription
-            else
-                originalDelete.text
+            deleteDescription
         ) { deleteInspectorElement(page) }
         deleteButton.tag = "crown_header_delete"
         deleteButton.setColorFilter(
@@ -962,5 +1388,11 @@ internal class CrownInspectorAssembler(
         private const val TAG_CROWN_THEME_CHIP_PREFIX = "crown_inspector_theme_chip_"
         private const val TAG_CROWN_COMBINE_BADGE_ROW = "crown_inspector_combine_badge_row"
         private const val TAG_CROWN_COMBINE_BADGE_SWITCH = "crown_inspector_combine_badge_switch"
+        private const val TAG_LAYER_OVERRIDE_CARD = "crown_inspector_layer_override"
+        private const val TAG_ACTION_AUTO_COLOR = "crown_action_auto_color"
+        private const val TAG_ACTION_COPY = "crown_action_copy"
+        private const val TAG_ACTION_DELETE = "crown_action_delete"
+        private val TAG_LAYER_LOCK_PREV_STATE: Int = R.id.crown_auto_color_owner
+        private val TAG_ACTION_ORIGINAL_LABEL: Int = R.id.crown_inspector_preview_view
     }
 }

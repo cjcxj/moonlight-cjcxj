@@ -16,6 +16,10 @@ import java.util.IdentityHashMap
 
 internal data class CrownLayer(val id: String, val name: String)
 
+/**
+ * LEGACY COMPATIBILITY BOUNDARY:
+ * 单配置内的按键层容器（仅包含默认基础容器及其 `layers`）。
+ */
 internal data class CrownSet(
     val id: String,
     val name: String,
@@ -29,9 +33,20 @@ internal data class CrownOverride(val tag: String, val label: String) {
     }
 }
 
+internal data class CrownElementLayerMeta(
+    val ownerLayer: String = "",
+    val hiddenLayers: Set<String> = emptySet()
+) {
+    val isEmpty: Boolean
+        get() = ownerLayer.isEmpty() && hiddenLayers.isEmpty()
+}
+
+internal data class CrownLayerAction(val prefix: String, val layerId: String, val keyTag: String?)
+
 internal data class CrownContexts(
     val sets: List<CrownSet> = listOf(CrownSet("base", "默认")),
-    val overrides: Map<Long, Map<String, CrownOverride>> = emptyMap()
+    val overrides: Map<Long, Map<String, CrownOverride>> = emptyMap(),
+    val elementMeta: Map<Long, CrownElementLayerMeta> = emptyMap()
 ) {
     fun get(elementId: Long, setId: String, layerId: String, slot: String): CrownOverride? {
         if (!isSupportedSlot(slot)) return null
@@ -55,6 +70,71 @@ internal data class CrownContexts(
         return elementOverrides[keyOf(setId, "", slot)]
     }
 
+    fun ownerLayer(elementId: Long): String = elementMeta[elementId]?.ownerLayer ?: ""
+
+    fun setOwnerLayer(elementId: Long, setId: String, layerId: String): CrownContexts {
+        val set = requireSet(setId)
+        if (layerId.isNotEmpty() && set.layers.none { it.id == layerId }) {
+            throw IllegalArgumentException("按键层不存在")
+        }
+        return updateMeta(elementId) { it.copy(ownerLayer = layerId) }
+    }
+
+    fun isHiddenInLayer(elementId: Long, layerId: String): Boolean =
+        layerId.isNotEmpty() && elementMeta[elementId]?.hiddenLayers?.contains(layerId) == true
+
+    fun setHiddenInLayer(
+        elementId: Long,
+        setId: String,
+        layerId: String,
+        hidden: Boolean
+    ): CrownContexts {
+        val set = requireSet(setId)
+        if (layerId.isEmpty() || set.layers.none { it.id == layerId }) {
+            throw IllegalArgumentException("按键层不存在")
+        }
+        return updateMeta(elementId) { meta ->
+            val updatedHidden = if (hidden) meta.hiddenLayers + layerId else meta.hiddenLayers - layerId
+            meta.copy(hiddenLayers = updatedHidden)
+        }
+    }
+
+    fun resolveVisibility(elementId: Long, setId: String, active: List<String>): Boolean {
+        val meta = elementMeta[elementId] ?: return true
+        if (meta.ownerLayer.isNotEmpty()) return meta.ownerLayer in active
+        if (meta.hiddenLayers.isEmpty()) return true
+        val set = sets.firstOrNull { it.id == setId } ?: return true
+        for (index in active.indices.reversed()) {
+            val layerId = active[index]
+            if (layerId.isEmpty() || set.layers.none { it.id == layerId }) continue
+            return layerId !in meta.hiddenLayers
+        }
+        return true
+    }
+
+    fun elementsOwnedByLayer(layerId: String): Set<Long> {
+        if (layerId.isEmpty()) return emptySet()
+        val result = LinkedHashSet<Long>()
+        for ((elementId, meta) in elementMeta) {
+            if (meta.ownerLayer == layerId) result.add(elementId)
+        }
+        return result
+    }
+
+    fun removeElements(elementIds: Set<Long>): CrownContexts {
+        if (elementIds.isEmpty()) return this
+        val updatedOverrides = LinkedHashMap<Long, Map<String, CrownOverride>>()
+        for ((elementId, entries) in overrides) {
+            if (elementId !in elementIds) updatedOverrides[elementId] = entries
+        }
+        val updatedMeta = LinkedHashMap<Long, CrownElementLayerMeta>()
+        for ((elementId, meta) in elementMeta) {
+            if (elementId !in elementIds) updatedMeta[elementId] = meta
+        }
+        if (updatedOverrides.size == overrides.size && updatedMeta.size == elementMeta.size) return this
+        return copy(overrides = updatedOverrides, elementMeta = updatedMeta)
+    }
+
     fun bind(
         elementId: Long,
         setId: String,
@@ -64,7 +144,7 @@ internal data class CrownContexts(
     ): CrownContexts {
         val set = requireSet(setId)
         if (layerId.isNotEmpty() && set.layers.none { it.id == layerId }) {
-            throw IllegalArgumentException("动作层不存在")
+            throw IllegalArgumentException("按键层不存在")
         }
         if (!isSupportedSlot(slot)) throw IllegalArgumentException("不支持的按键槽位")
         if (value != null) {
@@ -74,7 +154,7 @@ internal data class CrownContexts(
             }
             val setById = sets.associateBy { it.id }
             if (!supportsTagReferences(value.tag, setId, setById)) {
-                throw IllegalArgumentException("动作引用的动作集或动作层不存在")
+                throw IllegalArgumentException("引用的按键层不存在")
             }
         }
         val existingElement = overrides[elementId].orEmpty()
@@ -87,78 +167,13 @@ internal data class CrownContexts(
         return copy(overrides = updatedOverrides)
     }
 
-    /**
-     * Appends a copy of [sourceId]. Layers keep their local IDs so @hold/@toggle references
-     * remain valid inside the copy. Portable originals and existing overrides become base
-     * overrides; non-portable originals are omitted so they keep inheriting.
-     */
-    fun copySet(
-        sourceId: String,
-        name: String,
-        originals: Map<Long, Map<String, CrownOverride>>
-    ): CrownContexts {
-        val source = requireSet(sourceId)
-        val normalizedName = validateName(name, "动作集")
-        if (sets.size >= MAX_SETS) throw IllegalArgumentException("最多只能有 $MAX_SETS 个动作集")
-        if (sets.any { it.name == normalizedName }) throw IllegalArgumentException("动作集名称已存在")
-        val newId = nextId("set-", sets.map { it.id }.toSet())
-        val newSet = CrownSet(newId, normalizedName, source.layers.toList())
-        val newSets = sets + newSet
-        val setById = newSets.associateBy { it.id }
-        val elements = LinkedHashSet<Long>()
-        elements.addAll(overrides.keys)
-        elements.addAll(originals.keys)
-        val updated = LinkedHashMap(overrides)
-        for (elementId in elements) {
-            val additions = LinkedHashMap<String, CrownOverride>()
-            for ((slot, value) in originals[elementId].orEmpty()) {
-                if (!isSupportedSlot(slot)) continue
-                if (!isPortableValue(value, newId, setById)) continue
-                additions[keyOf(newId, "", slot)] = value
-            }
-            for ((key, value) in overrides[elementId].orEmpty()) {
-                val parts = splitKey(key) ?: continue
-                val (entrySetId, layerId, slot) = parts
-                if (entrySetId != sourceId || !isSupportedSlot(slot)) continue
-                if (layerId.isNotEmpty() && newSet.layers.none { it.id == layerId }) continue
-                if (!isPortableValue(value, newId, setById)) continue
-                additions[keyOf(newId, layerId, slot)] = value
-            }
-            if (additions.isEmpty()) continue
-            val merged = LinkedHashMap(overrides[elementId].orEmpty())
-            merged.putAll(additions)
-            updated[elementId] = merged
-        }
-        return CrownContexts(newSets, updated)
-    }
-
-    fun renameSet(id: String, name: String): CrownContexts {
-        requireSet(id)
-        val normalizedName = validateName(name, "动作集")
-        if (sets.any { it.id != id && it.name == normalizedName }) {
-            throw IllegalArgumentException("动作集名称已存在")
-        }
-        return copy(sets = sets.map { if (it.id == id) it.copy(name = normalizedName) else it })
-    }
-
-    fun deleteSet(id: String): CrownContexts {
-        requireSet(id)
-        if (sets.size <= 1) throw IllegalArgumentException("至少保留一个动作集")
-        val remainingSets = sets.filterNot { it.id == id }
-        val remainingById = remainingSets.associateBy { it.id }
-        val updatedOverrides = cleanOverrides(remainingById) { parts, value ->
-            parts.first != id && value.tag != "@set:$id"
-        }
-        return CrownContexts(remainingSets, updatedOverrides)
-    }
-
     fun addLayer(setId: String, name: String): CrownContexts {
         val set = requireSet(setId)
-        val normalizedName = validateName(name, "动作层")
+        val normalizedName = validateName(name, "按键层")
         if (set.layers.size >= MAX_LAYERS) {
-            throw IllegalArgumentException("每个动作集最多只能有 $MAX_LAYERS 个动作层")
+            throw IllegalArgumentException("最多只能有 $MAX_LAYERS 个按键层")
         }
-        if (set.layers.any { it.name == normalizedName }) throw IllegalArgumentException("动作层名称已存在")
+        if (set.layers.any { it.name == normalizedName }) throw IllegalArgumentException("按键层名称已存在")
         val id = nextId("layer-", set.layers.map { it.id }.toSet())
         val layer = CrownLayer(id, normalizedName)
         return copy(sets = sets.map {
@@ -168,10 +183,10 @@ internal data class CrownContexts(
 
     fun renameLayer(setId: String, id: String, name: String): CrownContexts {
         val set = requireSet(setId)
-        if (set.layers.none { it.id == id }) throw IllegalArgumentException("动作层不存在")
-        val normalizedName = validateName(name, "动作层")
+        if (set.layers.none { it.id == id }) throw IllegalArgumentException("按键层不存在")
+        val normalizedName = validateName(name, "按键层")
         if (set.layers.any { it.id != id && it.name == normalizedName }) {
-            throw IllegalArgumentException("动作层名称已存在")
+            throw IllegalArgumentException("按键层名称已存在")
         }
         return copy(sets = sets.map { candidate ->
             if (candidate.id != setId) candidate
@@ -183,19 +198,27 @@ internal data class CrownContexts(
 
     fun deleteLayer(setId: String, id: String): CrownContexts {
         val set = requireSet(setId)
-        if (set.layers.none { it.id == id }) throw IllegalArgumentException("动作层不存在")
+        if (set.layers.none { it.id == id }) throw IllegalArgumentException("按键层不存在")
         val updatedSets = sets.map {
             if (it.id == setId) it.copy(layers = it.layers.filterNot { layer -> layer.id == id }) else it
         }
         val setById = updatedSets.associateBy { it.id }
         val updatedOverrides = cleanOverrides(setById) { parts, value ->
             if (parts.first == setId) {
-                parts.second != id && value.tag != "@hold:$id" && value.tag != "@toggle:$id"
+                parts.second != id && parseLayerAction(value.tag)?.layerId != id
             } else {
                 true
             }
         }
-        return CrownContexts(updatedSets, updatedOverrides)
+        val updatedMeta = LinkedHashMap<Long, CrownElementLayerMeta>()
+        for ((elementId, meta) in elementMeta) {
+            val next = meta.copy(
+                ownerLayer = if (meta.ownerLayer == id) "" else meta.ownerLayer,
+                hiddenLayers = if (id in meta.hiddenLayers) meta.hiddenLayers - id else meta.hiddenLayers
+            )
+            if (!next.isEmpty) updatedMeta[elementId] = next
+        }
+        return CrownContexts(updatedSets, updatedOverrides, updatedMeta)
     }
 
     /** Serializes the set catalog and only [elementId]'s overrides into an extras JSON string. */
@@ -233,12 +256,26 @@ internal data class CrownContexts(
             overridesJson.add(overrideJson)
         }
         root.add("overrides", overridesJson)
-        return GSON.toJson(root).also { require(it.length <= MAX_JSON_LENGTH) { "此控件的动作集数据过大" } }
+        val meta = elementMeta[elementId]
+        if (meta != null) {
+            val validLayerIds = sets.asSequence()
+                .flatMap { it.layers.asSequence() }
+                .mapTo(HashSet()) { it.id }
+            if (meta.ownerLayer.isNotEmpty() && meta.ownerLayer in validLayerIds) {
+                root.addProperty("ownerLayer", meta.ownerLayer)
+            }
+            val hiddenLayers = meta.hiddenLayers.filter { it in validLayerIds }.sorted()
+            if (hiddenLayers.isNotEmpty()) {
+                val hiddenJson = JsonArray()
+                for (layerId in hiddenLayers) hiddenJson.add(layerId)
+                root.add("hiddenLayers", hiddenJson)
+            }
+        }
+        return GSON.toJson(root).also { require(it.length <= MAX_JSON_LENGTH) { "此控件的按键层数据过大" } }
     }
 
     companion object {
         const val EXTRA = "crownContextsV1"
-        const val MAX_SETS = 12
         const val MAX_LAYERS = 12
         const val MAX_NAME_LENGTH = 16
 
@@ -265,15 +302,41 @@ internal data class CrownContexts(
                 return CrownBindingActions.parseMacro(tag).isValid
             }
             return when {
-                tag.startsWith("@set:") -> isValidIdRef(tag.removePrefix("@set:"))
-                tag.startsWith("@hold:") -> isValidIdRef(tag.removePrefix("@hold:"))
-                tag.startsWith("@toggle:") -> isValidIdRef(tag.removePrefix("@toggle:"))
+                tag.startsWith("@hold:") || tag.startsWith("@toggle:") || tag.startsWith("@switch:") ->
+                    parseLayerAction(tag) != null
                 hasNumericSuffix(tag, 'k') -> boundedNumber(tag, 'k') in 1..32_767
                 hasNumericSuffix(tag, 'm') -> boundedNumber(tag, 'm') in 1..5
                 hasNumericSuffix(tag, 'g') -> boundedNumber(tag, 'g') in 1..65_535
                 else -> false
             }
         }
+
+        fun parseLayerAction(tag: String): CrownLayerAction? {
+            if (tag.isEmpty() || tag.length > MAX_TAG_LENGTH) return null
+            val prefix = when {
+                tag.startsWith("@hold:") -> "@hold:"
+                tag.startsWith("@toggle:") -> "@toggle:"
+                tag.startsWith("@switch:") -> "@switch:"
+                else -> return null
+            }
+            val body = tag.removePrefix(prefix)
+            val separator = body.indexOf('|')
+            val layerId = if (separator >= 0) body.substring(0, separator) else body
+            val keyTag = if (separator >= 0) body.substring(separator + 1) else null
+            if (prefix == "@switch:") {
+                if (layerId.isNotEmpty() && !isValidId(layerId)) return null
+            } else {
+                if (!isValidId(layerId)) return null
+            }
+            if (keyTag != null) {
+                if (keyTag.isEmpty() || keyTag == "null" || keyTag.startsWith("@")) return null
+                if (!supports(keyTag)) return null
+            }
+            return CrownLayerAction(prefix, layerId, keyTag)
+        }
+
+        fun encodeLayerAction(prefix: String, layerId: String, keyTag: String? = null): String =
+            if (keyTag == null) prefix + layerId else "$prefix$layerId|$keyTag"
 
         /** Decodes rows keyed by the caller's element row IDs; bad rows/entries safely fall back. */
         fun decode(rows: Map<Long, String>): CrownContexts {
@@ -288,7 +351,12 @@ internal data class CrownContexts(
                     .thenBy { it.second.sets.sumOf { set -> set.layers.size } }
             )?.second?.sets ?: return CrownContexts()
             val setById = chosenSets.associateBy { it.id }
+            val knownLayerIds = HashSet<String>()
+            for (set in chosenSets) {
+                for (layer in set.layers) knownLayerIds.add(layer.id)
+            }
             val decodedOverrides = LinkedHashMap<Long, Map<String, CrownOverride>>()
+            val decodedMeta = LinkedHashMap<Long, CrownElementLayerMeta>()
             for ((elementId, payload) in parsedRows) {
                 val entries = LinkedHashMap<String, CrownOverride>()
                 for (raw in payload.overrides) {
@@ -299,13 +367,31 @@ internal data class CrownContexts(
                     entries[keyOf(raw.setId, raw.layerId, raw.slot)] = CrownOverride(raw.tag, raw.label)
                 }
                 if (entries.isNotEmpty()) decodedOverrides[elementId] = entries
+                val owner = if (payload.ownerLayer in knownLayerIds) payload.ownerLayer else ""
+                val hidden = LinkedHashSet<String>()
+                for (layerId in payload.hiddenLayers) {
+                    if (layerId in knownLayerIds) hidden.add(layerId)
+                }
+                if (owner.isNotEmpty() || hidden.isNotEmpty()) {
+                    decodedMeta[elementId] = CrownElementLayerMeta(owner, hidden)
+                }
             }
-            return CrownContexts(chosenSets, decodedOverrides)
+            return CrownContexts(chosenSets, decodedOverrides, decodedMeta)
         }
     }
 
+    private fun updateMeta(
+        elementId: Long,
+        transform: (CrownElementLayerMeta) -> CrownElementLayerMeta
+    ): CrownContexts {
+        val next = transform(elementMeta[elementId] ?: CrownElementLayerMeta())
+        val updated = LinkedHashMap(elementMeta)
+        if (next.isEmpty) updated.remove(elementId) else updated[elementId] = next
+        return copy(elementMeta = updated)
+    }
+
     private fun requireSet(id: String): CrownSet =
-        sets.firstOrNull { it.id == id } ?: throw IllegalArgumentException("动作集不存在")
+        sets.firstOrNull { it.id == id } ?: throw IllegalArgumentException("基础层配置不存在")
 
     private fun cleanOverrides(
         setById: Map<String, CrownSet>,
@@ -375,6 +461,16 @@ internal class CrownLayerStack {
         locked.retainAll(validIds)
     }
 
+    fun switchExclusive(id: String) {
+        order.clear()
+        owners.clear()
+        locked.clear()
+        if (id.isNotEmpty()) {
+            locked.add(id)
+            order.add(id)
+        }
+    }
+
     fun clear() {
         order.clear()
         owners.clear()
@@ -396,7 +492,9 @@ private data class RawOverride(
 
 private data class ParsedPayload(
     val sets: List<CrownSet>,
-    val overrides: List<RawOverride>
+    val overrides: List<RawOverride>,
+    val ownerLayer: String = "",
+    val hiddenLayers: Set<String> = emptySet()
 )
 
 private fun keyOf(setId: String, layerId: String, slot: String): String = "$setId/$layerId/$slot"
@@ -452,14 +550,10 @@ private fun supportsTagReferences(
     setId: String,
     setById: Map<String, CrownSet>
 ): Boolean = when {
-    tag.startsWith("@set:") -> tag.removePrefix("@set:") in setById
-    tag.startsWith("@hold:") -> {
-        val layerId = tag.removePrefix("@hold:")
-        setById[setId]?.layers?.any { it.id == layerId } == true
-    }
-    tag.startsWith("@toggle:") -> {
-        val layerId = tag.removePrefix("@toggle:")
-        setById[setId]?.layers?.any { it.id == layerId } == true
+    tag.startsWith("@hold:") || tag.startsWith("@toggle:") || tag.startsWith("@switch:") -> {
+        val action = CrownContexts.parseLayerAction(tag) ?: return false
+        action.layerId.isEmpty() ||
+            setById[setId]?.layers?.any { it.id == action.layerId } == true
     }
     else -> true
 }
@@ -467,8 +561,6 @@ private fun supportsTagReferences(
 private fun isValidId(id: String): Boolean =
     id.isNotEmpty() && id.length <= 64 &&
         id.none { it == '/' || it.isWhitespace() || it.isISOControl() }
-
-private fun isValidIdRef(id: String): Boolean = isValidId(id)
 
 private fun isValidStoredName(name: String): Boolean =
     name.isNotEmpty() && name.length <= CrownContexts.MAX_NAME_LENGTH &&
@@ -486,7 +578,13 @@ private fun parsePayload(json: String): ParsedPayload? {
     val root = parseStrictJson(json) ?: return null
     if (!root.isJsonObject) return null
     val obj = root.asJsonObject
-    if (obj.keySet().any { it != "version" && it != "sets" && it != "overrides" }) return null
+    if (obj.keySet().any {
+            it != "version" && it != "sets" && it != "overrides" &&
+                it != "ownerLayer" && it != "hiddenLayers"
+        }
+    ) {
+        return null
+    }
     val version = obj.get("version") ?: return null
     if (!version.isJsonPrimitive || !version.asJsonPrimitive.isNumber || version.asString != "1") {
         return null
@@ -494,7 +592,7 @@ private fun parsePayload(json: String): ParsedPayload? {
     val setsElement = obj.get("sets") ?: return null
     if (!setsElement.isJsonArray) return null
     val setsArray = setsElement.asJsonArray
-    if (setsArray.size() !in 1..CrownContexts.MAX_SETS) return null
+    if (setsArray.size() != 1) return null
     val sets = ArrayList<CrownSet>(setsArray.size())
     val seenSetIds = HashSet<String>()
     val seenSetNames = HashSet<String>()
@@ -527,6 +625,24 @@ private fun parsePayload(json: String): ParsedPayload? {
         }
         sets += CrownSet(setId, setName, layers)
     }
+    var ownerLayer = ""
+    val ownerElement = obj.get("ownerLayer")
+    if (ownerElement != null) {
+        if (!ownerElement.isJsonPrimitive || !ownerElement.asJsonPrimitive.isString) return null
+        val owner = ownerElement.asString
+        if (owner.isNotEmpty() && !isValidId(owner)) return null
+        ownerLayer = owner
+    }
+    val hiddenLayers = LinkedHashSet<String>()
+    obj.get("hiddenLayers")?.let { hiddenElement ->
+        if (!hiddenElement.isJsonArray) return null
+        for (item in hiddenElement.asJsonArray) {
+            if (!item.isJsonPrimitive || !item.asJsonPrimitive.isString) return null
+            val layerId = item.asString
+            if (!isValidId(layerId)) return null
+            hiddenLayers.add(layerId)
+        }
+    }
     val overrides = ArrayList<RawOverride>()
     val overridesElement = obj.get("overrides")
     if (overridesElement != null) {
@@ -546,7 +662,7 @@ private fun parsePayload(json: String): ParsedPayload? {
             overrides += RawOverride(setId, layerId, slot, tag, label)
         }
     }
-    return ParsedPayload(sets, overrides)
+    return ParsedPayload(sets, overrides, ownerLayer, hiddenLayers)
 }
 
 private fun parseStrictJson(json: String): JsonElement? {

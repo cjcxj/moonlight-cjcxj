@@ -77,9 +77,13 @@ internal class CrownWheelCombinationDialog(
             addGroupButton.visibility = View.VISIBLE
         }
 
+        val primaryTextColor = context.resources.getColor(R.color.crown_text_primary)
+        val secondaryTextColor = context.resources.getColor(R.color.crown_text_secondary)
+
         if (currentKeys.isEmpty()) {
             val emptyText = TextView(context)
             emptyText.setText(R.string.wheel_empty_keys)
+            emptyText.setTextColor(secondaryTextColor)
             emptyText.setPadding(0, 10, 0, 10)
             keysContainer.addView(emptyText)
         } else if (isGroup) {
@@ -93,6 +97,7 @@ internal class CrownWheelCombinationDialog(
                         R.string.wheel_group_button_action,
                         context.getString(R.string.wheel_value_group, groupButton.getText())
                     )
+                    groupBtnDisplay.setTextColor(primaryTextColor)
                     groupBtnDisplay.isAllCaps = false
 
                     groupBtnDisplay.setOnClickListener {
@@ -113,6 +118,7 @@ internal class CrownWheelCombinationDialog(
                     addGroupButton.visibility = View.VISIBLE
                     val errorText = TextView(context)
                     errorText.text = context.getString(R.string.wheel_group_wrong_type, elementId)
+                    errorText.setTextColor(secondaryTextColor)
                     keysContainer.addView(errorText)
                 }
             } catch (e: Exception) {
@@ -121,6 +127,7 @@ internal class CrownWheelCombinationDialog(
                 addGroupButton.visibility = View.VISIBLE
                 val errorText = TextView(context)
                 errorText.setText(R.string.wheel_group_missing)
+                errorText.setTextColor(secondaryTextColor)
                 keysContainer.addView(errorText)
             }
         } else {
@@ -133,6 +140,7 @@ internal class CrownWheelCombinationDialog(
                     pageDeviceController.getKeyNameByValue(currentKey)
                 )
                 keyView.textSize = 16f
+                keyView.setTextColor(primaryTextColor)
                 keyView.setBackgroundResource(R.drawable.enabled_square)
                 keyView.setPadding(20, 15, 20, 15)
                 keyView.gravity = Gravity.CENTER
@@ -162,6 +170,7 @@ internal class CrownWheelCombinationDialog(
                     )
                     val editMacroButton = Button(context)
                     editMacroButton.setText(R.string.crown_wheel_edit_macro)
+                    editMacroButton.setTextColor(primaryTextColor)
                     val editParams = LinearLayout.LayoutParams(
                         ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
                     )
@@ -181,7 +190,8 @@ internal class CrownWheelCombinationDialog(
                             editCallBack, View.VISIBLE, View.VISIBLE, View.VISIBLE,
                             initialTag = initialTag,
                             allowMacro = true,
-                            onDismiss = { if (isAttachedAndEdited()) dialog.show() }
+                            onDismiss = { if (isAttachedAndEdited()) dialog.show() },
+                            allowLayerActions = false
                         )
                     }
                     keyRow.addView(keyView)
@@ -217,7 +227,10 @@ internal class CrownWheelCombinationDialog(
 
         val currentValue = segmentValueAt(index)
         if (isPopupMode() && WheelPadBindings.popupAction(currentValue) != currentValue) {
-            dialogLayout.addView(TextView(context).apply { setText(R.string.crown_popup_macro_hint) })
+            dialogLayout.addView(TextView(context).apply {
+                setText(R.string.crown_popup_macro_hint)
+                setTextColor(context.resources.getColor(R.color.crown_text_secondary))
+            })
         }
         val currentKeys = ArrayList<String>()
         if (currentValue.isNotEmpty() && currentValue != "null") {

@@ -619,13 +619,12 @@ abstract class Element(attributesMap: Map<String, Any>, elementController: Eleme
         super.onDraw(canvas)
     }
 
-    private fun resizeFrameExpand(): Float {
-        val density = resources.displayMetrics.density
-        val minSide = minOf(width, height).toFloat()
-        return maxOf(4f * density, (52f * density - minSide) / 2f).coerceAtMost(6f * density)
-    }
+    private fun resizeFrameExpand(): Float = 0f
 
     fun hitTestResizeCornerGlobal(globalX: Float, globalY: Float): Int {
+        if (!elementController.layerEditPolicy.canEditGeometry(this)) {
+            return CORNER_NONE
+        }
         if (!elementController.isSelectedElement(this) || elementController.isMultiSelectMode() ||
             elementController.isStyleBrushArmed() || elementController.isTapToBindMode()) {
             return CORNER_NONE
@@ -642,9 +641,6 @@ abstract class Element(attributesMap: Map<String, Any>, elementController: Eleme
         }
         val expand = resizeFrameExpand()
         val hitRadius = 26f * density
-        if (hypot((x + expand).toDouble(), (y + expand).toDouble()) <= hitRadius) return CORNER_TOP_LEFT
-        if (hypot((x - width - expand).toDouble(), (y + expand).toDouble()) <= hitRadius) return CORNER_TOP_RIGHT
-        if (hypot((x + expand).toDouble(), (y - height - expand).toDouble()) <= hitRadius) return CORNER_BOTTOM_LEFT
         if (hypot((x - width - expand).toDouble(), (y - height - expand).toDouble()) <= hitRadius) return CORNER_BOTTOM_RIGHT
         return CORNER_NONE
     }
@@ -712,22 +708,21 @@ abstract class Element(attributesMap: Map<String, Any>, elementController: Eleme
         rect.set(-expand, -expand, width + expand, height + expand)
         canvas.drawRoundRect(rect, 8f * density, 8f * density, selection)
 
-        if (isPrimary && !elementController.isMultiSelectMode()) {
+        if (isPrimary && !elementController.isMultiSelectMode() &&
+            elementController.layerEditPolicy.canEditGeometry(this)) {
             val handleRadius = 5f * density
             val glowRadius = 9f * density
-            for (corner in 0..3) {
-                val x = if (corner % 2 == 0) rect.left else rect.right
-                val y = if (corner < 2) rect.top else rect.bottom
-                selection.style = Paint.Style.FILL
-                selection.color = (accent and 0x00FFFFFF) or 0x2A000000
-                canvas.drawCircle(x, y, glowRadius, selection)
-                selection.color = 0xF00B0F17.toInt()
-                canvas.drawCircle(x, y, handleRadius, selection)
-                selection.style = Paint.Style.STROKE
-                selection.strokeWidth = 1.8f * density
-                selection.color = 0xFFF2F6FF.toInt()
-                canvas.drawCircle(x, y, handleRadius, selection)
-            }
+            val x = rect.right
+            val y = rect.bottom
+            selection.style = Paint.Style.FILL
+            selection.color = (accent and 0x00FFFFFF) or 0x2A000000
+            canvas.drawCircle(x, y, glowRadius, selection)
+            selection.color = 0xF00B0F17.toInt()
+            canvas.drawCircle(x, y, handleRadius, selection)
+            selection.style = Paint.Style.STROKE
+            selection.strokeWidth = 1.8f * density
+            selection.color = 0xFFF2F6FF.toInt()
+            canvas.drawCircle(x, y, handleRadius, selection)
         }
 
         if (isPrimary && activeResizeCorner != CORNER_NONE) {
@@ -766,6 +761,9 @@ abstract class Element(attributesMap: Map<String, Any>, elementController: Eleme
     }
 
     private fun hitTestResizeCorner(x: Float, y: Float): Int {
+        if (!elementController.layerEditPolicy.canEditGeometry(this)) {
+            return CORNER_NONE
+        }
         if (!elementController.isSelectedElement(this) || elementController.isMultiSelectMode()) {
             return CORNER_NONE
         }
@@ -778,12 +776,8 @@ abstract class Element(attributesMap: Map<String, Any>, elementController: Eleme
         val expand = resizeFrameExpand()
         val out = 4f * density
         val hitRadius = 22f * density
-        val near = -expand - out
         val right = width + expand + out
         val bottom = height + expand + out
-        if (hypot((x - near).toDouble(), (y - near).toDouble()) <= hitRadius) return CORNER_TOP_LEFT
-        if (hypot((x - right).toDouble(), (y - near).toDouble()) <= hitRadius) return CORNER_TOP_RIGHT
-        if (hypot((x - near).toDouble(), (y - bottom).toDouble()) <= hitRadius) return CORNER_BOTTOM_LEFT
         if (hypot((x - right).toDouble(), (y - bottom).toDouble()) <= hitRadius) return CORNER_BOTTOM_RIGHT
         return CORNER_NONE
     }
@@ -817,6 +811,33 @@ abstract class Element(attributesMap: Map<String, Any>, elementController: Eleme
     }
 
     open fun releaseLatchedInput() {
+    }
+
+    @set:JvmName("setGroupHiddenFlag")
+    internal var groupHidden: Boolean = false
+    @set:JvmName("setLayerHiddenFlag")
+    internal var layerHidden: Boolean = false
+
+    internal fun setGroupHidden(hidden: Boolean) {
+        groupHidden = hidden
+        refreshEffectiveVisibility()
+    }
+
+    internal fun setLayerHidden(hidden: Boolean) {
+        layerHidden = hidden
+        refreshEffectiveVisibility()
+    }
+
+    protected open fun isSelfHidden(): Boolean = false
+
+    internal fun refreshEffectiveVisibility() {
+        val hidden = groupHidden || layerHidden || isSelfHidden()
+        val target = if (hidden) View.INVISIBLE else View.VISIBLE
+        if (visibility == View.VISIBLE && target == View.INVISIBLE &&
+            !elementController.isPreservedDuringLayerVisibility(this)) {
+            releaseLatchedInput()
+        }
+        if (visibility != target) visibility = target
     }
 
     private fun beginTap(event: MotionEvent) {
@@ -900,6 +921,9 @@ abstract class Element(attributesMap: Map<String, Any>, elementController: Eleme
                         val rawDx = event.rawX - lastRawX
                         val rawDy = event.rawY - lastRawY
                         updateTap(rawDx, rawDy)
+                        if (!elementController.layerEditPolicy.canEditGeometry(this)) {
+                            return true
+                        }
                         if (!editTransformStarted && hypot(rawDx, rawDy) < touchSlop) return true
                         if (activeResizeCorner != CORNER_NONE) {
                             editTransformStarted = true

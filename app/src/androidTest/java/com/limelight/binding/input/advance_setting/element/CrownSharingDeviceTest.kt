@@ -293,6 +293,110 @@ class CrownSharingDeviceTest {
         assertSourceUnchanged(db, profileId, rowsBefore, payload)
     }
 
+    @Test
+    fun keyLayerProfileSurvivesCrownStoreBundleAndLegacyExportLosslessly() = withIsolatedDatabase { db, scope ->
+        val profileId = scope.newNegativeId()
+        db.insertConfig(ContentValues().apply {
+            put("config_id", profileId)
+            put("config_name", "按键层分享源")
+        })
+        var model = CrownContexts().addLayer("base", "瞄准")
+        val layerId = model.sets.first().layers.first().id
+        model = model
+            .bind(1L, "base", layerId, "element_value", CrownOverride("k35", "改键"))
+            .setHiddenInLayer(2L, "base", layerId, true)
+            .setOwnerLayer(3L, "base", layerId)
+
+        fun extrasWithContexts(elementId: Long, baseExtras: String? = null): String {
+            val root = if (baseExtras.isNullOrBlank()) JSONObject() else JSONObject(baseExtras)
+            root.put(CrownContexts.EXTRA, model.encode(elementId))
+            return root.toString()
+        }
+
+        db.insertElement(DigitalCommonButton.getInitialInfo().apply {
+            put("config_id", profileId)
+            put("element_id", 1L)
+            put(Element.COLUMN_STRING_ELEMENT_TEXT, "基础键")
+            put(Element.COLUMN_STRING_ELEMENT_VALUE, "k29")
+            put(Element.COLUMN_STRING_EXTRA_ATTRIBUTES, extrasWithContexts(1L))
+        })
+        db.insertElement(DigitalCommonButton.getInitialInfo().apply {
+            put("config_id", profileId)
+            put("element_id", 2L)
+            put(Element.COLUMN_STRING_ELEMENT_TEXT, "切层触发")
+            put(Element.COLUMN_STRING_ELEMENT_VALUE, "@hold:$layerId|k48")
+            put(Element.COLUMN_STRING_EXTRA_ATTRIBUTES, extrasWithContexts(2L))
+        })
+        db.insertElement(DigitalCommonButton.getInitialInfo().apply {
+            put("config_id", profileId)
+            put("element_id", 3L)
+            put(Element.COLUMN_STRING_ELEMENT_TEXT, "瞄准专属")
+            put(Element.COLUMN_STRING_ELEMENT_VALUE, "k30")
+            put(Element.COLUMN_STRING_EXTRA_ATTRIBUTES, extrasWithContexts(3L))
+        })
+        val wheelInit = WheelPad.getInitialInfo()
+        db.insertElement(wheelInit.apply {
+            put("config_id", profileId)
+            put("element_id", 4L)
+            put(Element.COLUMN_INT_ELEMENT_MODE, 2)
+            put(Element.COLUMN_STRING_ELEMENT_VALUE, "k51|普攻,@switch:$layerId|切瞄准")
+            put(
+                Element.COLUMN_STRING_EXTRA_ATTRIBUTES,
+                extrasWithContexts(4L, wheelInit.getAsString(Element.COLUMN_STRING_EXTRA_ATTRIBUTES))
+            )
+        })
+
+        val sourcePayload = db.exportConfig(profileId)
+        assertEquals(setOf("切层触发", "切瞄准"), CrownCompatibleBindings.affectedLabels(sourcePayload).toSet())
+
+        val bundle = CrownProfileShareManager.createBundle(
+            profileName = "王冠商店按键层",
+            payload = sourcePayload,
+            metadata = exportMetadata()
+        )
+        val bundleRoot = JSONObject(bundle)
+        assertBundleHasNoSensitiveFields(bundle, bundleRoot)
+        val safeBundlePayload = bundleRoot.getJSONObject("profile").getString("payload")
+        assertTrue(CrownCompatibleBindings.affectedLabels(safeBundlePayload).isEmpty())
+        val preview = CrownProfileShareManager.parsePreview(safeBundlePayload)
+        assertTrue(preview.elements.none { it.text == "瞄准专属" })
+
+        val imported = CrownProfileShareManager.parseImportText(bundle)
+        val installPayload = CrownProfileShareManager.payloadForInstallAsNew(imported)
+        val beforeInstall = db.queryAllConfigIds().toSet()
+        assertEquals(0, db.importConfig(installPayload))
+        val installedId = scope.trackCreatedConfig(beforeInstall)
+
+        val installedIds = db.queryAllElementIds(installedId)
+        assertEquals(4, installedIds.size)
+        val idByText = installedIds.associateBy {
+            db.queryElementAttribute(installedId, it, Element.COLUMN_STRING_ELEMENT_TEXT) as? String ?: ""
+        }
+        val triggerId = idByText.getValue("切层触发")
+        val baseId = idByText.getValue("基础键")
+        val layerOnlyId = idByText.getValue("瞄准专属")
+        val wheelId = installedIds.single {
+            (db.queryElementAttribute(installedId, it, Element.COLUMN_INT_ELEMENT_TYPE) as Number).toInt() ==
+                Element.ELEMENT_TYPE_WHEEL_PAD
+        }
+
+        assertEquals("@hold:$layerId|k48", db.queryElementAttribute(installedId, triggerId, Element.COLUMN_STRING_ELEMENT_VALUE))
+        assertEquals("k51|普攻,@switch:$layerId|切瞄准", db.queryElementAttribute(installedId, wheelId, Element.COLUMN_STRING_ELEMENT_VALUE))
+
+        val decodedRows = installedIds.mapNotNull { id ->
+            val extra = db.queryElementAttribute(installedId, id, Element.COLUMN_STRING_EXTRA_ATTRIBUTES) as? String
+            val encodedCtx = extra?.let { runCatching { JSONObject(it).optString(CrownContexts.EXTRA, "") }.getOrNull() }
+            if (encodedCtx.isNullOrEmpty()) null else id to encodedCtx
+        }.toMap()
+        val restoredContexts = CrownContexts.decode(decodedRows)
+        assertEquals(1, restoredContexts.sets.first().layers.size)
+        assertEquals("瞄准", restoredContexts.sets.first().layers.first().name)
+        assertEquals("k35", restoredContexts.get(baseId, "base", layerId, "element_value")?.tag)
+        assertTrue(restoredContexts.isHiddenInLayer(triggerId, layerId))
+        assertEquals(layerId, restoredContexts.ownerLayer(layerOnlyId))
+        assertEquals("", restoredContexts.ownerLayer(baseId))
+    }
+
     private fun insertSourceProfile(db: SuperConfigDatabaseHelper, scope: ProfileScope): Long {
         val configId = scope.newNegativeId()
         db.insertConfig(ContentValues().apply {

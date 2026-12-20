@@ -25,12 +25,16 @@
     <string name="crown_toolbar_done">Done</string>
 
     <string name="crown_ctx_bind">Key</string>
+    <string name="crown_ctx_nudge">Move</string>
     <string name="crown_ctx_size">Size</string>
     <string name="crown_ctx_brush">Brush</string>
     <string name="crown_ctx_copy">Copy</string>
     <string name="crown_ctx_delete">Delete</string>
     <string name="crown_ctx_more">More</string>
     <string name="crown_back">‹ Back</string>
+    <string name="crown_nudge_selected_count">Selected %1$d</string>
+    <string name="crown_move_done">Done</string>
+    <string name="crown_move_active_prefix">Moving</string>
 
     <string name="crown_brush_armed">Style copied — tap any control to apply</string>
     <string name="crown_brush_applied">Style applied</string>

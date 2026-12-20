@@ -126,7 +126,7 @@ internal object CrownGroupChildManager {
      */
     fun setElementChildVisibility(childElementList: List<Element>, childVisibility: Int) {
         for (element in childElementList) {
-            element.setVisibility(childVisibility)
+            element.setGroupHidden(childVisibility != View.VISIBLE)
         }
     }
 

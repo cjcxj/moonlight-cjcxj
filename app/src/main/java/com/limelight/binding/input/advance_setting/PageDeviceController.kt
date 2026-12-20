@@ -9,6 +9,7 @@ import com.limelight.Game
 import com.limelight.R
 import com.limelight.binding.input.advance_setting.config.PageConfigController
 import com.limelight.binding.input.advance_setting.element.CrownBindingActions
+import com.limelight.binding.input.advance_setting.element.CrownContexts
 import com.limelight.binding.input.advance_setting.element.CrownUnifiedActionPicker
 
 class PageDeviceController(
@@ -29,7 +30,8 @@ class PageDeviceController(
         gamepadVisible: Int,
         initialTag: String? = null,
         allowMacro: Boolean = true,
-        onDismiss: () -> Unit = {}
+        onDismiss: () -> Unit = {},
+        allowLayerActions: Boolean = true
     ) {
         val host = controllerManager.advanceSettingView ?: return onDismiss()
         val sourceId = controllerManager.pageConfigController!!.currentConfigId
@@ -38,12 +40,22 @@ class PageDeviceController(
             deviceCallBack.OnKeyClick(TextView(context).apply { tag = value; text = label })
         }
         var choosingProfile = false
+        val keyLayers = if (allowLayerActions) {
+            controllerManager.elementController?.contexts?.let { session ->
+                val set = session.model.sets.firstOrNull { it.id == session.setId }
+                    ?: session.model.sets.firstOrNull()
+                set?.layers.orEmpty().map { it.id to it.name }
+            }.orEmpty()
+        } else {
+            emptyList()
+        }
         CrownUnifiedActionPicker.show(
             host, initialTag = initialTag,
             keyboardVisible = keyboardVisible == View.VISIBLE,
             mouseVisible = mouseVisible == View.VISIBLE,
             gamepadVisible = gamepadVisible == View.VISIBLE,
             allowMacro = allowMacro,
+            keyLayers = keyLayers,
             onSelected = { tag, label ->
                 if (tag == "DCS") {
                     choosingProfile = true
@@ -77,6 +89,25 @@ class PageDeviceController(
                     context.getString(R.string.crown_direct_config_self)
                 else -> context.getString(R.string.crown_direct_config_target, name)
             }
+        }
+        CrownContexts.parseLayerAction(value)?.let { action ->
+            val session = controllerManager.elementController?.contexts
+            val layerName = if (action.layerId.isEmpty()) {
+                "基础层"
+            } else {
+                session?.model?.sets?.firstOrNull { it.id == session.setId }
+                    ?.layers?.firstOrNull { it.id == action.layerId }?.name
+                    ?: action.layerId
+            }
+            val verb = when (action.prefix) {
+                "@hold:" -> "按住层"
+                "@toggle:" -> "锁定层"
+                "@switch:" -> "独占切层"
+                else -> "按键层"
+            }
+            val baseText = "$verb：$layerName"
+            val keyTag = action.keyTag
+            return if (keyTag != null) "$baseText + ${getKeyNameByValue(keyTag)}" else baseText
         }
         return (devicePage.findViewWithTag<View>(value) as? TextView)?.text?.toString() ?: value
     }

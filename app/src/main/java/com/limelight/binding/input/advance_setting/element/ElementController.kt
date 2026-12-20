@@ -75,6 +75,8 @@ class ElementController(private val controllerManager: ControllerManager, layout
         this, { controllerManager.superConfigDatabaseHelper }, { currentConfigId }, historyManager,
         refresh = { floatingToolbarController.refreshContexts() }
     )
+    internal val layerEditPolicy: CrownLayerEditPolicy<Element> =
+        CrownLayerEditPolicy { contexts.isBaseElementInEditingLayer(it) }
 
     internal fun isContextEditing() = mode === Mode.Edit && !playtestActive
     internal fun contextButtonNames(): Map<Long, String> = controllerManager.superConfigDatabaseHelper
@@ -358,6 +360,27 @@ class ElementController(private val controllerManager: ControllerManager, layout
     }
 
     fun getSelectedElement(): Element? = state.selectedElement
+
+    internal fun clearContextSelection() {
+        val previous = state.multiSelection.toList()
+        val hadMulti = previous.isNotEmpty()
+        state.multiSelection.clear()
+        if (hadMulti) previous.forEach { it.invalidate() }
+        if (state.selectedElement != null) {
+            setSelectedElement(null)
+        } else if (hadMulti && mode === Mode.Edit) {
+            floatingToolbarController.refresh()
+        }
+    }
+
+    internal fun pruneHiddenContextSelection() {
+        if (state.multiSelection.isEmpty()) return
+        val hidden = state.multiSelection.filter { it.visibility != View.VISIBLE }
+        if (hidden.isEmpty()) return
+        state.multiSelection.removeAll(hidden.toSet())
+        hidden.forEach { it.invalidate() }
+        if (mode === Mode.Edit) floatingToolbarController.refresh()
+    }
 
     fun isSelectedElement(element: Element): Boolean {
         return state.selectedElement === element
@@ -693,7 +716,22 @@ class ElementController(private val controllerManager: ControllerManager, layout
         return handler
     }
 
-    fun beginElementEvent(element: Element, event: MotionEvent) = actionRouter.beginElementEvent(element, event)
+    fun beginElementEvent(element: Element, event: MotionEvent): Boolean {
+        val action = event.actionMasked
+        val handled = actionRouter.beginElementEvent(element, event)
+        if (handled) {
+            if (action == MotionEvent.ACTION_DOWN && preservedReleaseElement === element) {
+                preservedReleaseElement = null
+            }
+            return true
+        }
+        if (element === preservedReleaseElement &&
+            (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
+            preservedReleaseElement = null
+            return true
+        }
+        return false
+    }
 
     fun endElementEvent(element: Element, action: Int) = actionRouter.endElementEvent(element, action)
 
@@ -971,6 +1009,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
         editGridView.setMarqueeEnabled(false)
         clearAlignmentGuides()
         playtestActive = true
+        contexts.resetEditingLayer()
         changeMode(Mode.Normal)
     }
 
@@ -1014,10 +1053,16 @@ class ElementController(private val controllerManager: ControllerManager, layout
         }
         actionRouter.cancelMacros()
 
+        val leavingEditMode = this.mode === Mode.Edit && mode !== Mode.Edit
         if (this.mode === Mode.Normal) {
             cancelActiveInput()
         }
         this.mode = mode
+        if (leavingEditMode) {
+            contexts.resetEditingLayer()
+        } else if (mode === Mode.Edit) {
+            contexts.applyCanvasLayerState()
+        }
         when (mode) {
             Mode.Normal -> {
                 state.selectedElement = null
@@ -1125,6 +1170,101 @@ class ElementController(private val controllerManager: ControllerManager, layout
         }
     }
 
+    private class NudgeSession(
+        val before: List<ContentValues>?,
+        val dirtyElements: LinkedHashSet<Element> = LinkedHashSet()
+    )
+
+    private var activeNudgeSession: NudgeSession? = null
+
+    fun beginNudgeSession(): Any {
+        val db = controllerManager.superConfigDatabaseHelper
+        val before = db?.let { historyManager.captureConfigSnapshot(it, currentConfigId) }
+        val session = NudgeSession(before)
+        activeNudgeSession = session
+        return session
+    }
+
+    fun endNudgeSession(token: Any?, moved: Boolean) {
+        val session = token as? NudgeSession
+        if (activeNudgeSession === session) {
+            activeNudgeSession = null
+        }
+        if (!moved || session == null) return
+        for (el in session.dirtyElements) {
+            el.updatePage()
+            el.save()
+            el.persistCrownLayoutExtras()
+        }
+        val db = controllerManager.superConfigDatabaseHelper ?: return
+        val before = session.before ?: return
+        val after = historyManager.captureConfigSnapshot(db, currentConfigId)
+        historyManager.commitFullConfig(before, after, state.selectedElement?.elementId)
+        if (mode === Mode.Edit) {
+            floatingToolbarController.refresh()
+        }
+    }
+
+    fun nudgeElement(element: Element, dx: Int, dy: Int, recordHistory: Boolean = true): Boolean {
+        if (!layerEditPolicy.canEditGeometry(element) || (dx == 0 && dy == 0)) return false
+        val db = controllerManager.superConfigDatabaseHelper
+        val beforeFull = if (recordHistory && element is GroupButton) {
+            db?.let { historyManager.captureConfigSnapshot(it, currentConfigId) }
+        } else {
+            null
+        }
+        val beforeSingle = if (recordHistory && element !is GroupButton) captureSnapshot(element) else null
+        val oldX = element.getElementCentralX()
+        val oldY = element.getElementCentralY()
+        element.applySnappedCentralPosition(oldX + dx, oldY + dy)
+        val actualDx = element.getElementCentralX() - oldX
+        val actualDy = element.getElementCentralY() - oldY
+        if (actualDx == 0 && actualDy == 0) return false
+        val deferPersist = !recordHistory && activeNudgeSession != null
+        if (deferPersist) {
+            activeNudgeSession?.dirtyElements?.add(element)
+        } else {
+            element.updatePage()
+            element.save()
+            element.persistCrownLayoutExtras()
+        }
+        if (element is GroupButton) {
+            for (child in element.positionFollowers()) {
+                if (!layerEditPolicy.canEditGeometry(child)) continue
+                child.applySnappedCentralPosition(
+                    child.getElementCentralX() + actualDx,
+                    child.getElementCentralY() + actualDy
+                )
+                if (deferPersist) {
+                    activeNudgeSession?.dirtyElements?.add(child)
+                } else {
+                    child.updatePage()
+                    child.save()
+                    child.persistCrownLayoutExtras()
+                }
+            }
+        }
+        if (recordHistory) {
+            if (element is GroupButton) {
+                if (db != null && beforeFull != null) {
+                    val after = historyManager.captureConfigSnapshot(db, currentConfigId)
+                    historyManager.commitFullConfig(beforeFull, after, state.selectedElement?.elementId)
+                    if (mode === Mode.Edit) floatingToolbarController.refresh()
+                }
+            } else {
+                commitElementChange(element, beforeSingle)
+            }
+        }
+        return true
+    }
+
+    fun nudgeMultiSelection(dx: Int, dy: Int, recordHistory: Boolean = true): Boolean {
+        val deferPersist = !recordHistory && activeNudgeSession != null
+        return multiSelectOps.nudgeMultiSelection(dx, dy, recordHistory, deferPersist) { movedEl ->
+            activeNudgeSession?.dirtyElements?.add(movedEl)
+        }
+    }
+
     fun canUndo(): Boolean = historyManager.canUndo()
 
     fun canRedo(): Boolean = historyManager.canRedo()
@@ -1225,6 +1365,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
         val before = historyManager.captureConfigSnapshot(db, currentConfigId)
         var count = 0
         for (el in elementList) {
+            if (el.visibility != View.VISIBLE || !layerEditPolicy.canEditAppearance(el)) continue
             val elLeft = el.getElementCentralX() - el.getElementWidth() / 2f
             val elTop = el.getElementCentralY() - el.getElementHeight() / 2f
             val elRight = elLeft + el.getElementWidth()
@@ -1246,6 +1387,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
     private fun selectElementsInRect(left: Float, top: Float, right: Float, bottom: Float) {
         if (right - left < 8f || bottom - top < 8f) return
         for (el in elementList) {
+            if (el.visibility != View.VISIBLE) continue
             val elLeft = el.getElementCentralX() - el.getElementWidth() / 2f
             val elTop = el.getElementCentralY() - el.getElementHeight() / 2f
             val elRight = elLeft + el.getElementWidth()
@@ -1338,6 +1480,10 @@ class ElementController(private val controllerManager: ControllerManager, layout
                 showToast(context.getString(R.string.crown_brush_armed))
                 return
             }
+            if (!layerEditPolicy.canEditAppearance(element)) {
+                showToast(CrownLayerEditPolicy.INHERITED_LOCK_HINT)
+                return
+            }
             val before = captureSnapshot(element)
             element.applyCrownStyle(brush)
             element.updatePage()
@@ -1374,6 +1520,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
         val isBatch = state.multiSelectMode && element in state.multiSelection
         val moving = linkedSetOf<Element>()
         fun collect(el: Element) {
+            if (!layerEditPolicy.canEditGeometry(el)) return
             if (el !in elementList || !moving.add(el)) return
             (el as? GroupButton)?.positionFollowers()?.forEach(::collect)
         }
@@ -1393,17 +1540,19 @@ class ElementController(private val controllerManager: ControllerManager, layout
 
     fun moveMultiSelectionBy(dx: Int, dy: Int) {
         if (state.multiDragStartCenters.isEmpty()) return
+        val moving = state.multiDragStartCenters.filterKeys(layerEditPolicy::canEditGeometry)
+        if (moving.isEmpty()) return
         var adjustedDx = editGridHandle(dx)
         var adjustedDy = editGridHandle(dy)
         var xGuide = EditGridView.NO_GUIDE
         var yGuide = EditGridView.NO_GUIDE
 
-        if (alignmentSnapEnabled && state.multiDragStartCenters.isNotEmpty()) {
+        if (alignmentSnapEnabled) {
             var minLeft = Int.MAX_VALUE
             var maxRight = Int.MIN_VALUE
             var minTop = Int.MAX_VALUE
             var maxBottom = Int.MIN_VALUE
-            for ((el, start) in state.multiDragStartCenters) {
+            for ((el, start) in moving) {
                 minLeft = minOf(minLeft, start.first - el.getElementWidth() / 2)
                 maxRight = maxOf(maxRight, start.first + el.getElementWidth() / 2)
                 minTop = minOf(minTop, start.second - el.getElementHeight() / 2)
@@ -1458,17 +1607,17 @@ class ElementController(private val controllerManager: ControllerManager, layout
         }
 
         // Keep each member's offset from the others, including linked group children.
-        val minDx = state.multiDragStartCenters.maxOf { (el, start) -> minOf(0, el.centralXMin - start.first) }
-        val maxDx = state.multiDragStartCenters.minOf { (el, start) -> maxOf(0, el.centralXMax - start.first) }
-        val minDy = state.multiDragStartCenters.maxOf { (el, start) -> minOf(0, el.centralYMin - start.second) }
-        val maxDy = state.multiDragStartCenters.minOf { (el, start) -> maxOf(0, el.centralYMax - start.second) }
+        val minDx = moving.maxOf { (el, start) -> minOf(0, el.centralXMin - start.first) }
+        val maxDx = moving.minOf { (el, start) -> maxOf(0, el.centralXMax - start.first) }
+        val minDy = moving.maxOf { (el, start) -> minOf(0, el.centralYMin - start.second) }
+        val maxDy = moving.minOf { (el, start) -> maxOf(0, el.centralYMax - start.second) }
         val clampedDx = adjustedDx.coerceIn(minDx, maxDx)
         val clampedDy = adjustedDy.coerceIn(minDy, maxDy)
         updateAlignmentGuides(
             if (clampedDx == adjustedDx) xGuide else EditGridView.NO_GUIDE,
             if (clampedDy == adjustedDy) yGuide else EditGridView.NO_GUIDE
         )
-        for ((el, start) in state.multiDragStartCenters) {
+        for ((el, start) in moving) {
             el.applySnappedCentralPosition(start.first + clampedDx, start.second + clampedDy)
             el.updatePage()
         }
@@ -1476,6 +1625,7 @@ class ElementController(private val controllerManager: ControllerManager, layout
 
     fun saveMultiSelection() {
         for (el in state.multiDragStartCenters.keys) {
+            if (!layerEditPolicy.canEditGeometry(el)) continue
             el.save()
             el.persistCrownLayoutExtras()
         }
@@ -1498,16 +1648,28 @@ class ElementController(private val controllerManager: ControllerManager, layout
         setEditorGestureActive("element", false)
     }
 
-    fun openQuickKeyPicker(element: Element) {
-        if (!element.supportsPrimaryKeyBinding()) return
+    fun openQuickKeyPicker(
+        element: Element,
+        slot: String = Element.COLUMN_STRING_ELEMENT_VALUE,
+        onApplied: (() -> Unit)? = null
+    ) {
+        val slots = contextSlots(element)
+        val allowed = if (slot == Element.COLUMN_STRING_ELEMENT_VALUE) {
+            element.supportsPrimaryKeyBinding() || (layerEditPolicy.usesLayerBindingOverride(element) && slot in slots)
+        } else {
+            slot in slots
+        }
+        if (!allowed) return
         val set = contexts.setId
         val callback = PageDeviceController.DeviceCallBack { key ->
             if (!isContextEditing() || contexts.setId != set) return@DeviceCallBack
             val valueTag = key.tag?.toString() ?: return@DeviceCallBack
             val label = key.text?.toString() ?: pageDeviceController.getKeyNameByValue(valueTag)
-            applyQuickKey(element, valueTag, label)
+            applyQuickKey(element, valueTag, label, slot)
+            onApplied?.invoke()
         }
-        val initial = contexts.resolve(element, Element.COLUMN_STRING_ELEMENT_VALUE)?.tag ?: element.getPrimaryKeyValue()
+        val initial = contexts.resolveForEditingLayer(element, slot)?.tag
+            ?: if (slot == Element.COLUMN_STRING_ELEMENT_VALUE) element.getPrimaryKeyValue() else null
         pageDeviceController.open(callback, View.VISIBLE, View.VISIBLE, View.VISIBLE, initial)
     }
 
@@ -1520,23 +1682,39 @@ class ElementController(private val controllerManager: ControllerManager, layout
         applyQuickKey(target, valueTag, label)
     }
 
-    private fun applyQuickKey(target: Element, valueTag: String, label: String) {
+    private fun applyQuickKey(
+        target: Element,
+        valueTag: String,
+        label: String,
+        slot: String = Element.COLUMN_STRING_ELEMENT_VALUE
+    ) {
         if (target !in elementList) return
-        if (!target.supportsPrimaryKeyBinding()) {
+        val slots = contextSlots(target)
+        val allowed = if (slot == Element.COLUMN_STRING_ELEMENT_VALUE) {
+            target.supportsPrimaryKeyBinding() || (layerEditPolicy.usesLayerBindingOverride(target) && slot in slots)
+        } else {
+            slot in slots
+        }
+        if (!allowed) {
             showToast(context.getString(R.string.crown_bind_unsupported))
             return
         }
-        val slot = Element.COLUMN_STRING_ELEMENT_VALUE
         val set = contexts.setId
+        val layerId = contexts.editingLayerId
         val model = contexts.model
         val id = target.elementId ?: return
-        if ((model.sets.first().id != set || model.get(id, set, "", slot) != null) && slot in contextSlots(target)) {
+        val isLayerOwned = layerId.isNotEmpty() && model.ownerLayer(id) == layerId
+        val isBaseOverrideInLayer = layerId.isNotEmpty() && !isLayerOwned
+        val overrideCondition = isBaseOverrideInLayer || model.sets.first().id != set ||
+            model.get(id, set, "", slot) != null
+        if (overrideCondition && slot in slots) {
             if (!CrownContexts.supports(valueTag)) {
                 showToast("此动作请在按键属性中设置为原始绑定")
                 return
             }
+            val storedLabel = if (CrownContexts.parseLayerAction(valueTag) != null) "" else label
             val updated = try {
-                model.bind(id, set, "", slot, CrownOverride(valueTag, label))
+                model.bind(id, set, layerId, slot, CrownOverride(valueTag, storedLabel))
             } catch (error: IllegalArgumentException) {
                 showToast(error.message ?: "无法绑定此动作")
                 return
@@ -1547,15 +1725,110 @@ class ElementController(private val controllerManager: ControllerManager, layout
             }
             return
         }
+        if (layerId.isNotEmpty() && model.get(id, set, layerId, slot) != null) {
+            val cleared = try {
+                model.bind(id, set, layerId, slot, null)
+            } catch (_: IllegalArgumentException) {
+                null
+            }
+            if (cleared != null && !contexts.save(cleared)) return
+        }
         val before = captureSnapshot(target)
-        target.bindPrimaryKey(valueTag, label)
-        applySmartBindIcon(target, valueTag, label)
-        target.updatePage()
-        target.save()
+        if (!writeRawSlotBinding(target, slot, valueTag, label)) return
         commitElementChange(target, before)
         advanceTapBindSelection(target)
         floatingToolbarController.refresh()
         showToast(context.getString(R.string.crown_bind_applied, label))
+    }
+
+    private fun writeRawSlotBinding(
+        target: Element,
+        slot: String,
+        valueTag: String,
+        label: String
+    ): Boolean {
+        if (slot == Element.COLUMN_STRING_ELEMENT_VALUE) {
+            target.bindPrimaryKey(valueTag, label)
+            applySmartBindIcon(target, valueTag, label)
+            target.updatePage()
+            target.save()
+            return true
+        }
+        if (applyInMemorySlotBinding(target, slot, valueTag)) {
+            target.updatePage()
+            target.save()
+            return true
+        }
+        val id = target.elementId ?: return false
+        val values = ContentValues().apply { put(slot, valueTag) }
+        updateElement(id, values)
+        return true
+    }
+
+    private fun applyInMemorySlotBinding(
+        target: Element,
+        slot: String,
+        valueTag: String
+    ): Boolean {
+        when (target) {
+            is DigitalPad -> when (slot) {
+                Element.COLUMN_STRING_ELEMENT_UP_VALUE -> target.setElementUpValue(valueTag)
+                Element.COLUMN_STRING_ELEMENT_DOWN_VALUE -> target.setElementDownValue(valueTag)
+                Element.COLUMN_STRING_ELEMENT_LEFT_VALUE -> target.setElementLeftValue(valueTag)
+                Element.COLUMN_STRING_ELEMENT_RIGHT_VALUE -> target.setElementRightValue(valueTag)
+                else -> return false
+            }
+            is DigitalStick -> when (slot) {
+                Element.COLUMN_STRING_ELEMENT_UP_VALUE -> target.setElementUpValue(valueTag)
+                Element.COLUMN_STRING_ELEMENT_DOWN_VALUE -> target.setElementDownValue(valueTag)
+                Element.COLUMN_STRING_ELEMENT_LEFT_VALUE -> target.setElementLeftValue(valueTag)
+                Element.COLUMN_STRING_ELEMENT_RIGHT_VALUE -> target.setElementRightValue(valueTag)
+                Element.COLUMN_STRING_ELEMENT_MIDDLE_VALUE -> target.setElementMiddleValue(valueTag)
+                else -> return false
+            }
+            is InvisibleDigitalStick -> when (slot) {
+                Element.COLUMN_STRING_ELEMENT_UP_VALUE -> target.setElementUpValue(valueTag)
+                Element.COLUMN_STRING_ELEMENT_DOWN_VALUE -> target.setElementDownValue(valueTag)
+                Element.COLUMN_STRING_ELEMENT_LEFT_VALUE -> target.setElementLeftValue(valueTag)
+                Element.COLUMN_STRING_ELEMENT_RIGHT_VALUE -> target.setElementRightValue(valueTag)
+                Element.COLUMN_STRING_ELEMENT_MIDDLE_VALUE -> target.setElementMiddleValue(valueTag)
+                else -> return false
+            }
+            is AnalogStick -> {
+                if (slot != Element.COLUMN_STRING_ELEMENT_MIDDLE_VALUE) return false
+                target.setElementMiddleValue(valueTag)
+            }
+            is InvisibleAnalogStick -> {
+                if (slot != Element.COLUMN_STRING_ELEMENT_MIDDLE_VALUE) return false
+                target.setElementMiddleValue(valueTag)
+            }
+            is DigitalCombineButton -> return invokeCombineSlotSetter(target, slot, valueTag)
+            else -> return false
+        }
+        return true
+    }
+
+    private fun invokeCombineSlotSetter(
+        target: DigitalCombineButton,
+        slot: String,
+        valueTag: String
+    ): Boolean {
+        val methodName = when (slot) {
+            Element.COLUMN_STRING_ELEMENT_VALUE -> "setElementValue1"
+            Element.COLUMN_STRING_ELEMENT_UP_VALUE -> "setElementValue2"
+            Element.COLUMN_STRING_ELEMENT_DOWN_VALUE -> "setElementValue3"
+            Element.COLUMN_STRING_ELEMENT_LEFT_VALUE -> "setElementValue4"
+            Element.COLUMN_STRING_ELEMENT_RIGHT_VALUE -> "setElementValue5"
+            else -> return false
+        }
+        return try {
+            val method = target.javaClass.getDeclaredMethod(methodName, String::class.java)
+            method.isAccessible = true
+            method.invoke(target, valueTag)
+            true
+        } catch (_: Exception) {
+            false
+        }
     }
 
     private fun applySmartBindIcon(element: Element, valueTag: String, label: String) {
@@ -1628,10 +1901,207 @@ class ElementController(private val controllerManager: ControllerManager, layout
     }
 
     internal fun deleteGroupWithChildren(group: GroupButton) {
+        val editingLayerId = contexts.editingLayerId
+        if (editingLayerId.isNotEmpty()) {
+            val targets = listOf<Element>(group) + group.getChildIds().mapNotNull(::findElementById)
+            val partition = layerEditPolicy.partitionForDelete(targets)
+            if (partition.toHide.isNotEmpty()) {
+                if (playtestActive) return
+                val baseTargets = partition.toHide
+                val owned = partition.toDelete
+                var updated = contexts.model
+                var hidden = 0
+                for (el in baseTargets) {
+                    val id = el.elementId ?: continue
+                    updated = try {
+                        updated.setHiddenInLayer(id, contexts.setId, editingLayerId, true)
+                    } catch (_: IllegalArgumentException) {
+                        continue
+                    }
+                    hidden++
+                }
+                val ownedIds = owned.mapNotNull { it.elementId }.toSet()
+                if (ownedIds.isNotEmpty()) updated = updated.removeElements(ownedIds)
+                controllerManager.superPagesController?.let { pages ->
+                    val owner = pages.pageNow.getTag(R.id.crown_auto_color_owner)
+                    if (targets.any { it === owner }) {
+                        pages.openNewPage(pages.pageNull)
+                    }
+                }
+                state.multiSelection.removeAll(targets.toSet())
+                if (state.selectedElement in targets) setSelectedElement(null)
+                val db = controllerManager.superConfigDatabaseHelper
+                if (db == null) {
+                    floatingToolbarController.refresh()
+                    return
+                }
+                val before = try {
+                    historyManager.captureConfigSnapshot(db, currentConfigId)
+                } catch (_: Exception) {
+                    showToast("删除失败，已恢复")
+                    return
+                }
+                if (before.isEmpty()) {
+                    floatingToolbarController.refresh()
+                    return
+                }
+                try {
+                    for (el in owned) {
+                        val id = el.elementId ?: continue
+                        db.deleteElement(currentConfigId, id)
+                        elementLoader.detach(el)
+                        elementList.remove(el)
+                        elementList.filterIsInstance<GroupButton>().forEach { it.forgetChild(el) }
+                    }
+                } catch (_: Exception) {
+                    try {
+                        db.restoreElements(currentConfigId, before)
+                    } catch (_: Exception) {
+                    }
+                    loadAllElement(currentConfigId)
+                    showToast("删除失败，已恢复")
+                    return
+                }
+                if (hidden > 0 || owned.isNotEmpty()) {
+                    if (!contexts.saveWithoutHistory(updated, allowEmptyRows = elementList.isEmpty())) {
+                        try {
+                            db.restoreElements(currentConfigId, before)
+                        } catch (_: Exception) {
+                        }
+                        loadAllElement(currentConfigId)
+                        showToast("删除失败，已恢复")
+                        return
+                    }
+                }
+                val after = try {
+                    historyManager.captureConfigSnapshot(db, currentConfigId)
+                } catch (_: Exception) {
+                    null
+                }
+                if (after != null) {
+                    historyManager.commitFullConfig(before, after, state.selectedElement?.elementId)
+                }
+                floatingToolbarController.refresh()
+                if (hidden > 0) showToast("已在当前按键层隐藏 $hidden 个基础按键")
+                return
+            }
+        }
         deleteWithHistory(group, group.getChildIds().mapNotNull(::findElementById))
     }
 
-    fun deleteElementWithHistory(element: Element) = deleteWithHistory(element, emptyList())
+    fun deleteElementWithHistory(element: Element) {
+        if (layerEditPolicy.deleteAction(element) == CrownLayerEditPolicy.DeleteAction.HIDE_IN_LAYER) {
+            hideBaseElementInEditingLayer(element)
+            return
+        }
+        deleteWithHistory(element, emptyList())
+    }
+
+    private fun hideBaseElementInEditingLayer(element: Element): Boolean {
+        if (layerEditPolicy.deleteAction(element) != CrownLayerEditPolicy.DeleteAction.HIDE_IN_LAYER) return false
+        val elementId = element.elementId ?: return false
+        val setId = contexts.setId
+        val layerId = contexts.editingLayerId
+        if (layerId.isEmpty()) return false
+        val updated = try {
+            contexts.model.setHiddenInLayer(elementId, setId, layerId, true)
+        } catch (error: IllegalArgumentException) {
+            showToast(error.message ?: "无法在当前按键层隐藏")
+            return false
+        }
+        if (!contexts.save(updated)) return false
+        controllerManager.superPagesController?.let { pages ->
+            val owner = pages.pageNow.getTag(R.id.crown_auto_color_owner)
+            if (owner === element) {
+                pages.openNewPage(pages.pageNull)
+            }
+        }
+        state.multiSelection.remove(element)
+        if (state.selectedElement === element) setSelectedElement(null)
+        floatingToolbarController.refresh()
+        showToast("已在当前按键层隐藏")
+        return true
+    }
+
+    private fun deleteInspectorElement(page: SuperPageLayout) {
+        val element = page.getTag(R.id.crown_auto_color_owner) as? Element ?: return
+        if (layerEditPolicy.deleteAction(element) == CrownLayerEditPolicy.DeleteAction.HIDE_IN_LAYER) {
+            hideBaseElementInEditingLayer(element)
+            return
+        }
+        deleteWithHistory(element, emptyList())
+    }
+
+    internal fun deleteActionLayer(layerId: String): Boolean {
+        if (!isContextEditing() || layerId.isEmpty()) return false
+        val db = controllerManager.superConfigDatabaseHelper ?: return false
+        val session = contexts
+        val setId = session.setId
+        val model = session.model
+        val ownedIds = model.elementsOwnedByLayer(layerId)
+        val next = try {
+            model.deleteLayer(setId, layerId).removeElements(ownedIds)
+        } catch (error: IllegalArgumentException) {
+            showToast(error.message ?: "无法删除按键层")
+            return false
+        }
+        val before = try {
+            historyManager.captureConfigSnapshot(db, currentConfigId)
+        } catch (_: Exception) {
+            showToast("删除按键层失败")
+            return false
+        }
+        if (before.isEmpty()) return false
+        val targets = elementList.filter { it.elementId in ownedIds }
+        controllerManager.superPagesController?.let { pages ->
+            val owner = pages.pageNow.getTag(R.id.crown_auto_color_owner)
+            if (targets.any { it === owner }) {
+                pages.openNewPage(pages.pageNull)
+            }
+        }
+        state.multiSelection.removeAll(targets.toSet())
+        if (state.selectedElement in targets) setSelectedElement(null)
+        try {
+            for (target in targets) {
+                val id = target.elementId ?: continue
+                db.deleteElement(currentConfigId, id)
+                elementLoader.detach(target)
+                elementList.remove(target)
+                elementList.filterIsInstance<GroupButton>().forEach { it.forgetChild(target) }
+            }
+        } catch (_: Exception) {
+            try {
+                db.restoreElements(currentConfigId, before)
+            } catch (_: Exception) {
+            }
+            loadAllElement(currentConfigId)
+            showToast("删除按键层失败")
+            return false
+        }
+        if (!session.saveWithoutHistory(next, allowEmptyRows = elementList.isEmpty())) {
+            try {
+                db.restoreElements(currentConfigId, before)
+            } catch (_: Exception) {
+            }
+            loadAllElement(currentConfigId)
+            showToast("删除按键层失败")
+            return false
+        }
+        val after = try {
+            historyManager.captureConfigSnapshot(db, currentConfigId)
+        } catch (_: Exception) {
+            null
+        }
+        if (after != null) {
+            historyManager.commitFullConfig(before, after, state.selectedElement?.elementId)
+        }
+        if (session.editingLayerId == layerId) {
+            session.resetEditingLayer()
+        }
+        floatingToolbarController.refresh()
+        showToast("按键层已删除")
+        return true
+    }
 
     private fun deleteWithHistory(element: Element, children: List<Element>) {
         if (playtestActive || element !in elementList) return
@@ -1650,10 +2120,6 @@ class ElementController(private val controllerManager: ControllerManager, layout
         val after = historyManager.captureConfigSnapshot(db, currentConfigId)
         historyManager.commitFullConfig(before, after, null)
         floatingToolbarController.refresh()
-    }
-
-    private fun deleteInspectorElement(page: SuperPageLayout) {
-        (page.getTag(R.id.crown_auto_color_owner) as? Element)?.let(::deleteElementWithHistory)
     }
 
     internal fun showThemeFeedback(theme: CrownMaterialTheme, rows: List<ContentValues>,
@@ -1817,9 +2283,33 @@ class ElementController(private val controllerManager: ControllerManager, layout
     fun cancelActiveInput() {
         contextEpoch++
         actionRouter.cancelActiveInput()
-        elementList.toList().forEach { it.releaseLatchedInput() }
+        val preserved = elementWithPreservedPress
+        elementList.toList().forEach {
+            if (it !== preserved) it.releaseLatchedInput()
+        }
         contexts.clearLayers()
     }
+
+    /**
+     * Runs [block] while keeping the physical press state of [element] during a nested
+     * [cancelActiveInput]. Used by @switch so the same gesture still delivers its release.
+     */
+    internal fun <T> preserveElementPressDuringCancel(element: Element, block: () -> T): T {
+        val previous = elementWithPreservedPress
+        elementWithPreservedPress = element
+        preservedReleaseElement = element
+        try {
+            return block()
+        } finally {
+            elementWithPreservedPress = previous
+        }
+    }
+
+    internal fun isPreservedDuringLayerVisibility(element: Element): Boolean =
+        element === elementWithPreservedPress
+
+    private var elementWithPreservedPress: Element? = null
+    private var preservedReleaseElement: Element? = null
 
     fun setGameVibrator(gameVibrator: Boolean) {
         this.gameVibrator = gameVibrator
