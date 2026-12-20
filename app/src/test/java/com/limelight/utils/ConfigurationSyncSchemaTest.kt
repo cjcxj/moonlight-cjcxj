@@ -43,7 +43,6 @@ class ConfigurationSyncSchemaTest {
             PreferenceConfiguration.MIC_VOLUME_PROCESSING_PREF_STRING,
             PreferenceConfiguration.MIC_GAIN_ENABLED_PREF_STRING,
             PreferenceConfiguration.MIC_BALANCE_ENABLED_PREF_STRING,
-            PreferenceConfiguration.ENABLE_HOST_CADENCE_PRECISE_SYNC_STRING,
             PreferenceConfiguration.SHOW_LOW_RESOLUTION_PRESETS_PREF_STRING,
             "checkbox_resume_stream",
             "checkbox_extreme_resume",
@@ -56,11 +55,14 @@ class ConfigurationSyncSchemaTest {
             "checkbox_shizuku_keyboard_accessibility",
             "checkbox_show_audio_haptics_card",
             "checkbox_show_display_settings_card",
+            PreferenceConfiguration.HARDWARE_TOUCHPAD_AXIS_CORRECTION_PREF_STRING,
+            "checkbox_optimize_hardware_touchpad",
         ).forEach { key ->
             assertTrue("Expected portable key: $key", ConfigurationSyncManager.isPortableDefaultPreferenceKey(key))
         }
 
         listOf(
+            "checkbox_enable_host_cadence_precise_sync",
             "list_background_stream_behavior",
             "list_quit_behavior",
             "list_dualsense_output_mode",

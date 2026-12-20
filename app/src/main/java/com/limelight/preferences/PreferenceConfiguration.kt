@@ -50,6 +50,12 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
         gamepadMotionSensorsFallbackToDevice = latest.gamepadMotionSensorsFallbackToDevice
     }
 
+    internal fun refreshHardwareTouchpadPreferencesFrom(latest: PreferenceConfiguration) {
+        optimizeHardwareTouchpad = latest.optimizeHardwareTouchpad
+        hardwareTouchpadAxisCorrection = latest.hardwareTouchpadAxisCorrection
+        hardwareTouchpadPointerSpeedPercent = latest.hardwareTouchpadPointerSpeedPercent
+    }
+
     enum class FormatOption {
         AUTO,
         FORCE_PYROWAVE,
@@ -99,6 +105,8 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
     var doubleTapTimeThreshold = 0
     var enableLocalCursorRendering = false
     var optimizeHardwareTouchpad = false
+    /** Re-maps tablet touchpad axes when the hardware reports a quarter-turn rotated pad. */
+    var hardwareTouchpadAxisCorrection = false
     /** Percent. 100 keeps the physical touchpad size reported to the host. */
     var hardwareTouchpadPointerSpeedPercent = DEFAULT_HARDWARE_TOUCHPAD_POINTER_SPEED
     //自定义按键映射
@@ -139,6 +147,7 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
     var enhanceTouchZoneDivider = 0 //Assigned to NativeTouchContext.ENHANCED_TOUCH_ZONE_DIVIDER
     var pointerVelocityFactor = 0f //Assigned to NativeTouchContext.POINTER_VELOCITY_FACTOR
     var nativeTouchFingersToToggleKeyboard = 0 // Number of fingers to tap to toggle local on-screen keyboard in native touch mode.
+    var enableThreeFingerPanZoom = false // 三指平移/缩放（游戏菜单开关持久化，默认关）
 
     var videoFormat: FormatOption = FormatOption.AUTO
     internal var decoderInputBufferMode: DecoderInputBufferMode = DecoderInputBufferMode.AUTO
@@ -231,7 +240,6 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
     var audioPassthroughBufferBytes: Int = 16 * 1024
     var useAc3Iec61937: Boolean = false
     var framePacing = 0
-    var enableHostCadencePreciseSync = false // 精确同步·两步 host-cadence 呈现（仅精确同步模式生效）
     var absoluteMouseMode = false
     var absoluteMouseLockEnabled = false
     internal val externalMouseMode: ExternalMouseMode
@@ -449,8 +457,8 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
                 )
                 .putBoolean(ENABLE_DOUBLE_CLICK_DRAG_PREF_STRING, enableDoubleClickDrag)
                 .putBoolean(ENABLE_LOCAL_CURSOR_RENDERING_PREF_STRING, enableLocalCursorRendering)
-                .putBoolean(OPTIMIZE_HARDWARE_TOUCHPAD_PREF_STRING, optimizeHardwareTouchpad)
-                .putInt(HARDWARE_TOUCHPAD_POINTER_SPEED_PREF_STRING, hardwareTouchpadPointerSpeedPercent)
+                // Touchpad preferences are edited and synchronized independently. Generic saves
+                // must not rewrite them from a possibly stale stream snapshot.
                 .putFloat(GYRO_SENSITIVITY_MULTIPLIER_PREF_STRING, gyroSensitivityMultiplier)
                 .putBoolean(GYRO_INVERT_X_AXIS_PREF_STRING, gyroInvertXAxis)
                 .putBoolean(GYRO_INVERT_Y_AXIS_PREF_STRING, gyroInvertYAxis)
@@ -560,7 +568,6 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
                 .putString(ABR_MODE_PREF_STRING, abrMode)
                 .putString(VIDEO_FORMAT_PREF_STRING, getVideoFormatPreferenceString(videoFormat))
                 .putString(FRAME_PACING_PREF_STRING, getFramePacingPreferenceString(framePacing))
-                .putBoolean(ENABLE_HOST_CADENCE_PRECISE_SYNC_STRING, enableHostCadencePreciseSync)
                 .putBoolean(STRETCH_PREF_STRING, stretchVideo)
                 .putBoolean(SOPS_PREF_STRING, enableSops)
                 .putBoolean(UNLOCK_FPS_STRING, unlockFps)
@@ -606,7 +613,6 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
         copy.videoFormat = this.videoFormat
         copy.decoderInputBufferMode = this.decoderInputBufferMode
         copy.framePacing = this.framePacing
-        copy.enableHostCadencePreciseSync = this.enableHostCadencePreciseSync
         copy.stretchVideo = this.stretchVideo
         copy.enableSops = this.enableSops
         copy.unlockFps = this.unlockFps
@@ -657,6 +663,7 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
         copy.enableDoubleClickDrag = this.enableDoubleClickDrag
         copy.enableLocalCursorRendering = this.enableLocalCursorRendering
         copy.optimizeHardwareTouchpad = this.optimizeHardwareTouchpad
+        copy.hardwareTouchpadAxisCorrection = this.hardwareTouchpadAxisCorrection
         copy.hardwareTouchpadPointerSpeedPercent = this.hardwareTouchpadPointerSpeedPercent
         copy.gyroToRightStick = this.gyroToRightStick
         copy.gyroToMouse = this.gyroToMouse
@@ -687,6 +694,7 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
         private const val DOUBLE_TAP_TIME_THRESHOLD_PREF_STRING = "seekbar_double_tap_time_threshold"
         private const val ENABLE_LOCAL_CURSOR_RENDERING_PREF_STRING = "pref_enable_local_cursor_rendering"
         private const val OPTIMIZE_HARDWARE_TOUCHPAD_PREF_STRING = "checkbox_optimize_hardware_touchpad"
+        internal const val HARDWARE_TOUCHPAD_AXIS_CORRECTION_PREF_STRING = "checkbox_hardware_touchpad_axis_correction"
         private const val HARDWARE_TOUCHPAD_POINTER_SPEED_PREF_STRING = "seekbar_hardware_touchpad_pointer_speed"
 
         private const val LEGACY_RES_FPS_PREF_STRING = "list_resolution_fps"
@@ -754,7 +762,6 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
         private const val SWAP_QUIT_AND_DISCONNECT_PERF_STRING = "checkbox_swap_quit_and_disconnect"
         const val SCREEN_COMBINATION_MODE_PREF_STRING = "list_screen_combination_mode"
         const val FRAME_PACING_PREF_STRING = "frame_pacing"
-        const val ENABLE_HOST_CADENCE_PRECISE_SYNC_STRING = "checkbox_enable_host_cadence_precise_sync"
         internal const val ABSOLUTE_MOUSE_LOCK_PREF_STRING = "checkbox_absolute_mouse_lock"
         internal const val ABSOLUTE_MOUSE_MODE_PREF_STRING = "checkbox_absolute_mouse_mode"
         internal fun readAbsoluteMouseMode(prefs: SharedPreferences): Boolean =
@@ -888,6 +895,7 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
         const val SYNC_TOUCH_EVENT_WITH_DISPLAY_PREF_STRING = "checkbox_sync_touch_event_with_display"
         const val ENABLE_KEYBOARD_TOGGLE_IN_NATIVE_TOUCH = "checkbox_enable_keyboard_toggle_in_native_touch"
         const val NATIVE_TOUCH_FINGERS_TO_TOGGLE_KEYBOARD_PREF_STRING = "seekbar_keyboard_toggle_fingers_native_touch"
+        const val THREE_FINGER_PAN_ZOOM_PREF_STRING = "checkbox_three_finger_pan_zoom"
         const val AUDIO_CONFIG_PREF_STRING = "list_audio_config"
         /** Audio codec preference: "auto" | "opus" | "ac3" | "eac3" */
         const val AUDIO_CODEC_PREF_STRING = "list_audio_codec"
@@ -1058,6 +1066,7 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
         private const val DEFAULT_DOUBLE_TAP_TIME_THRESHOLD = 125 // 默认125ms
         private const val DEFAULT_ENABLE_LOCAL_CURSOR_RENDERING = false
         private const val DEFAULT_OPTIMIZE_HARDWARE_TOUCHPAD = false
+        private const val DEFAULT_HARDWARE_TOUCHPAD_AXIS_CORRECTION = false
         const val DEFAULT_HARDWARE_TOUCHPAD_POINTER_SPEED = 100
         const val MIN_HARDWARE_TOUCHPAD_POINTER_SPEED = 50
         const val MAX_HARDWARE_TOUCHPAD_POINTER_SPEED = 300
@@ -1413,7 +1422,8 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
             ENABLE_METERED_BITRATE_PREF_STRING,
             METERED_BITRATE_PREF_STRING,
             UNLOCK_FPS_STRING,
-            SHOW_LOW_RESOLUTION_PRESETS_PREF_STRING
+            SHOW_LOW_RESOLUTION_PRESETS_PREF_STRING,
+            THREE_FINGER_PAN_ZOOM_PREF_STRING
         )
 
         fun resetStreamingSettings(context: Context) {
@@ -1592,6 +1602,9 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
                 config.nativeTouchFingersToToggleKeyboard = -1 // completely disable keyboard toggle in multi-point touch
             }
 
+            // 三指平移/缩放（游戏菜单"三指平移/缩放"开关，持久化）
+            config.enableThreeFingerPanZoom = prefs.getBoolean(THREE_FINGER_PAN_ZOOM_PREF_STRING, false)
+
             // Enhance touch settings
             config.enhancedTouchOnWhichSide = prefs.getBoolean(ENHANCED_TOUCH_ON_RIGHT_PREF_STRING, true) // by default, enhanced touch zone is on the right side.
             config.enhanceTouchZoneDivider = prefs.getInt(ENHANCED_TOUCH_ZONE_DIVIDER_PREF_STRING, 50) // decides where to divide native touch zone & enhance touch zone
@@ -1652,7 +1665,6 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
                 prefs.getString(DECODER_INPUT_BUFFER_MODE_PREF_STRING, DecoderInputBufferMode.AUTO.preferenceValue)
             )
             config.framePacing = getFramePacingValue(context)
-            config.enableHostCadencePreciseSync = prefs.getBoolean(ENABLE_HOST_CADENCE_PRECISE_SYNC_STRING, true)
 
             config.analogStickForScrolling = getAnalogStickForScrollingValue(context)
             config.controllerMouseSpeedPercent = prefs.getInt(CONTROLLER_MOUSE_SPEED_PREF_STRING, 100).coerceIn(50, 200)
@@ -1670,6 +1682,10 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
             config.doubleTapTimeThreshold = prefs.getInt(DOUBLE_TAP_TIME_THRESHOLD_PREF_STRING, DEFAULT_DOUBLE_TAP_TIME_THRESHOLD)
             config.enableLocalCursorRendering = prefs.getBoolean(ENABLE_LOCAL_CURSOR_RENDERING_PREF_STRING, DEFAULT_ENABLE_LOCAL_CURSOR_RENDERING)
             config.optimizeHardwareTouchpad = prefs.getBoolean(OPTIMIZE_HARDWARE_TOUCHPAD_PREF_STRING, DEFAULT_OPTIMIZE_HARDWARE_TOUCHPAD)
+            config.hardwareTouchpadAxisCorrection = prefs.getBoolean(
+                HARDWARE_TOUCHPAD_AXIS_CORRECTION_PREF_STRING,
+                DEFAULT_HARDWARE_TOUCHPAD_AXIS_CORRECTION
+            )
             config.hardwareTouchpadPointerSpeedPercent = prefs.getInt(
                 HARDWARE_TOUCHPAD_POINTER_SPEED_PREF_STRING,
                 DEFAULT_HARDWARE_TOUCHPAD_POINTER_SPEED
