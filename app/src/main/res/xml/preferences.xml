@@ -241,11 +241,6 @@
             android:summary="@string/summary_frame_pacing"
             android:defaultValue="precise-sync" />
         <CheckBoxPreference
-            android:key="checkbox_enable_host_cadence_precise_sync"
-            android:title="@string/title_enable_host_cadence_precise_sync"
-            android:summary="@string/summary_enable_host_cadence_precise_sync"
-            android:defaultValue="true" />
-        <CheckBoxPreference
             android:key="checkbox_reduce_refresh_rate"
             android:title="@string/title_checkbox_reduce_refresh_rate"
             android:summary="@string/summary_checkbox_reduce_refresh_rate"
@@ -842,6 +837,12 @@
                     android:key="checkbox_optimize_hardware_touchpad"
                     android:title="@string/title_optimize_hardware_touchpad"
                     android:summary="@string/summary_optimize_hardware_touchpad"
+                    android:defaultValue="false" />
+                <CheckBoxPreference
+                    android:key="checkbox_hardware_touchpad_axis_correction"
+                    android:dependency="checkbox_optimize_hardware_touchpad"
+                    android:title="@string/title_hardware_touchpad_axis_correction"
+                    android:summary="@string/summary_hardware_touchpad_axis_correction"
                     android:defaultValue="false" />
                 <com.limelight.preferences.SeekBarPreference
                     android:key="seekbar_hardware_touchpad_pointer_speed"
