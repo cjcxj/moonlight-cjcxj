@@ -1033,6 +1033,61 @@ class CrownContextsTest {
     }
 
     @Test
+    fun unlockReleasesOnlyExistingToggleLocksDescendantsAndHolds() {
+        val stack = CrownLayerStack()
+        val holdOwner = Any()
+
+        // Closed layer: unlock is a no-op and never opens it.
+        stack.unlock("aim")
+        assertTrue(stack.active.isEmpty())
+
+        // Independent physical hold is owned by its holder and survives unlock.
+        stack.hold("aim", holdOwner, true)
+        stack.unlock("aim")
+        assertEquals(listOf("aim"), stack.active)
+        stack.hold("aim", holdOwner, false)
+        assertTrue(stack.active.isEmpty())
+
+        // Locked layer: unlock clears the lock and duplicate unlock is safe.
+        stack.toggle("aim")
+        assertEquals(listOf("aim"), stack.active)
+        stack.unlock("aim")
+        assertTrue(stack.active.isEmpty())
+        stack.unlock("aim")
+        assertTrue(stack.active.isEmpty())
+
+        // Lock plus independent hold: unlock removes only the lock.
+        stack.hold("aim", holdOwner, true)
+        stack.toggle("aim")
+        stack.unlock("aim")
+        assertEquals(listOf("aim"), stack.active)
+        stack.hold("aim", holdOwner, false)
+        assertTrue(stack.active.isEmpty())
+
+        // Parent unlock closes locked descendants with the existing cascade.
+        val modelA = CrownContexts().addLayer("base", "A")
+        val aId = modelA.sets[0].layers[0].id
+        val modelB = modelA.addLayer("base", "B", aId)
+        val bId = modelB.sets[0].layers[1].id
+        val modelD = modelB.addLayer("base", "D")
+        val dId = modelD.sets[0].layers.single { it.name == "D" }.id
+        stack.toggle(dId, modelD.descendantsOf("base", dId))
+        stack.toggle(aId, modelD.descendantsOf("base", aId))
+        stack.toggle(bId, modelD.descendantsOf("base", bId))
+        assertEquals(listOf(dId, aId, bId), stack.active)
+        stack.unlock(aId, modelD.descendantsOf("base", aId))
+        assertEquals(listOf(dId), stack.active)
+        stack.unlock(dId, modelD.descendantsOf("base", dId))
+        assertTrue(stack.active.isEmpty())
+
+        // Parent unlock closes a locked descendant even when the parent is not locked.
+        stack.toggle(bId, modelD.descendantsOf("base", bId))
+        assertEquals(listOf(bId), stack.active)
+        stack.unlock(aId, modelD.descendantsOf("base", aId))
+        assertTrue(stack.active.isEmpty())
+    }
+
+    @Test
     fun layerIdValidationRejectsPipeCharacter() {
         assertTrue(crownIsValidId("layer-1"))
         assertTrue(crownIsValidId("A_1"))

@@ -8,7 +8,12 @@ import android.database.sqlite.SQLiteDatabase
 import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.limelight.binding.input.advance_setting.element.Element
+import com.limelight.binding.input.advance_setting.element.CrownBindingActions
+import com.limelight.binding.input.advance_setting.element.CrownContexts
+import com.limelight.binding.input.advance_setting.element.CrownLayer
+import com.limelight.binding.input.advance_setting.element.CrownSet
 import com.limelight.binding.input.advance_setting.element.CrownEditHistoryManager
+import com.limelight.binding.input.advance_setting.element.CrownOverride
 import com.limelight.binding.input.advance_setting.ai.CrownAiProfileMemory
 import com.limelight.binding.input.advance_setting.element.DigitalCommonButton
 import com.limelight.binding.input.advance_setting.config.PageConfigController
@@ -427,6 +432,181 @@ class SuperConfigDatabaseHelperTest {
                 }
                 cleanup()
             }
+        }
+    }
+
+    @Test
+    fun mergeRejectsOverLimitLayerCatalogAndRollsBackTarget() {
+        val existing = (1..10).fold(CrownContexts()) { contexts, index ->
+            contexts.addLayer("base", "已有$index")
+        }
+        val imported = (1..4).fold(CrownContexts()) { contexts, index ->
+            contexts.addLayer("base", "导入$index")
+        }
+        assertWheelMergeOutcome(existing, imported, expectedLayers = null)
+    }
+
+    @Test
+    fun mergeAcceptsLayerCatalogExactlyAtMaxLayers() {
+        val existing = (1..8).fold(CrownContexts()) { contexts, index ->
+            contexts.addLayer("base", "已有$index")
+        }
+        val imported = (1..4).fold(CrownContexts()) { contexts, index ->
+            contexts.addLayer("base", "导入$index")
+        }
+        assertWheelMergeOutcome(existing, imported, expectedLayers = 12)
+    }
+
+    private fun assertWheelMergeOutcome(
+        existing: CrownContexts,
+        imported: CrownContexts,
+        expectedLayers: Int?
+    ) {
+        SuperConfigDatabaseHelper(context).use { helper ->
+            val db = helper.writableDatabase
+            db.execSQL("INSERT INTO config (config_id, config_name) VALUES (42, 'source'), (43, 'target')")
+            fun insertWheel(configId: Long, elementId: Long, contexts: CrownContexts) {
+                db.insertOrThrow("element", null, ContentValues().apply {
+                    put("config_id", configId)
+                    put("element_id", elementId)
+                    put("element_type", Element.ELEMENT_TYPE_WHEEL_PAD)
+                    put("element_value", "k51")
+                    put("element_layer", 0)
+                    put("extra_attributes", JSONObject()
+                        .put(CrownContexts.EXTRA, contexts.encode(elementId)).toString())
+                })
+            }
+            insertWheel(42, 100, imported)
+            insertWheel(43, 1, existing)
+            val payload = helper.exportConfig(42)
+            val targetExtraBefore = helper.queryElementAttribute(43, 1, "extra_attributes")
+            val targetIdsBefore = helper.queryAllElementIds(43).toList()
+            val result = helper.mergeConfig(payload, 43)
+            if (expectedLayers == null) {
+                assertEquals(-1, result)
+                assertEquals(targetExtraBefore, helper.queryElementAttribute(43, 1, "extra_attributes"))
+                assertEquals(targetIdsBefore, helper.queryAllElementIds(43).toList())
+                assertEquals(listOf(100L), helper.queryAllElementIds(42).toList())
+            } else {
+                assertEquals(0, result)
+                val decoded = CrownContexts.decode(mapOf(
+                    1L to JSONObject(helper.queryElementAttribute(43, 1, "extra_attributes") as String)
+                        .getString(CrownContexts.EXTRA)
+                ))
+                assertEquals(expectedLayers, decoded.sets.single().layers.size)
+                assertEquals("导入4", decoded.sets.single().layers.last().name)
+                assertEquals(targetIdsBefore.size + 1, helper.queryAllElementIds(43).size)
+            }
+        }
+    }
+
+    @Test
+    fun mergeRemapsWheelEncodedLayerActionsAndLegacyAttachments() {
+        val existing = CrownContexts().addLayer("base", "已有层")
+        val imported = CrownContexts()
+            .addLayer("base", "导入层")
+            .bind(100L, "base", "layer-1", "element_value", CrownOverride("k51", "W"))
+        val macro = CrownBindingActions.encodeMacro(listOf(
+            CrownBindingActions.Step.Input("k51", true),
+            CrownBindingActions.Step.Wait(45),
+            CrownBindingActions.Step.Input("k51", false)
+        ))
+        val encodedMacro = macro.replace(",", "%2C")
+        val sourceValue = listOf(
+            "@toggle:layer-1/k51|切换",
+            "@hold:layer-1/$encodedMacro",
+            "@switch:layer-1|k48",
+            "k59+@hold:layer-1/k48",
+            "k51|普通%2C名",
+            "普通/名",
+            ""
+        ).joinToString(",")
+        val expectedValue = listOf(
+            "@toggle:layer-2/k51|切换",
+            "@hold:layer-2/$encodedMacro",
+            "@switch:layer-2|k48",
+            "k59+@hold:layer-2/k48",
+            "k51|普通%2C名",
+            "普通/名",
+            ""
+        ).joinToString(",")
+        SuperConfigDatabaseHelper(context).use { helper ->
+            val db = helper.writableDatabase
+            db.execSQL("INSERT INTO config (config_id, config_name) VALUES (42, 'source'), (43, 'target')")
+            fun insertWheel(configId: Long, elementId: Long, value: String, contexts: CrownContexts) {
+                db.insertOrThrow("element", null, ContentValues().apply {
+                    put("config_id", configId)
+                    put("element_id", elementId)
+                    put("element_type", Element.ELEMENT_TYPE_WHEEL_PAD)
+                    put("element_value", value)
+                    put("element_layer", 0)
+                    put("extra_attributes", JSONObject()
+                        .put(CrownContexts.EXTRA, contexts.encode(elementId)).toString())
+                })
+            }
+            insertWheel(42, 100, sourceValue, imported)
+            insertWheel(43, 1, "k51", existing)
+            val payload = helper.exportConfig(42)
+
+            assertEquals(0, helper.mergeConfig(payload, 43))
+            val targetIds = helper.queryAllElementIds(43)
+            assertEquals(2, targetIds.size)
+            val importedId = targetIds.single { it != 1L }
+            assertEquals(
+                expectedValue,
+                helper.queryElementAttribute(43, importedId, "element_value")
+            )
+            val mergedExtra = JSONObject(
+                helper.queryElementAttribute(43, importedId, "extra_attributes") as String
+            ).getString(CrownContexts.EXTRA)
+            val decoded = CrownContexts.decode(mapOf(importedId to mergedExtra))
+            val layers = decoded.sets.single().layers
+            assertEquals(listOf("layer-1", "layer-2"), layers.map { it.id })
+            assertEquals("导入层", layers.first { it.id == "layer-2" }.name)
+            assertEquals(
+                "k51",
+                decoded.get(importedId, "base", "layer-2", "element_value")?.tag
+            )
+        }
+    }
+
+    @Test
+    fun mergeRemapsWheelLayerIdContainingLiteralEncodedPipe() {
+        val literalId = "layer%7C1"
+        val existing = CrownContexts(sets = listOf(
+            CrownSet("base", "默认", listOf(CrownLayer(literalId, "已有层")))
+        ))
+        val imported = CrownContexts(sets = listOf(
+            CrownSet("base", "默认", listOf(CrownLayer(literalId, "导入层")))
+        ))
+        SuperConfigDatabaseHelper(context).use { helper ->
+            val db = helper.writableDatabase
+            db.execSQL("INSERT INTO config (config_id, config_name) VALUES (42, 'source'), (43, 'target')")
+            fun insertWheel(configId: Long, elementId: Long, contexts: CrownContexts) {
+                db.insertOrThrow("element", null, ContentValues().apply {
+                    put("config_id", configId)
+                    put("element_id", elementId)
+                    put("element_type", Element.ELEMENT_TYPE_WHEEL_PAD)
+                    put("element_value", "@toggle:$literalId/k51")
+                    put("element_layer", 0)
+                    put("extra_attributes", JSONObject()
+                        .put(CrownContexts.EXTRA, contexts.encode(elementId)).toString())
+                })
+            }
+            insertWheel(42, 100, imported)
+            insertWheel(43, 1, existing)
+            val payload = helper.exportConfig(42)
+            assertEquals(0, helper.mergeConfig(payload, 43))
+            val importedId = helper.queryAllElementIds(43).single { it != 1L }
+            assertEquals(
+                "@toggle:layer-1/k51",
+                helper.queryElementAttribute(43, importedId, "element_value")
+            )
+            val mergedExtra = JSONObject(
+                helper.queryElementAttribute(43, importedId, "extra_attributes") as String
+            ).getString(CrownContexts.EXTRA)
+            val decoded = CrownContexts.decode(mapOf(importedId to mergedExtra))
+            assertEquals("导入层", decoded.sets.single().layers.single { it.id == "layer-1" }.name)
         }
     }
 

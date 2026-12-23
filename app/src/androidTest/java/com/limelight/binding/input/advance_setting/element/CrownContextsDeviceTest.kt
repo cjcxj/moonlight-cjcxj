@@ -127,6 +127,25 @@ class CrownContextsDeviceTest {
         assertEquals(keys.map { it.toShort() }.toSet(), router().activeKeys.toSet())
     }
 
+    private fun ElementController.assertMouseButtons(vararg buttons: Int) {
+        assertEquals(buttons.toSet(), router().activeMouseButtons.toSet())
+    }
+
+    private fun touch(view: View, action: Int, downTime: Long, eventTime: Long, x: Float, y: Float) {
+        val event = MotionEvent.obtain(downTime, eventTime, action, x, y, 0)
+        try {
+            assertTrue(view.onTouchEvent(event))
+        } finally {
+            event.recycle()
+        }
+    }
+
+    private fun localXTo(receiver: View, target: View): Float =
+        target.x + target.width / 2f - receiver.x
+
+    private fun localYTo(receiver: View, target: View): Float =
+        target.y + target.height / 2f - receiver.y
+
     private fun ElementController.invokeRectAction(name: String) {
         val method = ElementController::class.java.getDeclaredMethod(
             name,
@@ -1531,6 +1550,175 @@ class CrownContextsDeviceTest {
             clickTag(modal(), "crown_layer_confirm")
             assertFalse(CrownUnifiedActionPicker.isShowing())
             assertEquals(CrownContexts.encodeLayerAction("@toggle:", layerA, "k48"), deliveredTag)
+        }
+    }
+
+    @Test fun hiddenTrackpadReleasesOnlyItsOwnDragAndPendingTapKey() = editor { scenario, _, _ ->
+        scenario.onActivity { activity ->
+            with(activity.controller()) {
+                val trackpad = addElement(DigitalMovableButton.getInitialInfo().apply {
+                    put(Element.COLUMN_INT_ELEMENT_MODE, 2)
+                    val extrasJson = JSONObject(getAsString(Element.COLUMN_STRING_EXTRA_ATTRIBUTES)!!)
+                        .put("isTrackpadMode", true)
+                    put(Element.COLUMN_STRING_EXTRA_ATTRIBUTES, extrasJson.toString())
+                    put(slot, "m1")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 800)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 360)
+                }) as DigitalMovableButton
+                enterPlaytest()
+                val time = SystemClock.uptimeMillis()
+
+                // Hiding during the delayed tap must release m1, cancel the timer and keep another key.
+                val otherDown = button(1).event(MotionEvent.ACTION_DOWN, time)
+                assertKeys(62)
+                trackpad.event(MotionEvent.ACTION_DOWN, time + 1)
+                trackpad.event(MotionEvent.ACTION_UP, time + 1)
+                assertMouseButtons(1)
+                trackpad.setLayerHidden(true)
+                assertMouseButtons()
+                assertKeys(62)
+                assertFalse(trackpad.isPressed)
+                trackpad.setLayerHidden(false)
+                button(1).event(MotionEvent.ACTION_UP, otherDown)
+                assertKeys()
+
+                // Hiding during a confirmed drag ends the drag and releases only the trackpad's m1.
+                val dragDown = trackpad.event(MotionEvent.ACTION_DOWN, time + 10)
+                val timer = DigitalMovableButton::class.java.getDeclaredField("dragTimerRunnable")
+                    .apply { isAccessible = true }.get(trackpad) as Runnable
+                timer.run()
+                assertTrue(trackpad.isPressed)
+                assertMouseButtons(1)
+                val secondDown = button(1).event(MotionEvent.ACTION_DOWN, time + 20)
+                assertKeys(62)
+                trackpad.setLayerHidden(true)
+                assertFalse(trackpad.isPressed)
+                assertMouseButtons()
+                assertKeys(62)
+                trackpad.setLayerHidden(false)
+                button(1).event(MotionEvent.ACTION_UP, secondDown)
+                assertKeys()
+                trackpad.event(MotionEvent.ACTION_CANCEL, dragDown)
+            }
+        }
+    }
+
+    @Test fun slideInRechecksVisibilityAfterEarlierTargetHidesLaterTarget() = editor { scenario, _, _ ->
+        var sourceId = 0L
+        var blockerId = 0L
+        var targetId = 0L
+        scenario.onActivity { activity ->
+            with(activity.controller()) {
+                val base = contexts.setId
+                assertTrue(contexts.save(contexts.model.addLayer(base, "A")))
+                val layerA = contexts.model.sets.first().layers.single().id
+                fun addButton(x: Int, y: Int, key: String): DigitalCommonButton =
+                    addElement(DigitalCommonButton.getInitialInfo().apply {
+                        put(slot, key)
+                        put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, x)
+                        put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, y)
+                    }) as DigitalCommonButton
+                sourceId = addButton(300, 360, "k62").elementId!!
+                blockerId = addButton(700, 360, "@hold:$layerA").elementId!!
+                targetId = addButton(700, 360, "k51").elementId!!
+                assertTrue(contexts.save(contexts.model.setHiddenInLayer(targetId, base, layerA, true)))
+                enterPlaytest()
+            }
+        }
+        instrumentation.waitForIdleSync()
+        scenario.onActivity { activity ->
+            with(activity.controller()) {
+                val source = findElementById(sourceId) as DigitalCommonButton
+                val blocker = findElementById(blockerId) as DigitalCommonButton
+                val target = findElementById(targetId) as DigitalCommonButton
+                assertTrue(elements.indexOf(blocker) < elements.indexOf(target))
+                assertEquals(View.VISIBLE, target.visibility)
+                val time = SystemClock.uptimeMillis()
+                touch(source, MotionEvent.ACTION_DOWN, time, time, source.width / 2f, source.height / 2f)
+                assertKeys(62)
+                touch(source, MotionEvent.ACTION_MOVE, time, time + 16L,
+                    localXTo(source, blocker), localYTo(source, blocker))
+                assertEquals(View.INVISIBLE, target.visibility)
+                assertTrue(blocker.isPressed)
+                assertFalse(target.isPressed)
+                assertKeys(62)
+                touch(source, MotionEvent.ACTION_UP, time, time + 32L, source.width / 2f, source.height / 2f)
+                assertKeys()
+                assertTrue(contexts.activeLayers.isEmpty())
+                assertEquals(View.VISIBLE, target.visibility)
+                assertFalse(blocker.isPressed)
+            }
+        }
+    }
+
+    @Test fun switchCleanupDoesNotReopenClosedLayerAndExplicitTapStillToggles() = editor(switch = true) { scenario, _, _ ->
+        scenario.onActivity { activity ->
+            with(activity.controller()) {
+                val base = contexts.setId
+                assertTrue(contexts.save(contexts.model.addLayer(base, "A")))
+                val layerA = contexts.model.sets.first().layers.single().id
+                val toggleSwitch = button(5)
+                val toggleKey = button(1)
+                toggleSwitch.bindPrimaryKey("@toggle:$layerA", "")
+                toggleKey.bindPrimaryKey("@toggle:$layerA", "")
+                enterPlaytest()
+
+                val switchDown = toggleSwitch.event(MotionEvent.ACTION_DOWN)
+                assertEquals(listOf(layerA), contexts.activeLayers)
+                assertTrue(toggleSwitch.isPressed)
+                toggleKey.tap()
+                assertTrue(contexts.activeLayers.isEmpty())
+                toggleSwitch.event(MotionEvent.ACTION_CANCEL, switchDown)
+                assertFalse(toggleSwitch.isPressed)
+                assertTrue("Switch cleanup must not reopen a closed layer", contexts.activeLayers.isEmpty())
+
+                toggleSwitch.tap()
+                assertEquals(listOf(layerA), contexts.activeLayers)
+                toggleSwitch.tap()
+                assertTrue(contexts.activeLayers.isEmpty())
+            }
+        }
+    }
+
+    @Test fun switchCleanupReleasesDescendantLocksAndKeepsIndependentHolds() = editor(switch = true) { scenario, _, _ ->
+        scenario.onActivity { activity ->
+            with(activity.controller()) {
+                val base = contexts.setId
+                val withA = contexts.model.addLayer(base, "A")
+                val layerA = withA.sets.first().layers.single().id
+                val withB = withA.addLayer(base, "B", layerA)
+                val layerB = withB.sets.first().layers.single { it.name == "B" }.id
+                assertTrue(contexts.save(withB))
+                val toggleSwitch = button(5)
+                val toggleChild = button(1)
+                val holdParent = button(2)
+                toggleSwitch.bindPrimaryKey("@toggle:$layerA", "")
+                toggleChild.bindPrimaryKey("@toggle:$layerB", "")
+                holdParent.bindPrimaryKey("@hold:$layerA", "")
+                enterPlaytest()
+
+                val switchDown = toggleSwitch.event(MotionEvent.ACTION_DOWN)
+                assertEquals(listOf(layerA), contexts.activeLayers)
+                toggleChild.tap()
+                assertEquals(listOf(layerA, layerB), contexts.activeLayers)
+                toggleSwitch.event(MotionEvent.ACTION_CANCEL, switchDown)
+                assertTrue("Cleanup must close locked parent and descendant layers", contexts.activeLayers.isEmpty())
+
+                val holdDown = holdParent.event(MotionEvent.ACTION_DOWN)
+                assertEquals(listOf(layerA), contexts.activeLayers)
+                val heldSwitchDown = toggleSwitch.event(MotionEvent.ACTION_DOWN)
+                assertEquals(listOf(layerA), contexts.activeLayers)
+                toggleSwitch.event(MotionEvent.ACTION_CANCEL, heldSwitchDown)
+                assertEquals("Independent hold must survive switch cleanup", listOf(layerA), contexts.activeLayers)
+                assertTrue(holdParent.isPressed)
+                holdParent.event(MotionEvent.ACTION_UP, holdDown)
+                assertTrue(contexts.activeLayers.isEmpty())
+
+                toggleSwitch.tap()
+                assertEquals(listOf(layerA), contexts.activeLayers)
+                toggleSwitch.tap()
+                assertTrue(contexts.activeLayers.isEmpty())
+            }
         }
     }
 }

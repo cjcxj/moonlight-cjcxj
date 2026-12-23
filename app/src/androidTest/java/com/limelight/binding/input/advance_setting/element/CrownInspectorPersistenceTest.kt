@@ -89,6 +89,12 @@ class CrownInspectorPersistenceTest {
         return field.get(element) as ElementController
     }
 
+    private fun ElementController.clearHistory() {
+        val history = ElementController::class.java.getDeclaredField("historyManager")
+            .apply { isAccessible = true }.get(this) as CrownEditHistoryManager
+        history.clear()
+    }
+
     private fun views(view: View): List<View> = buildList {
         add(view)
         if (view is ViewGroup) view.children.forEach { addAll(views(it)) }
@@ -748,6 +754,196 @@ class CrownInspectorPersistenceTest {
                 assertNull("With-children choice removes the group", ctrl.findElementById(groupId))
                 assertNull("With-children choice removes its child", ctrl.findElementById(childId))
                 assertNotNull("Unrelated element must remain", ctrl.findElementById(keepId))
+            }
+        }
+    }
+
+    private fun touchView(view: View, action: Int, downTime: Long, eventTime: Long, x: Float, y: Float) {
+        val event = MotionEvent.obtain(downTime, eventTime, action, x, y, 0)
+        try {
+            assertTrue("Element must consume touch action $action", view.onTouchEvent(event))
+        } finally {
+            event.recycle()
+        }
+    }
+
+    @Test
+    fun nestedGroupNudgeMovesAllRecursiveFollowersWithDeferredPersistAndUndo() {
+        val leafId = newElementId()
+        val innerId = newElementId()
+        val outerId = newElementId()
+        val leafInit = 200 to 200
+        val innerInit = 400 to 300
+        val outerInit = 600 to 400
+        withEditor(
+            seed = { db, profileId ->
+                insertElement(db, profileId, leafId, DigitalCommonButton.getInitialInfo()) {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "Leaf")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "k62")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, leafInit.first)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, leafInit.second)
+                    put(Element.COLUMN_INT_ELEMENT_WIDTH, 100)
+                    put(Element.COLUMN_INT_ELEMENT_HEIGHT, 100)
+                }
+                insertElement(db, profileId, innerId, GroupButton.getInitialInfo()) {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "Inner")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "-1,$leafId")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, innerInit.first)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, innerInit.second)
+                    put(Element.COLUMN_INT_ELEMENT_WIDTH, 120)
+                    put(Element.COLUMN_INT_ELEMENT_HEIGHT, 120)
+                }
+                insertElement(db, profileId, outerId, GroupButton.getInitialInfo()) {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "Outer")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "-1,$innerId")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, outerInit.first)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, outerInit.second)
+                    put(Element.COLUMN_INT_ELEMENT_WIDTH, 140)
+                    put(Element.COLUMN_INT_ELEMENT_HEIGHT, 140)
+                }
+            }
+        ) { scenario, db, profile ->
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                fun element(id: Long) = requireNotNull(ctrl.findElementById(id))
+                val outer = element(outerId) as GroupButton
+                val inner = element(innerId) as GroupButton
+                assertEquals(listOf(innerId), outer.getChildIds())
+                assertEquals(listOf(leafId), inner.getChildIds())
+                ctrl.clearHistory()
+                assertFalse(ctrl.canUndo())
+
+                assertTrue(ctrl.nudgeElement(outer, 10, 20))
+                assertEquals(outerInit.first + 10, element(outerId).getElementCentralX())
+                assertEquals(outerInit.second + 20, element(outerId).getElementCentralY())
+                assertEquals(innerInit.first + 10, element(innerId).getElementCentralX())
+                assertEquals(innerInit.second + 20, element(innerId).getElementCentralY())
+                assertEquals(leafInit.first + 10, element(leafId).getElementCentralX())
+                assertEquals(leafInit.second + 20, element(leafId).getElementCentralY())
+                assertTrue(ctrl.canUndo())
+
+                ctrl.undo()
+                assertEquals(outerInit.first, element(outerId).getElementCentralX())
+                assertEquals(outerInit.second, element(outerId).getElementCentralY())
+                assertEquals(innerInit.first, element(innerId).getElementCentralX())
+                assertEquals(innerInit.second, element(innerId).getElementCentralY())
+                assertEquals(leafInit.first, element(leafId).getElementCentralX())
+                assertEquals(leafInit.second, element(leafId).getElementCentralY())
+                assertFalse(ctrl.canUndo())
+
+                val nestedOuter = element(outerId) as GroupButton
+                val token = ctrl.beginNudgeSession()
+                assertTrue(ctrl.nudgeElement(nestedOuter, 5, 7, recordHistory = false))
+                assertEquals(outerInit.first + 5, element(outerId).getElementCentralX())
+                assertEquals(innerInit.second + 7, element(innerId).getElementCentralY())
+                assertEquals(leafInit.first + 5, element(leafId).getElementCentralX())
+                assertEquals("Deferred nudge must not persist before session end",
+                    outerInit.first, (db.queryElementAttribute(profile, outerId,
+                        Element.COLUMN_INT_ELEMENT_CENTRAL_X) as Number).toInt())
+                assertEquals("Deferred nudge must not persist followers before session end",
+                    innerInit.second, (db.queryElementAttribute(profile, innerId,
+                        Element.COLUMN_INT_ELEMENT_CENTRAL_Y) as Number).toInt())
+                assertEquals("Deferred nudge must not persist leaf before session end",
+                    leafInit.first, (db.queryElementAttribute(profile, leafId,
+                        Element.COLUMN_INT_ELEMENT_CENTRAL_X) as Number).toInt())
+
+                ctrl.endNudgeSession(token, moved = true)
+                assertEquals(outerInit.first + 5, (db.queryElementAttribute(profile, outerId,
+                    Element.COLUMN_INT_ELEMENT_CENTRAL_X) as Number).toInt())
+                assertEquals(innerInit.second + 7, (db.queryElementAttribute(profile, innerId,
+                    Element.COLUMN_INT_ELEMENT_CENTRAL_Y) as Number).toInt())
+                assertEquals(leafInit.first + 5, (db.queryElementAttribute(profile, leafId,
+                    Element.COLUMN_INT_ELEMENT_CENTRAL_X) as Number).toInt())
+                assertTrue(ctrl.canUndo())
+                ctrl.undo()
+                assertEquals(outerInit.first, element(outerId).getElementCentralX())
+                assertEquals(innerInit.second, element(innerId).getElementCentralY())
+                assertEquals(leafInit.first, element(leafId).getElementCentralX())
+                assertFalse(ctrl.canUndo())
+            }
+        }
+    }
+
+    @Test
+    fun normalModeGroupDragCancelPersistsHierarchyWithoutClick() {
+        val childId = newElementId()
+        val groupId = newElementId()
+        withEditor(
+            seed = { db, profileId ->
+                insertElement(db, profileId, childId, DigitalCommonButton.getInitialInfo()) {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "Child")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "k62")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 320)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 260)
+                    put(Element.COLUMN_INT_ELEMENT_WIDTH, 100)
+                    put(Element.COLUMN_INT_ELEMENT_HEIGHT, 100)
+                }
+                insertElement(db, profileId, groupId, GroupButton.getInitialInfo()) {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "DragGroup")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "-1,$childId")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 540)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 360)
+                    put(Element.COLUMN_INT_ELEMENT_WIDTH, 140)
+                    put(Element.COLUMN_INT_ELEMENT_HEIGHT, 140)
+                    put(Element.COLUMN_STRING_EXTRA_ATTRIBUTES,
+                        JSONObject().put("movableInNormalMode", true).toString())
+                }
+            }
+        ) { scenario, db, profile ->
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                val group = requireNotNull(ctrl.findElementById(groupId)) as GroupButton
+                val child = requireNotNull(ctrl.findElementById(childId))
+                assertEquals(listOf(childId), group.getChildIds())
+                val groupStartX = group.getElementCentralX()
+                val groupStartY = group.getElementCentralY()
+                val childStartX = child.getElementCentralX()
+                val childStartY = child.getElementCentralY()
+                assertTrue("Group must be laid out before normal-mode drag", group.width > 0 && group.height > 0)
+                val previousMode = ctrl.getMode()
+                ctrl.changeMode(ElementController.Mode.Normal)
+                try {
+                    assertFalse("Normal-mode drag must run outside playtest persistence guard",
+                        ctrl.isPlaytestMode())
+                    val longClick = GroupButton::class.java.getDeclaredField("longClickRunnable")
+                        .apply { isAccessible = true }.get(group) as Runnable
+                    val t = SystemClock.uptimeMillis()
+                    touchView(group, MotionEvent.ACTION_DOWN, t, t,
+                        group.width / 2f, group.height / 2f)
+                    longClick.run()
+                    touchView(group, MotionEvent.ACTION_MOVE, t, t + 10L,
+                        group.width / 2f + 30f, group.height / 2f + 20f)
+                    val movedGroupX = group.getElementCentralX()
+                    val movedGroupY = group.getElementCentralY()
+                    val movedChildX = child.getElementCentralX()
+                    val movedChildY = child.getElementCentralY()
+                    assertEquals(groupStartX + 30, movedGroupX)
+                    assertEquals(groupStartY + 20, movedGroupY)
+                    assertEquals(childStartX + 30, movedChildX)
+                    assertEquals(childStartY + 20, movedChildY)
+                    assertEquals("Drag move must remain deferred before release",
+                        groupStartX, (db.queryElementAttribute(profile, groupId,
+                            Element.COLUMN_INT_ELEMENT_CENTRAL_X) as Number).toInt())
+
+                    touchView(group, MotionEvent.ACTION_CANCEL, t, t + 20L,
+                        group.width / 2f + 30f, group.height / 2f + 20f)
+
+                    assertFalse("Cancelled drag must reset press state", group.isPressed)
+                    assertFalse("Cancelled drag must not trigger the group click",
+                        group.areChildrenHidden())
+                    assertEquals(View.VISIBLE, child.visibility)
+                    assertEquals(movedGroupX, (db.queryElementAttribute(profile, groupId,
+                        Element.COLUMN_INT_ELEMENT_CENTRAL_X) as Number).toInt())
+                    assertEquals(movedGroupY, (db.queryElementAttribute(profile, groupId,
+                        Element.COLUMN_INT_ELEMENT_CENTRAL_Y) as Number).toInt())
+                    assertEquals(movedChildX, (db.queryElementAttribute(profile, childId,
+                        Element.COLUMN_INT_ELEMENT_CENTRAL_X) as Number).toInt())
+                    assertEquals(movedChildY, (db.queryElementAttribute(profile, childId,
+                        Element.COLUMN_INT_ELEMENT_CENTRAL_Y) as Number).toInt())
+                } finally {
+                    ctrl.cancelActiveInput()
+                    ctrl.changeMode(previousMode)
+                }
             }
         }
     }

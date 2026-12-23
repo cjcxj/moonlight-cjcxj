@@ -13,6 +13,8 @@ import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.children
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
@@ -20,6 +22,8 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.limelight.R
 import com.limelight.binding.input.advance_setting.sqlite.SuperConfigDatabaseHelper
+import com.limelight.binding.input.advance_setting.superpage.SuperPageLayout
+import com.limelight.binding.input.advance_setting.superpage.SuperPagesController
 import com.limelight.preferences.CrownEditorActivity
 import org.json.JSONObject
 import org.junit.Assert.*
@@ -135,6 +139,63 @@ class CrownWorkbenchRevisionTest {
         val rect = Rect()
         assertTrue("$message has a visible rect", view.getGlobalVisibleRect(rect))
         assertTrue("$message visible rect is non-empty", rect.width() > 0 && rect.height() > 0)
+    }
+
+    private fun edgeDockSnapshot(page: View): List<Int> {
+        val group = page as? ViewGroup ?: throw AssertionError("Edge-docked page is not a container")
+        return buildList {
+            add(page.layoutParams.width)
+            add(page.x.toInt())
+            for (index in 0 until group.childCount) {
+                val child = group.getChildAt(index)
+                add(child.paddingLeft)
+                add(child.paddingRight)
+            }
+        }
+    }
+
+    /**
+     * Behavior-only edge-dock assertions from the real layout: background reaches the docking
+     * edge, content stays inside the display-cutout safe area, and content keeps its normal width.
+     */
+    private fun assertEdgeDockedLayout(
+        container: View,
+        page: View,
+        requestedWidth: Int,
+        dockedLeft: Boolean,
+        label: String
+    ) {
+        val cutout = ViewCompat.getRootWindowInsets(container)?.getInsets(WindowInsetsCompat.Type.displayCutout())
+        val cutoutLeft = cutout?.left ?: 0
+        val cutoutRight = cutout?.right ?: 0
+        val containerLocation = IntArray(2).also { container.getLocationInWindow(it) }
+        val root = container.rootView
+        val rootLocation = IntArray(2).also { root.getLocationInWindow(it) }
+        val containerLeft = containerLocation[0]
+        val containerRight = containerLeft + container.width
+        val safeLeft = rootLocation[0] + cutoutLeft
+        val safeRight = rootLocation[0] + root.width - cutoutRight
+        if (cutoutLeft == 0 && cutoutRight == 0) {
+            assertEquals("$label no-notch width", requestedWidth.coerceAtMost(container.width), page.layoutParams.width)
+        }
+        val pageLocation = IntArray(2).also { page.getLocationInWindow(it) }
+        val pageLeft = pageLocation[0]
+        val pageRight = pageLeft + page.width
+        assertTrue("$label page stays inside container", pageLeft >= containerLeft && pageRight <= containerRight)
+        if (dockedLeft) assertEquals("$label background reaches left edge", containerLeft, pageLeft)
+        else assertEquals("$label background reaches right edge", containerRight, pageRight)
+        val group = page as? ViewGroup ?: throw AssertionError("$label page is not a container")
+        assertTrue("$label has content", group.childCount > 0)
+        val content = group.getChildAt(0)
+        val contentLocation = IntArray(2).also { content.getLocationInWindow(it) }
+        assertEquals("$label background panel starts at page edge", pageLeft, contentLocation[0])
+        assertEquals("$label background panel fills page width", page.width, content.width)
+        val contentLeft = contentLocation[0] + content.paddingLeft
+        val contentRight = contentLocation[0] + content.width - content.paddingRight
+        assertTrue("$label content left inside displayCutout safe area", contentLeft >= safeLeft)
+        assertTrue("$label content right inside displayCutout safe area", contentRight <= safeRight)
+        val usableWidth = (minOf(safeRight, containerRight) - maxOf(safeLeft, containerLeft)).coerceAtLeast(1)
+        assertEquals("$label normal content width", minOf(requestedWidth, usableWidth), contentRight - contentLeft)
     }
 
     private fun assertOnlyPopupVisible(activity: CrownEditorActivity, activeRes: Int?) {
@@ -269,6 +330,35 @@ class CrownWorkbenchRevisionTest {
     }
 
     @Test fun realEditorKeepsFixedWidthsAndAllChromeHidesForGestures() = withEditor { scenario, _, _ ->
+        var page: SuperPageLayout? = null
+        val dockingSequence = listOf(
+            SuperPagesController.BoxPosition.Left,
+            SuperPagesController.BoxPosition.Right,
+            SuperPagesController.BoxPosition.Left,
+            SuperPagesController.BoxPosition.Right
+        )
+        fun assertDockingCycles(label: String) {
+            val testedPage = requireNotNull(page)
+            val snapshots = hashMapOf<SuperPagesController.BoxPosition, List<Int>>()
+            for (position in dockingSequence) {
+                scenario.onActivity { activity ->
+                    val pages = controller(element(activity)).superPagesController
+                    pages.setPosition(position)
+                    pages.pageNow.endAnimator()
+                }
+                instrumentation.waitForIdleSync()
+                scenario.onActivity { activity ->
+                    val box = activity.findViewById<View>(R.id.super_pages_box)
+                    val requestedWidth = (320 * activity.resources.displayMetrics.density).toInt()
+                    assertEdgeDockedLayout(box, testedPage, requestedWidth,
+                        position == SuperPagesController.BoxPosition.Left, "$label $position")
+                    val snapshot = edgeDockSnapshot(testedPage)
+                    val previous = snapshots[position]
+                    if (previous == null) snapshots[position] = snapshot
+                    else assertEquals("$label $position must not accumulate padding", previous, snapshot)
+                }
+            }
+        }
         scenario.onActivity { activity ->
             val ctrl = controller(element(activity))
             val collapse = views(activity.window.decorView).first {
@@ -287,20 +377,29 @@ class CrownWorkbenchRevisionTest {
             ctrl.setEditorGestureActive("add", false)
             assertTrue("Chrome restored", top.isShown)
             assertEquals(1f, ctrl.superPagesController.chromeAlpha, .001f)
+            val pages = ctrl.superPagesController
             ctrl.toggleAddDrawer()
-            ctrl.superPagesController.pageNow.endAnimator()
-            val page = ctrl.superPagesController.pageNow
-            assertEquals((320*density).toInt().coerceAtMost(activity.findViewById<View>(R.id.super_pages_box).width), page.layoutParams.width)
-            assertNotNull(page.findViewById<View>(R.id.page_edit_add_digital_common_button))
+            pages.pageNow.endAnimator()
+            val drawerPage = pages.pageNow
+            assertNotNull(drawerPage.findViewById<View>(R.id.page_edit_add_digital_common_button))
+            page = drawerPage
+        }
+        instrumentation.waitForIdleSync()
+        assertDockingCycles("add drawer")
+        scenario.onActivity { activity ->
+            val ctrl = controller(element(activity))
+            val pages = ctrl.superPagesController
             ctrl.toggleAddDrawer()
-            ctrl.superPagesController.pageNow.endAnimator()
+            pages.pageNow.endAnimator()
             ctrl.setSelectedElement(element(activity))
             ctrl.toggleInfoPage(element(activity).getInfoPage())
-            ctrl.superPagesController.pageNow.endAnimator()
-            val inspector = ctrl.superPagesController.pageNow
-            assertEquals((320*density).toInt().coerceAtMost(activity.findViewById<View>(R.id.super_pages_box).width), inspector.layoutParams.width)
+            pages.pageNow.endAnimator()
+            val inspector = pages.pageNow
             assertNotNull(inspector.findViewById<View>(R.id.crown_inspector_preview_view))
+            page = inspector
         }
+        instrumentation.waitForIdleSync()
+        assertDockingCycles("inspector")
     }
 
     @Test fun quickBarAvoidsSelectedBottomKeyAndAdvancesAfterBinding() = withEditor { scenario, _, _ ->

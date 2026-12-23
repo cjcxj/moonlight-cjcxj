@@ -105,6 +105,19 @@ class CrownEditTransactionDeviceTest {
         """.trimIndent())
     }
 
+    private fun SuperConfigDatabaseHelper.createAbortValueUpdateTrigger(
+        name: String,
+        profileId: Long,
+        elementId: Long
+    ) {
+        writableDatabase.execSQL("""
+            CREATE TEMP TRIGGER $name BEFORE UPDATE ON element
+            WHEN OLD.config_id = $profileId AND OLD.element_id = $elementId
+                AND NEW.element_value IS NOT OLD.element_value
+            BEGIN SELECT RAISE(ABORT, 'reject test element value update'); END
+        """.trimIndent())
+    }
+
     private fun SuperConfigDatabaseHelper.dropTrigger(name: String) {
         writableDatabase.execSQL("DROP TRIGGER IF EXISTS $name")
     }
@@ -517,6 +530,220 @@ class CrownEditTransactionDeviceTest {
                     ctrl.contexts.model.isHiddenInLayer(1L, layerId))
                 assertEquals(View.VISIBLE, ctrl.findElementById(1L)!!.visibility)
                 assertFalse("Failure plus one successful delete leaves exactly one undo step", ctrl.canUndo())
+            }
+        }
+    }
+
+    @Test
+    fun mixedQuickFillRecordsContextAndBodyChangesInOneUndo() {
+        withEditor(
+            seed = { db, profileId ->
+                insertButton(db, profileId, 1L, "基础", "k62", 200, 200)
+            }
+        ) { scenario, db, profileId ->
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                val base = ctrl.contexts.setId
+                assertTrue(ctrl.contexts.save(ctrl.contexts.model.addLayer(base, "层")))
+                val layerId = requireNotNull(ctrl.contexts.currentSet).layers.single().id
+                ctrl.contexts.setEditingLayer(layerId)
+                val owned = ctrl.addElement(DigitalCommonButton.getInitialInfo().apply {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "层内")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "k45")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 600)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 300)
+                })
+                val ownedId = requireNotNull(owned.elementId)
+                val baseElement = requireNotNull(ctrl.findElementById(1L))
+                ctrl.setSelectedElement(owned)
+                ctrl.toggleMultiSelectMode()
+                ctrl.handleElementTapInEditMode(baseElement)
+                assertTrue(ctrl.isInMultiSelection(baseElement))
+                assertTrue(ctrl.isInMultiSelection(owned))
+                val slot = Element.COLUMN_STRING_ELEMENT_VALUE
+                ctrl.clearHistory()
+
+                ctrl.applyQuickFillToSelection(listOf("k33" to "E"))
+
+                val setId = ctrl.contexts.setId
+                assertEquals("k33", ctrl.contexts.model.get(1L, setId, layerId, slot)?.tag)
+                assertEquals("k62", db.queryElementAttribute(profileId, 1L, slot))
+                assertEquals("k33", db.queryElementAttribute(profileId, ownedId, slot))
+                assertNull(ctrl.contexts.model.get(ownedId, setId, layerId, slot))
+                assertTrue("Mixed quick fill must be undoable", ctrl.canUndo())
+
+                ctrl.undo()
+
+                assertNull("One undo clears the layer override",
+                    ctrl.contexts.model.get(1L, setId, layerId, slot))
+                assertEquals("k62", db.queryElementAttribute(profileId, 1L, slot))
+                assertEquals("k45", db.queryElementAttribute(profileId, ownedId, slot))
+                assertFalse("Mixed quick fill must record one undo step", ctrl.canUndo())
+                assertTrue("Mixed quick fill undo must be redoable", ctrl.canRedo())
+
+                ctrl.redo()
+
+                assertEquals("One redo restores the layer override",
+                    "k33", ctrl.contexts.model.get(1L, setId, layerId, slot)?.tag)
+                assertEquals("k62", db.queryElementAttribute(profileId, 1L, slot))
+                assertEquals("k33", db.queryElementAttribute(profileId, ownedId, slot))
+                assertNull(ctrl.contexts.model.get(ownedId, setId, layerId, slot))
+                assertTrue(ctrl.canUndo())
+                assertFalse(ctrl.canRedo())
+            }
+        }
+    }
+
+    @Test
+    fun mixedQuickFillFailureDoesNotRecordEmptyHistory() {
+        withEditor(
+            seed = { db, profileId ->
+                insertButton(db, profileId, 1L, "基础", "k62", 200, 200)
+            }
+        ) { scenario, db, profileId ->
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                val base = ctrl.contexts.setId
+                assertTrue(ctrl.contexts.save(ctrl.contexts.model.addLayer(base, "层")))
+                val layerId = requireNotNull(ctrl.contexts.currentSet).layers.single().id
+                ctrl.contexts.setEditingLayer(layerId)
+                val owned = ctrl.addElement(DigitalCommonButton.getInitialInfo().apply {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "层内")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "k45")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 600)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 300)
+                })
+                val ownedId = requireNotNull(owned.elementId)
+                ctrl.setSelectedElement(owned)
+                ctrl.toggleMultiSelectMode()
+                val slot = Element.COLUMN_STRING_ELEMENT_VALUE
+                ctrl.clearHistory()
+                val editorDb = ctrl.database()
+                try {
+                    editorDb.createAbortValueUpdateTrigger(
+                        "crown_reject_quickfill_value", profileId, ownedId
+                    )
+                    ctrl.applyQuickFillToSelection(listOf("k33" to "E"))
+                } finally {
+                    editorDb.dropTrigger("crown_reject_quickfill_value")
+                }
+                assertNull(ctrl.contexts.model.get(1L, ctrl.contexts.setId, layerId, slot))
+                assertEquals("k62", db.queryElementAttribute(profileId, 1L, slot))
+                assertEquals("k45", db.queryElementAttribute(profileId, ownedId, slot))
+                assertEquals("k45", requireNotNull(ctrl.findElementById(ownedId)).getPrimaryKeyValue())
+                assertFalse("Failed quick fill must not record empty undo history", ctrl.canUndo())
+                assertFalse(ctrl.canRedo())
+            }
+        }
+    }
+
+    @Test
+    fun mixedQuickFillKeepsHistoryForPersistedContextWhenBodyUpdateFails() {
+        withEditor(
+            seed = { db, profileId ->
+                insertButton(db, profileId, 1L, "基础", "k62", 200, 200)
+            }
+        ) { scenario, db, profileId ->
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                val base = ctrl.contexts.setId
+                assertTrue(ctrl.contexts.save(ctrl.contexts.model.addLayer(base, "层")))
+                val layerId = requireNotNull(ctrl.contexts.currentSet).layers.single().id
+                ctrl.contexts.setEditingLayer(layerId)
+                val owned = ctrl.addElement(DigitalCommonButton.getInitialInfo().apply {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "层内")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "k45")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 600)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 300)
+                })
+                val ownedId = requireNotNull(owned.elementId)
+                val baseElement = requireNotNull(ctrl.findElementById(1L))
+                ctrl.setSelectedElement(owned)
+                ctrl.toggleMultiSelectMode()
+                ctrl.handleElementTapInEditMode(baseElement)
+                val slot = Element.COLUMN_STRING_ELEMENT_VALUE
+                val setId = ctrl.contexts.setId
+                ctrl.clearHistory()
+                val editorDb = ctrl.database()
+                try {
+                    editorDb.createAbortValueUpdateTrigger(
+                        "crown_reject_quickfill_body", profileId, ownedId
+                    )
+                    ctrl.applyQuickFillToSelection(listOf("k33" to "E"))
+                } finally {
+                    editorDb.dropTrigger("crown_reject_quickfill_body")
+                }
+                assertEquals("Persisted context override must survive body failure",
+                    "k33", ctrl.contexts.model.get(1L, setId, layerId, slot)?.tag)
+                assertEquals("Failed body row stays unchanged",
+                    "k45", db.queryElementAttribute(profileId, ownedId, slot))
+                assertEquals("Failed body row must reload in memory",
+                    "k45", requireNotNull(ctrl.findElementById(ownedId)).getPrimaryKeyValue())
+                assertTrue("Persisted context change must keep its undo entry", ctrl.canUndo())
+                ctrl.undo()
+                assertNull(ctrl.contexts.model.get(1L, setId, layerId, slot))
+                assertEquals("k62", db.queryElementAttribute(profileId, 1L, slot))
+                assertFalse(ctrl.canUndo())
+            }
+        }
+    }
+
+    @Test
+    fun multiDuplicateSkipsInheritedSelectionAndNoOpsWhenNothingIsDuplicable() {
+        withEditor(
+            seed = { db, profileId ->
+                insertButton(db, profileId, 1L, "基础", "k62", 200, 200)
+            }
+        ) { scenario, db, profileId ->
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                val base = ctrl.contexts.setId
+                assertTrue(ctrl.contexts.save(ctrl.contexts.model.addLayer(base, "层")))
+                val layerId = requireNotNull(ctrl.contexts.currentSet).layers.single().id
+                ctrl.contexts.setEditingLayer(layerId)
+                val owned = ctrl.addElement(DigitalCommonButton.getInitialInfo().apply {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "层内")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "k45")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 600)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 300)
+                })
+                val ownedId = requireNotNull(owned.elementId)
+                val baseElement = requireNotNull(ctrl.findElementById(1L))
+                assertFalse(ctrl.layerEditPolicy.canDuplicate(baseElement))
+                assertTrue(ctrl.layerEditPolicy.canDuplicate(owned))
+                ctrl.clearHistory()
+
+                ctrl.setSelectedElement(baseElement)
+                ctrl.toggleMultiSelectMode()
+                assertTrue(ctrl.isInMultiSelection(baseElement))
+                val beforeNoOp = ctrl.elements.mapNotNull { it.elementId }.toSet()
+                ctrl.duplicateMultiSelection()
+                assertEquals("Empty duplicable selection must not add elements",
+                    beforeNoOp, ctrl.elements.mapNotNull { it.elementId }.toSet())
+                assertTrue("Empty duplicable selection must stay selected",
+                    ctrl.isInMultiSelection(baseElement))
+                assertEquals(baseElement.elementId, ctrl.getSelectedElement()?.elementId)
+                assertFalse("No-op duplicate must not add undo history", ctrl.canUndo())
+
+                ctrl.toggleMultiSelectMode()
+                ctrl.setSelectedElement(owned)
+                ctrl.toggleMultiSelectMode()
+                ctrl.handleElementTapInEditMode(baseElement)
+                assertTrue(ctrl.isInMultiSelection(baseElement))
+                assertTrue(ctrl.isInMultiSelection(owned))
+                ctrl.duplicateMultiSelection()
+                val copies = ctrl.elements.filter {
+                    it.elementId != 1L && it.elementId != ownedId
+                }
+                assertEquals("Only the owned editable element is duplicated", 1, copies.size)
+                assertEquals(setOf(copies.single().elementId),
+                    ctrl.elements.filter { ctrl.isInMultiSelection(it) }
+                        .mapNotNull { it.elementId }.toSet())
+                assertTrue(ctrl.canUndo())
+                ctrl.undo()
+                assertEquals(setOf(1L, ownedId),
+                    ctrl.elements.mapNotNull { it.elementId }.toSet())
+                assertFalse(ctrl.canUndo())
             }
         }
     }

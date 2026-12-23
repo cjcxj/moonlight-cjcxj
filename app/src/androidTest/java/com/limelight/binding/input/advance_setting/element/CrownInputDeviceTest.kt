@@ -27,7 +27,11 @@ class CrownInputDeviceTest {
 
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
 
-    private fun withEditor(specs: List<Binding>, test: (ElementController, Map<Long, Element>) -> Unit) {
+    private fun withEditor(
+        specs: List<Binding>,
+        configure: (ElementController) -> Unit = {},
+        test: (ElementController, Map<Long, Element>) -> Unit
+    ) {
         val context = instrumentation.targetContext
         val profileId = -System.currentTimeMillis()
         SuperConfigDatabaseHelper(context).use { db ->
@@ -63,6 +67,7 @@ class CrownInputDeviceTest {
                             specs.map { it.id }.toSet(), loaded.map { it.elementId }.toSet())
                         val byId = loaded.associateBy { it.elementId!! }
                         val ctrl = controller(loaded.first())
+                        configure(ctrl)
                         ctrl.enterPlaytest()
                         try {
                             assertTrue("Editor must be in preview/playtest mode", ctrl.isPlaytestMode())
@@ -117,6 +122,18 @@ class CrownInputDeviceTest {
     }
 
     private fun keySet(vararg codes: Int): Set<Short> = codes.map { it.toShort() }.toSet()
+
+    private fun gamepadState(controller: ElementController): ElementController.GamepadInputContext {
+        val router = actionRouter(controller)
+        val field = router.javaClass.getDeclaredField("gamepadInputContext").apply { isAccessible = true }
+        return field.get(router) as ElementController.GamepadInputContext
+    }
+
+    private fun doubleTap(view: View, time: Long) {
+        touchCenter(view, MotionEvent.ACTION_DOWN, time, time)
+        touchCenter(view, MotionEvent.ACTION_UP, time, time + 1L)
+        touchCenter(view, MotionEvent.ACTION_DOWN, time + 2L, time + 2L)
+    }
 
     private fun touch(view: View, action: Int, downTime: Long, eventTime: Long, x: Float, y: Float) {
         val event = MotionEvent.obtain(downTime, eventTime, action, x, y, 0)
@@ -607,5 +624,153 @@ class CrownInputDeviceTest {
 
         touchCenter(b, MotionEvent.ACTION_UP, newBDown, newBDown + 16L)
         assertTrue("Releasing the later source clears the key", activeKeys(ctrl).isEmpty())
+    }
+
+    @Test
+    fun hiddenAnalogSticksReleaseOnlyTheirOwnOutputsAndMiddlePress() = withEditor(listOf(
+        Binding(1L, "LS", "Analog", template = AnalogStick.getInitialInfo().apply {
+            put(Element.COLUMN_STRING_ELEMENT_MIDDLE_VALUE, "k59")
+        }),
+        Binding(2L, "LS", "Floating", template = InvisibleAnalogStick.getInitialInfo().apply {
+            put(Element.COLUMN_STRING_ELEMENT_MIDDLE_VALUE, "k60")
+        })
+    )) { ctrl, views ->
+        val analog = views.getValue(1L) as AnalogStick
+        val floating = views.getValue(2L) as InvisibleAnalogStick
+        val gamepad = gamepadState(ctrl)
+        val t = SystemClock.uptimeMillis() + 200
+
+        touchCenter(floating, MotionEvent.ACTION_DOWN, t, t)
+        touch(floating, MotionEvent.ACTION_MOVE, t, t + 1, floating.width * 0.75f, floating.height / 2f)
+        assertTrue(gamepad.leftStickX.toInt() != 0)
+
+        touchCenter(analog, MotionEvent.ACTION_DOWN, t + 10, t + 10)
+        touchCenter(analog, MotionEvent.ACTION_UP, t + 10, t + 11)
+        assertTrue("A plain tap must not zero another stick's held axis", gamepad.leftStickX.toInt() != 0)
+
+        analog.setLayerHidden(true)
+        assertTrue("Hiding a never-moved stick must not zero another stick", gamepad.leftStickX.toInt() != 0)
+
+        floating.setLayerHidden(true)
+        assertEquals(0, gamepad.leftStickX.toInt())
+        assertEquals(0, gamepad.leftStickY.toInt())
+        assertFalse(floating.isPressed)
+
+        analog.setLayerHidden(false)
+        val t2 = t + 500
+        touch(analog, MotionEvent.ACTION_DOWN, t2, t2, analog.width * 0.75f, analog.height / 2f)
+        assertTrue(gamepad.leftStickX.toInt() != 0)
+        analog.setLayerHidden(true)
+        assertEquals(0, gamepad.leftStickX.toInt())
+        assertEquals(0, gamepad.leftStickY.toInt())
+        assertFalse(analog.isPressed)
+
+        analog.setLayerHidden(false)
+        doubleTap(analog, t + 1000)
+        assertEquals(keySet(59), activeKeys(ctrl))
+        analog.setElementMiddleValue("k61")
+        analog.setLayerHidden(true)
+        assertTrue("Hidden analog stick releases its captured middle key", activeKeys(ctrl).isEmpty())
+
+        floating.setLayerHidden(false)
+        doubleTap(floating, t + 1500)
+        assertEquals(keySet(60), activeKeys(ctrl))
+        floating.setElementMiddleValue("k62")
+        floating.setLayerHidden(true)
+        assertTrue("Hidden floating stick releases its captured middle key", activeKeys(ctrl).isEmpty())
+    }
+
+    @Test
+    fun hiddenDigitalSticksAndPadReleaseOnlySentDirectionsAndMiddle() = withEditor(listOf(
+        Binding(1L, "null", "Digital", template = DigitalStick.getInitialInfo().apply {
+            put(Element.COLUMN_STRING_ELEMENT_MIDDLE_VALUE, "k59")
+        }),
+        Binding(2L, "null", "Floating", template = InvisibleDigitalStick.getInitialInfo().apply {
+            put(Element.COLUMN_STRING_ELEMENT_MIDDLE_VALUE, "k60")
+        }),
+        Binding(3L, "null", "Pad", template = DigitalPad.getInitialInfo())
+    )) { ctrl, views ->
+        val stick = views.getValue(1L) as DigitalStick
+        val floating = views.getValue(2L) as InvisibleDigitalStick
+        val pad = views.getValue(3L) as DigitalPad
+        val t = SystemClock.uptimeMillis() + 200
+
+        touch(stick, MotionEvent.ACTION_DOWN, t, t, stick.width * 0.24f, stick.height * 0.24f)
+        assertEquals(keySet(29, 51), activeKeys(ctrl))
+        stick.setElementLeftValue("k45")
+        stick.setLayerHidden(true)
+        assertTrue("Hidden digital stick releases its captured direction handlers", activeKeys(ctrl).isEmpty())
+        assertFalse(stick.isPressed)
+
+        val t2 = t + 400
+        touchCenter(floating, MotionEvent.ACTION_DOWN, t2, t2)
+        touch(floating, MotionEvent.ACTION_MOVE, t2, t2 + 1, floating.width * 0.3f, floating.height * 0.3f)
+        assertEquals(keySet(29, 51), activeKeys(ctrl))
+        floating.setElementUpValue("k45")
+        floating.setLayerHidden(true)
+        assertTrue("Hidden floating stick releases its captured direction handlers", activeKeys(ctrl).isEmpty())
+
+        val t3 = t + 800
+        touch(pad, MotionEvent.ACTION_DOWN, t3, t3, pad.width * 0.24f, pad.height * 0.24f)
+        assertEquals(keySet(29, 51), activeKeys(ctrl))
+        pad.setElementLeftValue("k45")
+        pad.setLayerHidden(true)
+        assertTrue("Hidden pad releases its captured direction handlers", activeKeys(ctrl).isEmpty())
+
+        stick.setLayerHidden(false)
+        doubleTap(stick, t + 1200)
+        assertEquals(keySet(59), activeKeys(ctrl))
+        stick.setElementMiddleValue("k61")
+        stick.setLayerHidden(true)
+        assertTrue("Hidden digital stick releases its captured middle key", activeKeys(ctrl).isEmpty())
+
+        floating.setLayerHidden(false)
+        doubleTap(floating, t + 1700)
+        assertEquals(keySet(60), activeKeys(ctrl))
+        floating.setElementMiddleValue("k62")
+        floating.setLayerHidden(true)
+        assertTrue("Hidden floating stick releases its captured middle key", activeKeys(ctrl).isEmpty())
+    }
+
+    @Test
+    fun diagonalDirectionStopsAfterAMidDispatchLayerSwitch() = withEditor(
+        listOf(
+            Binding(1L, "null", "Pad", template = DigitalPad.getInitialInfo()),
+            Binding(2L, "null", "Stick", template = DigitalStick.getInitialInfo()),
+            Binding(3L, "null", "Floating", template = InvisibleDigitalStick.getInitialInfo())
+        ),
+        configure = { ctrl ->
+            val base = ctrl.contexts.setId
+            val model = ctrl.contexts.model.addLayer(base, "A")
+            val layerId = model.sets.single().layers.single().id
+            val bound = listOf(1L, 2L, 3L).fold(model) { current, id ->
+                current.bind(id, base, "", Element.COLUMN_STRING_ELEMENT_LEFT_VALUE,
+                    CrownOverride(CrownContexts.encodeLayerAction("@switch:", layerId, "k48"), "Switch"))
+            }
+            assertTrue(ctrl.contexts.save(bound))
+        }
+    ) { ctrl, views ->
+        val time = SystemClock.uptimeMillis() + 200
+        val pad = views.getValue(1L)
+        touch(pad, MotionEvent.ACTION_DOWN, time, time, pad.width * 0.24f, pad.height * 0.24f)
+        assertEquals("Pad stops after the switch before the diagonal's second key",
+            keySet(48), activeKeys(ctrl))
+        touchCenter(pad, MotionEvent.ACTION_UP, time, time + 1)
+        assertTrue(activeKeys(ctrl).isEmpty())
+
+        val stick = views.getValue(2L)
+        touch(stick, MotionEvent.ACTION_DOWN, time + 100, time + 100,
+            stick.width * 0.24f, stick.height * 0.24f)
+        assertEquals(keySet(48), activeKeys(ctrl))
+        touchCenter(stick, MotionEvent.ACTION_UP, time + 100, time + 101)
+        assertTrue(activeKeys(ctrl).isEmpty())
+
+        val floating = views.getValue(3L)
+        touchCenter(floating, MotionEvent.ACTION_DOWN, time + 200, time + 200)
+        touch(floating, MotionEvent.ACTION_MOVE, time + 200, time + 201,
+            floating.width * 0.3f, floating.height * 0.3f)
+        assertEquals(keySet(48), activeKeys(ctrl))
+        touchCenter(floating, MotionEvent.ACTION_UP, time + 200, time + 202)
+        assertTrue(activeKeys(ctrl).isEmpty())
     }
 }

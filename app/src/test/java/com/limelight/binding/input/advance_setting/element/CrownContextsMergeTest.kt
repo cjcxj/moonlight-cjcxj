@@ -3,6 +3,7 @@ package com.limelight.binding.input.advance_setting.element
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -194,11 +195,43 @@ class CrownContextsMergeTest {
     }
 
     @Test
-    fun mergeTruncatesImportedLayersAtMaxLayersAndSkipsDanglingReferences() {
+    fun mergeRejectsLayersBeyondMaxInsteadOfTruncating() {
+        fun existingWith(count: Int): CrownContexts {
+            var existing = CrownContexts()
+            for (index in 1..count) existing = existing.addLayer("base", "已有$index")
+            return existing
+        }
+        val importedSet = CrownSet(
+            "base",
+            "默认",
+            listOf(
+                CrownLayer("layer-1", "导入1"),
+                CrownLayer("layer-2", "导入2", "layer-1"),
+                CrownLayer("layer-3", "导入3", "layer-2"),
+                CrownLayer("layer-4", "导入4")
+            )
+        )
+        val imported = CrownContexts(sets = listOf(importedSet))
+        assertThrows(IllegalArgumentException::class.java) {
+            mergeCrownContextRows(
+                mapOf(1L to existingWith(10).encode(1L)),
+                mapOf(20L to imported.encode(20L))
+            )
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            mergeCrownContextRows(
+                mapOf(1L to existingWith(CrownContexts.MAX_LAYERS).encode(1L)),
+                mapOf(20L to imported.encode(20L))
+            )
+        }
+    }
+
+    @Test
+    fun mergeAcceptsCatalogExactlyAtMaxAndSkipsDanglingReferences() {
         var existing = CrownContexts()
-        for (index in 1..10) existing = existing.addLayer("base", "已有$index")
+        for (index in 1..8) existing = existing.addLayer("base", "已有$index")
         existing = existing.bind(
-            1L, "base", "layer-10", "element_value", CrownOverride("k87", "F")
+            1L, "base", "layer-8", "element_value", CrownOverride("k87", "F")
         )
         val importedSet = CrownSet(
             "base",
@@ -224,12 +257,20 @@ class CrownContextsMergeTest {
             .bind(20L, "base", "layer-2", "element_up_value", CrownOverride("k52", "X"))
             .bind(20L, "base", "layer-3", "element_down_value", CrownOverride("k53", "C"))
             .bind(20L, "base", "layer-4", "element_left_value", CrownOverride("k54", "V"))
-            .bind(20L, "base", "", "element_right_value", CrownOverride("@hold:layer-3", "坏"))
             .bind(
                 20L, "base", "", "element_middle_value",
-                CrownOverride("@switch:layer-4|k48", "坏")
+                CrownOverride("@switch:layer-4|k48", "孙")
             )
             .bind(21L, "base", "", "element_value", CrownOverride("k51", "W"))
+            .let { contexts ->
+                val danglingKey = crownKeyOf("base", "", "element_right_value")
+                val dangling = CrownOverride("@hold:layer-99|k48", "坏")
+                contexts.copy(
+                    overrides = contexts.overrides + (
+                        20L to (contexts.overrides[20L].orEmpty() + (danglingKey to dangling))
+                    )
+                )
+            }
 
         val result = mergeCrownContextRows(
             mapOf(1L to existing.encode(1L)),
@@ -238,27 +279,42 @@ class CrownContextsMergeTest {
         assertTrue(result != null)
         val merged = result!!
         assertEquals(
-            mapOf("layer-1" to "layer-11", "layer-2" to "layer-12"),
+            mapOf(
+                "layer-1" to "layer-9",
+                "layer-2" to "layer-10",
+                "layer-3" to "layer-11",
+                "layer-4" to "layer-12"
+            ),
             merged.remappedLayerIds
         )
         val decoded = CrownContexts.decode(merged.encodedByElementId)
         val layers = decoded.sets.single().layers
         assertEquals(CrownContexts.MAX_LAYERS, layers.size)
-        assertEquals((1..10).map { "已有$it" } + listOf("导入1", "导入2"), layers.map { it.name })
-        val layer12 = layers.first { it.id == "layer-12" }
-        assertEquals("layer-11", layer12.parentLayerId)
-        assertEquals("k87", decoded.get(1L, "base", "layer-10", "element_value")?.tag)
+        assertEquals(
+            (1..8).map { "已有$it" } + listOf("导入1", "导入2", "导入3", "导入4"),
+            layers.map { it.name }
+        )
+        val parents = layers.associate { it.id to it.parentLayerId }
+        assertEquals("", parents["layer-9"])
+        assertEquals("layer-9", parents["layer-10"])
+        assertEquals("layer-10", parents["layer-11"])
+        assertEquals("", parents["layer-12"])
+        assertEquals("k87", decoded.get(1L, "base", "layer-8", "element_value")?.tag)
 
-        assertEquals("k51", decoded.get(20L, "base", "layer-11", "element_value")?.tag)
-        assertEquals("k52", decoded.get(20L, "base", "layer-12", "element_up_value")?.tag)
-        assertNull(decoded.get(20L, "base", "layer-3", "element_down_value"))
-        assertNull(decoded.get(20L, "base", "layer-4", "element_left_value"))
+        assertEquals("k51", decoded.get(20L, "base", "layer-9", "element_value")?.tag)
+        assertEquals("k52", decoded.get(20L, "base", "layer-10", "element_up_value")?.tag)
+        assertEquals("k53", decoded.get(20L, "base", "layer-11", "element_down_value")?.tag)
+        assertEquals("k54", decoded.get(20L, "base", "layer-12", "element_left_value")?.tag)
+        assertEquals(
+            "@switch:layer-12|k48",
+            decoded.get(20L, "base", "", "element_middle_value")?.tag
+        )
         assertNull(decoded.get(20L, "base", "", "element_right_value"))
-        assertNull(decoded.get(20L, "base", "", "element_middle_value"))
-        assertEquals("", decoded.ownerLayer(20L))
-        assertTrue(decoded.isHiddenInLayer(20L, "layer-11"))
-        assertFalse(decoded.isHiddenInLayer(20L, "layer-4"))
-        assertNull(decoded.elementMeta[20L]?.shownLayers?.takeIf { it.isNotEmpty() })
+        assertEquals("layer-11", decoded.ownerLayer(20L))
+        assertTrue(decoded.isHiddenInLayer(20L, "layer-9"))
+        assertTrue(decoded.isHiddenInLayer(20L, "layer-12"))
+        assertFalse(decoded.isHiddenInLayer(20L, "layer-11"))
+        assertEquals(setOf("layer-11"), decoded.elementMeta[20L]?.shownLayers)
         assertEquals("k51", decoded.get(21L, "base", "", "element_value")?.tag)
     }
 
