@@ -611,6 +611,65 @@ class SuperConfigDatabaseHelperTest {
     }
 
     @Test
+    fun mergeRemapsEachLayerActionWhenTargetIdsAndNamesCollide() {
+        val existing = CrownContexts()
+            .addLayer("base", "同名层")
+            .addLayer("base", "已有二")
+        val imported = CrownContexts()
+            .addLayer("base", "同名层")
+            .addLayer("base", "已有二")
+        val sourceValue = listOf(
+            "@hold:layer-1|k65+@toggle:layer-2/k51|旧名+layer-1",
+            "@switch:layer-2/k48",
+            "k59+@hold:layer-1|k65",
+            "k51|普通@hold:layer-1",
+            "@hold:layer-2|k32|保留+@switch:layer-1",
+            "",
+            "k47+"
+        ).joinToString(",")
+        val expectedValue = listOf(
+            "@hold:layer-3|k65+@toggle:layer-4/k51|旧名+layer-1",
+            "@switch:layer-4/k48",
+            "k59+@hold:layer-3|k65",
+            "k51|普通@hold:layer-1",
+            "@hold:layer-4|k32|保留+@switch:layer-1",
+            "",
+            "k47+"
+        ).joinToString(",")
+        SuperConfigDatabaseHelper(context).use { helper ->
+            val db = helper.writableDatabase
+            db.execSQL("INSERT INTO config (config_id, config_name) VALUES (42, 'source'), (43, 'target')")
+            fun insertWheel(configId: Long, elementId: Long, value: String, contexts: CrownContexts) {
+                db.insertOrThrow("element", null, ContentValues().apply {
+                    put("config_id", configId)
+                    put("element_id", elementId)
+                    put("element_type", Element.ELEMENT_TYPE_WHEEL_PAD)
+                    put("element_value", value)
+                    put("element_layer", 0)
+                    put("extra_attributes", JSONObject()
+                        .put(CrownContexts.EXTRA, contexts.encode(elementId)).toString())
+                })
+            }
+            insertWheel(42, 100, sourceValue, imported)
+            insertWheel(43, 1, "k51", existing)
+            val payload = helper.exportConfig(42)
+
+            assertEquals(0, helper.mergeConfig(payload, 43))
+            val importedId = helper.queryAllElementIds(43).single { it != 1L }
+            assertEquals(
+                expectedValue,
+                helper.queryElementAttribute(43, importedId, "element_value")
+            )
+            val mergedExtra = JSONObject(
+                helper.queryElementAttribute(43, importedId, "extra_attributes") as String
+            ).getString(CrownContexts.EXTRA)
+            val layers = CrownContexts.decode(mapOf(importedId to mergedExtra)).sets.single().layers
+            assertEquals(listOf("layer-1", "layer-2", "layer-3", "layer-4"), layers.map { it.id })
+            assertEquals(listOf("同名层", "已有二", "同名层 2", "已有二 2"), layers.map { it.name })
+        }
+    }
+
+    @Test
     fun legacyJsonVersionsKeepTheirUpgradeDefaults() {
         SuperConfigDatabaseHelper(context).use { helper ->
             for (version in 1..9) {

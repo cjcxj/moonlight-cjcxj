@@ -733,6 +733,41 @@ class CrownInputDeviceTest {
     }
 
     @Test
+    fun hiddenLayerCleanupReleaseKeepsRecordedVisibilityAndInputConsistent() = withEditor(
+        listOf(Binding(1L, "k29", "Hold Layer")),
+        configure = { ctrl ->
+            val base = ctrl.contexts.setId
+            val withB = ctrl.contexts.model.addLayer(base, "B")
+            val bId = withB.sets.single().layers.single { it.name == "B" }.id
+            val model = withB.addLayer(base, "A", bId)
+            val aId = model.sets.single().layers.single { it.name == "A" }.id
+            val bound = model
+                .setHiddenInLayer(1L, base, bId, true)
+                .setHiddenInLayer(1L, base, aId, false)
+                .bind(1L, base, "", Element.COLUMN_STRING_ELEMENT_VALUE,
+                    CrownOverride(CrownContexts.encodeLayerAction("@hold:", bId, "k45"), "Hold"))
+            assertTrue(ctrl.contexts.save(bound))
+        }
+    ) { ctrl, views ->
+        val hold = views.getValue(1L)
+        val time = SystemClock.uptimeMillis()
+        touchCenter(hold, MotionEvent.ACTION_DOWN, time)
+        assertEquals("Holding B hides the pressed element without releasing it",
+            View.INVISIBLE, hold.visibility)
+        assertEquals("Held key must stay down while the press is preserved", keySet(45), activeKeys(ctrl))
+        val layerIds = ctrl.contexts.model.sets.single().layers.associate { it.name to it.id }
+        ctrl.contexts.toggle(layerIds.getValue("A"))
+        assertEquals("Explicitly shown child layer reveals the element", View.VISIBLE, hold.visibility)
+        ctrl.contexts.toggle(layerIds.getValue("A"))
+        assertEquals("Leaving A releases the hold and keeps the element visible",
+            View.VISIBLE, hold.visibility)
+        assertTrue("Cleanup release must leave the element shown", hold.isShown)
+        assertFalse("Cleanup must clear the held press state", hold.isPressed)
+        assertTrue("Cleanup must release the held key", activeKeys(ctrl).isEmpty())
+        assertTrue("Cleanup must release the held layer", ctrl.contexts.activeLayers.isEmpty())
+    }
+
+    @Test
     fun diagonalDirectionStopsAfterAMidDispatchLayerSwitch() = withEditor(
         listOf(
             Binding(1L, "null", "Pad", template = DigitalPad.getInitialInfo()),

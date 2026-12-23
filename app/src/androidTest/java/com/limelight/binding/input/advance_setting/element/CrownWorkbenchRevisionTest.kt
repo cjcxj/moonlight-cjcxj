@@ -13,12 +13,14 @@ import android.view.ViewTreeObserver
 import android.widget.FrameLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.children
 import androidx.lifecycle.Lifecycle
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.filters.SdkSuppress
 import androidx.test.platform.app.InstrumentationRegistry
 import com.limelight.R
 import com.limelight.binding.input.advance_setting.sqlite.SuperConfigDatabaseHelper
@@ -152,6 +154,13 @@ class CrownWorkbenchRevisionTest {
                 add(child.paddingRight)
             }
         }
+    }
+
+    private fun dispatchDisplayCutoutInsets(view: View, left: Int, right: Int) {
+        val insets = WindowInsetsCompat.Builder()
+            .setInsets(WindowInsetsCompat.Type.displayCutout(), Insets.of(left, 0, right, 0))
+            .build()
+        ViewCompat.dispatchApplyWindowInsets(view, insets)
     }
 
     /**
@@ -400,6 +409,60 @@ class CrownWorkbenchRevisionTest {
         }
         instrumentation.waitForIdleSync()
         assertDockingCycles("inspector")
+    }
+
+    @SdkSuppress(minSdkVersion = 30)
+    @Test fun edgeDockedPagesApplyLatestCutoutInsetsAfterAllAnimations() = withEditor { scenario, _, _ ->
+        scenario.awaitEditorWindow()
+        instrumentation.waitForIdleSync()
+        scenario.onActivity { activity ->
+            val ctrl = controller(element(activity))
+            val pages = ctrl.superPagesController
+            val box = activity.findViewById<View>(R.id.super_pages_box)
+            val rootCutout = ViewCompat.getRootWindowInsets(box)
+                ?.getInsets(WindowInsetsCompat.Type.displayCutout())
+            val rootLeft = rootCutout?.left ?: 0
+            val rootRight = rootCutout?.right ?: 0
+            fun dispatch(left: Int, right: Int) = dispatchDisplayCutoutInsets(box, left, right)
+            fun geometryOnly(snapshot: List<Int>) = snapshot.filterIndexed { index, _ -> index != 1 }
+
+            val previousPage = pages.pageNow
+            ctrl.toggleAddDrawer()
+            val drawerPage = pages.pageNow
+            assertNotSame(previousPage, drawerPage)
+            val duringOpen = edgeDockSnapshot(drawerPage)
+            dispatch(rootLeft + 11, 0)
+            dispatch(rootLeft + 29, 0)
+            assertEquals("Opening page must not rewrite geometry mid-animation",
+                duringOpen, edgeDockSnapshot(drawerPage))
+            previousPage.endAnimator()
+            assertNull("Previous page closes independently", previousPage.parent)
+            assertEquals("Pending insets wait for the opening animation",
+                duringOpen, edgeDockSnapshot(drawerPage))
+            drawerPage.endAnimator()
+            val afterOpen = edgeDockSnapshot(drawerPage)
+            assertNotEquals("Opening animation must apply latest insets to width or padding",
+                geometryOnly(duringOpen), geometryOnly(afterOpen))
+            dispatch(rootLeft + 29, 0)
+            assertEquals("Latest opening insets win after all animations",
+                edgeDockSnapshot(drawerPage), afterOpen)
+
+            pages.setPosition(SuperPagesController.BoxPosition.Right)
+            val duringSwipe = edgeDockSnapshot(drawerPage)
+            dispatch(0, rootRight + 13)
+            dispatch(0, rootRight + 31)
+            assertEquals("Edge switch must not rewrite geometry mid-animation",
+                duringSwipe, edgeDockSnapshot(drawerPage))
+            drawerPage.endAnimator()
+            val afterSwipe = edgeDockSnapshot(drawerPage)
+            assertNotEquals("Edge switch must apply latest insets to width or padding",
+                geometryOnly(duringSwipe), geometryOnly(afterSwipe))
+            assertEquals("Right edge-docked final x matches page width",
+                box.width - drawerPage.layoutParams.width, drawerPage.x.toInt())
+            dispatch(0, rootRight + 31)
+            assertEquals("Latest right insets win after animation",
+                edgeDockSnapshot(drawerPage), afterSwipe)
+        }
     }
 
     @Test fun quickBarAvoidsSelectedBottomKeyAndAdvancesAfterBinding() = withEditor { scenario, _, _ ->

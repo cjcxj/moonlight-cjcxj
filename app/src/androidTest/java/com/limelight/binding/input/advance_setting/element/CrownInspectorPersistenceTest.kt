@@ -3,6 +3,7 @@ package com.limelight.binding.input.advance_setting.element
 import android.content.ContentValues
 import android.graphics.Rect
 import android.os.SystemClock
+import android.preference.PreferenceManager
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -130,6 +131,15 @@ class CrownInspectorPersistenceTest {
         }
         tab.performClick()
         return tab
+    }
+
+    private fun inspectorDeleteAction(page: SuperPageLayout): View {
+        val actionBar = requireNotNull(page.findViewWithTag<View>("crown_detail_action_bar")) {
+            "Inspector action bar was not promoted"
+        }
+        return requireNotNull(actionBar.findViewWithTag<View>("crown_action_delete")) {
+            "Inspector delete action is missing"
+        }
     }
 
     private fun findLayerSeekbar(page: SuperPageLayout): NumberSeekbar =
@@ -943,6 +953,215 @@ class CrownInspectorPersistenceTest {
                 } finally {
                     ctrl.cancelActiveInput()
                     ctrl.changeMode(previousMode)
+                }
+            }
+        }
+    }
+
+    private class LayerFixture(val baseId: Long, val editableIds: List<Long>, val otherId: Long) {
+        val editableId: Long get() = editableIds.first()
+    }
+
+    private fun positioned(template: ContentValues, text: String, x: Int) = ContentValues(template).apply {
+        put(Element.COLUMN_STRING_ELEMENT_TEXT, text)
+        put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, x)
+        put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 260)
+    }
+
+    private fun setUpOwnedLayers(
+        ctrl: ElementController, baseId: Long, editable: List<ContentValues>, other: ContentValues
+    ): LayerFixture {
+        val setId = ctrl.contexts.setId
+        assertTrue(ctrl.contexts.save(ctrl.contexts.model.addLayer(setId, "A").addLayer(setId, "B")))
+        val layers = ctrl.contexts.model.sets.first().layers
+        val layerA = layers.single { it.name == "A" }.id
+        val layerB = layers.single { it.name == "B" }.id
+        ctrl.contexts.setEditingLayer(layerA)
+        val editableIds = editable.map { requireNotNull(ctrl.addElement(it).elementId) }
+        ctrl.contexts.setEditingLayer(layerB)
+        val otherId = requireNotNull(ctrl.addElement(other).elementId)
+        ctrl.contexts.setEditingLayer(layerA)
+        ctrl.clearHistory()
+        val fixture = LayerFixture(baseId, editableIds, otherId)
+        assertTrue(ctrl.layerEditPolicy.canEditAppearance(ctrl.findElementById(fixture.editableId)!!))
+        assertFalse(ctrl.layerEditPolicy.canEditAppearance(ctrl.findElementById(baseId)!!))
+        assertEquals(CrownLayerEditPolicy.DeleteAction.SKIP_OTHER_LAYER,
+            ctrl.layerEditPolicy.deleteAction(ctrl.findElementById(otherId)!!))
+        return fixture
+    }
+
+    private fun SuperConfigDatabaseHelper.row(profileId: Long, elementId: Long): Map<String, Any> =
+        queryAllElementAttributes(profileId, elementId).filterKeys { it != "_id" }
+
+    private fun assertOtherLayersUntouched(
+        db: SuperConfigDatabaseHelper, profileId: Long, fixture: LayerFixture,
+        baseRow: Map<String, Any>, otherRow: Map<String, Any>
+    ) {
+        assertEquals(baseRow, db.row(profileId, fixture.baseId))
+        assertEquals(otherRow, db.row(profileId, fixture.otherId))
+    }
+
+    private fun withSavedThemePreference(block: () -> Unit) {
+        val preferences = PreferenceManager.getDefaultSharedPreferences(instrumentation.targetContext)
+        val key = "crown_material_theme_v2"
+        val saved = preferences.getString(key, null)
+        try {
+            block()
+        } finally {
+            val editor = preferences.edit()
+            if (saved == null) editor.remove(key) else editor.putString(key, saved)
+            editor.commit()
+        }
+    }
+
+    @Test
+    fun deleteEntriesSkipOtherLayerControlWithoutSideEffects() {
+        val baseId = newElementId()
+        withEditor(seed = { db, profileId ->
+            insertElement(db, profileId, baseId, positioned(DigitalCommonButton.getInitialInfo(), "BASE", 220))
+        }) { scenario, db, profile ->
+            lateinit var fixture: LayerFixture
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                fixture = setUpOwnedLayers(
+                    ctrl, baseId,
+                    listOf(positioned(DigitalCommonButton.getInitialInfo(), "OWN_A", 360)),
+                    positioned(DigitalCommonButton.getInitialInfo(), "OWN_B", 500)
+                )
+                val other = requireNotNull(ctrl.findElementById(fixture.otherId))
+                ctrl.setSelectedElement(other)
+                val row = db.row(profile, fixture.otherId)
+                val model = ctrl.contexts.model
+                val ids = ctrl.elements.mapNotNull { it.elementId }
+                ctrl.deleteElementWithHistory(other)
+                assertSame(other, ctrl.findElementById(fixture.otherId))
+                assertSame(other, ctrl.getSelectedElement())
+                assertSame(model, ctrl.contexts.model)
+                assertEquals(ids, ctrl.elements.mapNotNull { it.elementId })
+                assertEquals(row, db.row(profile, fixture.otherId))
+                assertFalse(ctrl.canUndo())
+            }
+            val page = openInspector(scenario, fixture.otherId)
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                val other = requireNotNull(ctrl.findElementById(fixture.otherId))
+                val row = db.row(profile, fixture.otherId)
+                val model = ctrl.contexts.model
+                click(inspectorDeleteAction(page))
+                assertSame(other, ctrl.findElementById(fixture.otherId))
+                assertSame(page, ctrl.superPagesController.pageNow)
+                assertSame(other, ctrl.getSelectedElement())
+                assertSame(model, ctrl.contexts.model)
+                assertEquals(row, db.row(profile, fixture.otherId))
+                assertFalse(ctrl.canUndo())
+                page.pageReturn()
+                page.endAnimator()
+            }
+        }
+    }
+
+    @Test
+    fun styleBatchPathsFilterInheritedAndOtherLayerControls() {
+        val baseId = newElementId()
+        withSavedThemePreference {
+            withEditor(seed = { db, profileId ->
+                insertElement(db, profileId, baseId, positioned(DigitalCommonButton.getInitialInfo(), "BASE", 180))
+            }) { scenario, db, profile ->
+                scenario.onActivity { activity ->
+                    val ctrl = controller(activity)
+                    val fixture = setUpOwnedLayers(
+                        ctrl, baseId,
+                        listOf(
+                            positioned(DigitalCommonButton.getInitialInfo(), "OWN_A", 300),
+                            positioned(DigitalCommonButton.getInitialInfo(), "OWN_A2", 420),
+                            positioned(DigitalSwitchButton.getInitialInfo(), "OWN_SWITCH", 540)
+                        ),
+                        positioned(DigitalCommonButton.getInitialInfo(), "OWN_B", 660)
+                    )
+                    val baseRow = db.row(profile, baseId)
+                    val otherRow = db.row(profile, fixture.otherId)
+                    val editableRows = fixture.editableIds.associateWith { db.row(profile, it) }
+
+                    val initialTheme = ctrl.materialTheme
+                    val theme = if (initialTheme == CrownMaterialTheme.CYBER_GLOW) {
+                        CrownMaterialTheme.LIQUID_GLASS
+                    } else CrownMaterialTheme.CYBER_GLOW
+                    ctrl.applyMaterialThemeToAll(theme)
+                    assertEquals(theme, ctrl.materialTheme)
+                    for (id in fixture.editableIds) {
+                        assertEquals(theme.id, ctrl.findElementById(id)!!.crownMaterialPresetId())
+                        assertEquals(theme.defaultNormalColor, (db.queryElementAttribute(profile, id,
+                            Element.COLUMN_INT_ELEMENT_NORMAL_COLOR) as Number).toInt())
+                        assertEquals(theme.defaultPressedColor, (db.queryElementAttribute(profile, id,
+                            Element.COLUMN_INT_ELEMENT_PRESSED_COLOR) as Number).toInt())
+                        assertNotEquals(editableRows.getValue(id), db.row(profile, id))
+                    }
+                    assertOtherLayersUntouched(db, profile, fixture, baseRow, otherRow)
+                    assertTrue(ctrl.canUndo())
+                    ctrl.undo()
+                    for ((id, row) in editableRows) assertEquals(row, db.row(profile, id))
+                    assertEquals(initialTheme, ctrl.materialTheme)
+                    assertOtherLayersUntouched(db, profile, fixture, baseRow, otherRow)
+
+                    ctrl.materialTheme = CrownMaterialTheme.CYBER_GLOW
+                    ctrl.upgradeClassicElements()
+                    for (id in fixture.editableIds) {
+                        assertEquals(CrownMaterialTheme.CYBER_GLOW.id,
+                            ctrl.findElementById(id)!!.crownMaterialPresetId())
+                        assertNotEquals(editableRows.getValue(id), db.row(profile, id))
+                    }
+                    assertNull(ctrl.findElementById(baseId)!!.crownMaterialPresetId())
+                    assertNull(ctrl.findElementById(fixture.otherId)!!.crownMaterialPresetId())
+                    assertOtherLayersUntouched(db, profile, fixture, baseRow, otherRow)
+                    assertTrue(ctrl.canUndo())
+                    ctrl.undo()
+                    for ((id, row) in editableRows) assertEquals(row, db.row(profile, id))
+                    assertOtherLayersUntouched(db, profile, fixture, baseRow, otherRow)
+
+                    val (sourceId, targetId, switchId) = fixture.editableIds
+                    val source = ctrl.findElementById(sourceId)!!
+                    val style = CrownElementStyle(
+                        normalColor = 0xFF112233.toInt(), pressedColor = 0xFF445566.toInt(),
+                        backgroundColor = 0xFF778899.toInt(), normalTextColor = 0xFFFFFFFF.toInt(),
+                        pressedTextColor = 0xFFFFFF00.toInt(), radius = 14, thick = 7, textSizePercent = 79
+                    )
+                    source.applyCrownStyle(style)
+                    source.updatePage()
+                    source.save()
+                    ctrl.clearHistory()
+                    val target = ctrl.findElementById(targetId)!!
+                    val switch = ctrl.findElementById(switchId)!!
+                    val inherited = ctrl.findElementById(baseId)!!
+                    val other = ctrl.findElementById(fixture.otherId)!!
+                    val targetRow = db.row(profile, targetId)
+                    val switchRow = db.row(profile, switchId)
+                    val inheritedStyle = inherited.getCrownStyle()
+                    val otherStyle = other.getCrownStyle()
+                    val switchStyle = switch.getCrownStyle()
+
+                    ctrl.applyStyleToAll(source, sameTypeOnly = true)
+                    assertEquals(style, target.getCrownStyle())
+                    assertEquals(style.normalColor, (db.queryElementAttribute(profile, targetId,
+                        Element.COLUMN_INT_ELEMENT_NORMAL_COLOR) as Number).toInt())
+                    assertNotEquals(targetRow, db.row(profile, targetId))
+                    assertEquals(switchStyle, switch.getCrownStyle())
+                    assertEquals(switchRow, db.row(profile, switchId))
+                    assertEquals(inheritedStyle, inherited.getCrownStyle())
+                    assertEquals(otherStyle, other.getCrownStyle())
+                    assertOtherLayersUntouched(db, profile, fixture, baseRow, otherRow)
+                    assertTrue(ctrl.canUndo())
+
+                    ctrl.applyStyleToAll(source, sameTypeOnly = false)
+                    assertEquals(style, switch.getCrownStyle())
+                    assertNotEquals(switchRow, db.row(profile, switchId))
+                    assertEquals(inheritedStyle, inherited.getCrownStyle())
+                    assertEquals(otherStyle, other.getCrownStyle())
+                    assertOtherLayersUntouched(db, profile, fixture, baseRow, otherRow)
+
+                    repeat(2) { ctrl.undo() }
+                    assertEquals(targetRow, db.row(profile, targetId))
+                    assertEquals(switchRow, db.row(profile, switchId))
+                    assertOtherLayersUntouched(db, profile, fixture, baseRow, otherRow)
                 }
             }
         }

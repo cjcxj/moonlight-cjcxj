@@ -182,4 +182,88 @@ class WheelPadBindingsTest {
         )
         assertEquals("@toggle:L|k51", WheelPadBindings.popupAction("@toggle:L|k51"))
     }
+
+    @Test
+    fun mapStoredActionsMapsOnlyExecutableItemsAndPreservesNamesAndSeparators() {
+        val legacyName = "@hold:layer-1|k65|旧名+layer-1"
+        val newName = "@toggle:layer-1/k51|新名+@hold:layer-1"
+        val actionLikeLabel = "k51|@hold:layer-1+layer-1"
+        val invalidLegacyName = "@switch:layer-1|仅名称"
+        val sectors = listOf(
+            legacyName,
+            newName,
+            "",
+            "k59+@switch:layer-1|k48",
+            actionLikeLabel,
+            invalidLegacyName,
+            ""
+        )
+        val expected = listOf(
+            "@hold:layer-2|k65|旧名+layer-1",
+            "@toggle:layer-2/k51|新名+@hold:layer-1",
+            "",
+            "k59+@switch:layer-2|k48",
+            actionLikeLabel,
+            "@switch:layer-2|仅名称",
+            ""
+        )
+        assertEquals(expected.joinToString(","),
+            WheelPadBindings.mapStoredActions(sectors.joinToString(",")) { action ->
+                action.replace("layer-1", "layer-2")
+            })
+    }
+
+    @Test
+    fun mapStoredActionsPassesEachRawActionOnceWithoutTouchingNamesOrEmptyItems() {
+        val sectorOne = "k51+@hold:L|k65|显示+名"
+        val sectorTwo = "@toggle:L/k51|名称+@hold:L"
+        val sectorThree = "k32|动作@hold:L+文本"
+        val sectorFive = "k47+"
+        val stored = listOf(sectorOne, sectorTwo, sectorThree, "", sectorFive).joinToString(",")
+        val calls = mutableListOf<String>()
+        val mapped = WheelPadBindings.mapStoredActions(stored) { action ->
+            calls.add(action)
+            action.replace("L", "M")
+        }
+        assertEquals(listOf("k51", "@hold:L|k65", "@toggle:L/k51", "k32", "k47"), calls)
+        assertEquals(listOf(
+            "k51+@hold:M|k65|显示+名",
+            "@toggle:M/k51|名称+@hold:L",
+            "k32|动作@hold:L+文本",
+            "",
+            "k47+"
+        ).joinToString(","), mapped)
+    }
+
+    @Test
+    fun mapStoredActionsKeepsMacroEscapingOldAttachmentsAndUnchangedItemsByteIdentical() {
+        val macro = CrownBindingActions.encodeMacro(listOf(
+            CrownBindingActions.Step.Input("k51", true),
+            CrownBindingActions.Step.Wait(45),
+            CrownBindingActions.Step.Input("k51", false)
+        ))
+        val storedMacro = WheelPadBindings.serialize(listOf(macro))
+        val stored = "$storedMacro," +
+            "@hold:L|k65,@toggle:L/k51|名称+保留," +
+            "@hold:L%2C层|k65," +
+            "k51%2C普通+," +
+            ""
+        assertEquals(stored, WheelPadBindings.mapStoredActions(stored) { it })
+        val legacy = "@hold:L|k65|旧+名,@toggle:L/k51|新+名,k51|普通|文本,,"
+        assertEquals(legacy, WheelPadBindings.mapStoredActions(legacy) { it })
+        assertEquals(
+            "@hold:M|k65|旧+名,@toggle:M/k51|新+名,k51|普通|文本,,",
+            WheelPadBindings.mapStoredActions(legacy) { action ->
+                when (action) {
+                    "@hold:L|k65" -> "@hold:M|k65"
+                    "@toggle:L/k51" -> "@toggle:M/k51"
+                    else -> action
+                }
+            }
+        )
+        val loaded = WheelPadBindings.load(legacy, null, 4)
+        assertEquals(listOf("@hold:L|k65", "@toggle:L|k51", "k51", ""), loaded.values)
+        assertEquals(listOf("旧+名", "新+名", "普通|文本", ""), loaded.names)
+        assertEquals(listOf(macro, ""), WheelPadBindings.load("$storedMacro,", null, 2).values)
+    }
 }

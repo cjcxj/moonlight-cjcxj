@@ -748,6 +748,125 @@ class CrownEditTransactionDeviceTest {
         }
     }
 
+    @Test
+    fun snapshotComparisonAndSafeReadCoverReadFailureAndChange() {
+        val base = ContentValues().apply {
+            put(Element.COLUMN_LONG_ELEMENT_ID, 1L)
+            put(Element.COLUMN_STRING_ELEMENT_TEXT, "A")
+        }
+        val same = ContentValues(base)
+        val changed = ContentValues(base).apply { put(Element.COLUMN_STRING_ELEMENT_TEXT, "B") }
+        val history = CrownEditHistoryManager()
+        assertTrue(history.configSnapshotsEqual(listOf(base), listOf(same)))
+        assertFalse(history.configSnapshotsEqual(listOf(base), listOf(changed)))
+        assertFalse(history.configSnapshotsEqual(listOf(base), emptyList()))
+        assertNull(readCrownSnapshotOrNull { throw IllegalStateException("read failed") })
+        assertEquals(listOf(base), readCrownSnapshotOrNull { listOf(base) })
+    }
+
+    @Test
+    fun quickFillWithNoEffectiveChangeKeepsExistingHistoryOnly() {
+        withEditor(
+            seed = { db, profileId ->
+                insertButton(db, profileId, 1L, "基础", "k62", 200, 200)
+            }
+        ) { scenario, db, profileId ->
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                val base = ctrl.contexts.setId
+                assertTrue(ctrl.contexts.save(ctrl.contexts.model.addLayer(base, "层")))
+                val layerId = requireNotNull(ctrl.contexts.currentSet).layers.single().id
+                ctrl.contexts.setEditingLayer(layerId)
+                val owned = ctrl.addElement(DigitalCommonButton.getInitialInfo().apply {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "层内")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "k45")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 600)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 300)
+                })
+                val ownedId = requireNotNull(owned.elementId)
+                ctrl.setSelectedElement(owned)
+                ctrl.toggleMultiSelectMode()
+                ctrl.clearHistory()
+                val slot = Element.COLUMN_STRING_ELEMENT_VALUE
+
+                ctrl.applyQuickFillToSelection(listOf("k46" to "F"))
+                assertEquals("k46", db.queryElementAttribute(profileId, ownedId, slot))
+                assertTrue(ctrl.canUndo())
+
+                ctrl.applyQuickFillToSelection(listOf("k46" to "F"))
+                ctrl.undo()
+
+                assertEquals("k45", db.queryElementAttribute(profileId, ownedId, slot))
+                assertEquals("k45", requireNotNull(ctrl.findElementById(ownedId)).getPrimaryKeyValue())
+                assertFalse("No-change quick fill must not add another undo entry", ctrl.canUndo())
+            }
+        }
+    }
+
+    @Test
+    fun mixedQuickFillPartialFailureWithExistingHistoryRecordsOneMoreUndo() {
+        withEditor(
+            seed = { db, profileId ->
+                insertButton(db, profileId, 1L, "基础", "k62", 200, 200)
+            }
+        ) { scenario, db, profileId ->
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                val base = ctrl.contexts.setId
+                assertTrue(ctrl.contexts.save(ctrl.contexts.model.addLayer(base, "层")))
+                val layerId = requireNotNull(ctrl.contexts.currentSet).layers.single().id
+                ctrl.contexts.setEditingLayer(layerId)
+                val owned = ctrl.addElement(DigitalCommonButton.getInitialInfo().apply {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "层内")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "k45")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 600)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 300)
+                })
+                val ownedId = requireNotNull(owned.elementId)
+                val baseElement = requireNotNull(ctrl.findElementById(1L))
+                val slot = Element.COLUMN_STRING_ELEMENT_VALUE
+                val setId = ctrl.contexts.setId
+                ctrl.setSelectedElement(owned)
+                ctrl.toggleMultiSelectMode()
+                ctrl.handleElementTapInEditMode(baseElement)
+                ctrl.clearHistory()
+
+                ctrl.applyQuickFillToSelection(listOf("k33" to "E"))
+                assertEquals("k33", ctrl.contexts.model.get(1L, setId, layerId, slot)?.tag)
+                assertEquals("k33", db.queryElementAttribute(profileId, ownedId, slot))
+                assertTrue(ctrl.canUndo())
+
+                val editorDb = ctrl.database()
+                try {
+                    editorDb.createAbortValueUpdateTrigger(
+                        "crown_reject_quickfill_old_history", profileId, ownedId
+                    )
+                    ctrl.applyQuickFillToSelection(listOf("k34" to "F"))
+                } finally {
+                    editorDb.dropTrigger("crown_reject_quickfill_old_history")
+                }
+
+                assertEquals("Partially persisted context must remain after body failure",
+                    "k34", ctrl.contexts.model.get(1L, setId, layerId, slot)?.tag)
+                assertEquals("Failed body row stays at the previous edit",
+                    "k33", db.queryElementAttribute(profileId, ownedId, slot))
+                assertEquals("k33", requireNotNull(ctrl.findElementById(ownedId)).getPrimaryKeyValue())
+                assertTrue(ctrl.canUndo())
+
+                ctrl.undo()
+                assertEquals("First undo reverts only the partially saved quick fill",
+                    "k33", ctrl.contexts.model.get(1L, setId, layerId, slot)?.tag)
+                assertEquals("k33", db.queryElementAttribute(profileId, ownedId, slot))
+                assertTrue("Older history entry must survive the partial quick fill", ctrl.canUndo())
+
+                ctrl.undo()
+                assertNull(ctrl.contexts.model.get(1L, setId, layerId, slot))
+                assertEquals("k45", db.queryElementAttribute(profileId, ownedId, slot))
+                assertFalse(ctrl.canUndo())
+            }
+        }
+    }
+
     private companion object {
         val profileIds = AtomicLong(-System.currentTimeMillis() * 1000L)
     }
