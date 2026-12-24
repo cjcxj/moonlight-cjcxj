@@ -3311,6 +3311,7 @@ class StreamSettings : ThemedAppCompatActivity() {
                 }
             }
             setupInputModePresetPreference()
+            setupScreenNativeTouchpadMutualExclusion()
             setupRemoteDesktopMouseModePreference()
             setupPerfOverlayPreferences()
             setupMicrophoneButtonPositionPreference()
@@ -4588,6 +4589,21 @@ class StreamSettings : ThemedAppCompatActivity() {
                     // Absolute mode is a modifier of the external-mouse pointer path.
                     PreferenceManager.getDefaultSharedPreferences(requireContext()).edit()
                         .putBoolean(PreferenceConfiguration.ENABLE_NATIVE_MOUSE_POINTER_PREF_STRING, true)
+                        .apply()
+                }
+                true
+            }
+        }
+
+        private fun setupScreenNativeTouchpadMutualExclusion() {
+            val screenNativeTouchpad = findPreference<CheckBoxPreference>(
+                PreferenceConfiguration.SCREEN_NATIVE_TOUCHPAD_PREF_STRING
+            ) ?: return
+
+            screenNativeTouchpad.onPreferenceChangeListener = Preference.OnPreferenceChangeListener { _, newValue ->
+                if (newValue == true) {
+                    PreferenceManager.getDefaultSharedPreferences(requireContext()).edit()
+                        .putBoolean("pref_enable_local_cursor_rendering", false)
                         .apply()
                 }
                 true

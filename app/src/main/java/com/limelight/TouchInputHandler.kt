@@ -22,6 +22,7 @@ import com.limelight.binding.input.touch.ThreeFingerPanZoomGesture
 import com.limelight.binding.input.touch.TouchpadScrollScaler
 import com.limelight.binding.input.touchpad.NonRootTouchpadHandler
 import com.limelight.binding.input.touchpad.HardwareTouchpadGesture
+import com.limelight.binding.input.touchpad.ScreenNativeTouchpadController
 import com.limelight.binding.input.touchpad.TouchpadPointerSpeed
 import com.limelight.binding.input.touchpad.ScreenDs5PressureClickDetector
 import com.limelight.binding.input.touchpad.ScreenDs5ClickGestureDetector
@@ -52,6 +53,10 @@ internal inline fun pointerZeroIsStylus(pointerCount: Int, toolTypeAt: (Int) -> 
     }
 
 internal const val CURRENT_MOTION_SAMPLE = -1
+
+private inline fun logScreenPadGesture(message: () -> String) {
+    if (BuildConfig.DEBUG) android.util.Log.i("ScreenPadGesture", message())
+}
 
 /** Track downs delivered to the host independently of Android's last button snapshot. */
 internal class MouseNavigationButtons(private val send: (Byte, Boolean) -> Unit) {
@@ -298,7 +303,10 @@ class TouchInputHandler(private val game: Game) {
         movementThreshold = ViewConfiguration.get(game).scaledTouchSlop.toFloat(),
         cancelHostTouches = ::cancelTouchesForPanZoom,
         panZoom = { game.panZoomHandler.handleTouchEvent(it) },
-        toggleKeyboard = { game.toggleKeyboard() }
+        toggleKeyboard = {
+            logScreenPadGesture { "local_keyboard source=panzoom" }
+            game.toggleKeyboard()
+        }
     )
 
     private var lastAbsTouchUpTime = 0L
@@ -326,6 +334,12 @@ class TouchInputHandler(private val game: Game) {
     private var relativeTouchpadRemainderY = 0f
     private lateinit var nonRootTouchpadHandler: NonRootTouchpadHandler
     private lateinit var hardwareTouchpadGesture: HardwareTouchpadGesture
+    private val screenNativeTouchpadController = ScreenNativeTouchpadController(
+        game = game,
+        tryStartPanZoom = { event, keyboardTapFingers ->
+            threeFingerPanZoom.tryStart(event, keyboardTapFingers)
+        }
+    )
     private val systemScrollX = TouchpadScrollScaler()
     private val systemScrollY = TouchpadScrollScaler()
     private val penPointerCoords = MotionEvent.PointerCoords()
@@ -729,6 +743,11 @@ class TouchInputHandler(private val game: Game) {
                     .takeIf { it > 0 }
                     ?.let { (if (enhancedTouchRouteOwner.ownsContinuation()) it else 3)..Int.MAX_VALUE }
                 val isTouchscreenInput = event.isFromSource(InputDevice.SOURCE_TOUCHSCREEN)
+                if (isTouchscreenInput && !editingController && ds5Route == Ds5Route.NONE) {
+                    if (screenNativeTouchpadController.handleTouchEvent(view, event)) {
+                        return true
+                    }
+                }
                 val localInputOwnsTouch = game.getisTouchOverrideEnabled() ||
                     ds5Route == Ds5Route.PAD || ds5Route == Ds5Route.RESIZE
                 val shouldCheckStreamBounds = isTouchscreenInput &&
@@ -922,6 +941,7 @@ class TouchInputHandler(private val game: Game) {
                             twoFingerTapPending = false
 
                             if (takeKeyboardGesture(event)) {
+                                logScreenPadGesture { "local_keyboard source=legacy" }
                                 game.toggleKeyboard()
                                 return true
                             }
@@ -1555,6 +1575,7 @@ class TouchInputHandler(private val game: Game) {
 
                     MotionEvent.ACTION_UP -> {
                         if (takeKeyboardGesture(event)) {
+                            logScreenPadGesture { "local_keyboard source=enhanced" }
                             game.toggleKeyboard()
                         }
                     }
@@ -2028,6 +2049,9 @@ class TouchInputHandler(private val game: Game) {
             // A completed first tap can still be waiting for its second contact.
             screenDs5ClickGestureDetector.cancel()
         }
+        if (!enableRelativeTouch) {
+            cancelScreenNativeTouchpad()
+        }
         for (i in touchContextMap.indices) {
             if (enableRelativeTouch) {
                 game.prefConfig.touchscreenTrackpad = true
@@ -2105,10 +2129,20 @@ class TouchInputHandler(private val game: Game) {
         game.conn?.sendMouseHighResHScroll((event.getAxisValue(MotionEvent.AXIS_HSCROLL) * 120).toInt().toShort())
     }
 
+    internal fun onScreenNativeTouchpadPolicyChanged() {
+        screenNativeTouchpadController.onPolicyChanged()
+        cancelThreeFingerPanZoom()
+    }
+
+    fun cancelScreenNativeTouchpad() {
+        screenNativeTouchpadController.cancel()
+    }
+
     fun cancelNonRootTouchpad() {
         systemScrollX.reset()
         systemScrollY.reset()
         hardwareTouchpadGesture.cancel { nonRootTouchpadHandler.cancelAll(game.conn) }
+        cancelScreenNativeTouchpad()
     }
 
     private fun updateLockedMousePosition(event: MotionEvent) {
@@ -2158,6 +2192,7 @@ class TouchInputHandler(private val game: Game) {
 
     private fun cancelTouchesForPanZoom() {
         keyboardGestureDownTime = null
+        cancelScreenNativeTouchpad()
         twoFingerTapPending = false
         twoFingerMoved = true
         for (context in touchContextMap) {
@@ -2180,6 +2215,7 @@ class TouchInputHandler(private val game: Game) {
     fun initTouchContexts(conn: NvConnection, streamView: StreamView, prefConfig: PreferenceConfiguration) {
         desktopMousePosition = DesktopMousePosition()
         keyboardGestureDownTime = null
+        screenNativeTouchpadController.resetForNewConnection()
         // Contact ownership and the negotiated touchpad protocol belong to this connection.
         hardwareTouchpadGesture = HardwareTouchpadGesture()
         nonRootTouchpadHandler = NonRootTouchpadHandler(

@@ -737,10 +737,13 @@ class GameMenu(
      */
     private fun showTouchModeMenu() {
         touchpadSensitivityController.refresh()
-        // While the DS5 pad captures zone touches the trackpad-specific options
-        // below are inert, so treat trackpad mode as inactive.
-        val isTouchscreenTrackpad = game.prefConfig.touchscreenTrackpad &&
+        // 触控板子菜单（含屏幕原生精密触控板）的判定：
+        // isTrackpadMode 表示当前处于触控板大类；
+        // isLegacyTrackpad 表示传统触控板（旧版触控板专属项仅在此时显示）。
+        val isTrackpadMode = game.prefConfig.touchscreenTrackpad &&
+            !game.prefConfig.enableNativeMousePointer &&
             !game.prefConfig.screenDs5Touchpad
+        val isLegacyTrackpad = isTrackpadMode && !game.prefConfig.screenNativeTouchpad
         val touchModeOptionsList = buildTouchModeSegments().mapTo(mutableListOf()) { segment ->
             MenuOption(
                 label = segment.label,
@@ -752,6 +755,40 @@ class GameMenu(
                 subtitle = segment.subtitle,
                 selected = segment.selected,
                 presentation = GameMenuOptionPresentation.PRIMARY_MODE
+            )
+        }
+
+        val hasTouchscreen = game.packageManager.hasSystemFeature(
+            PackageManager.FEATURE_TOUCHSCREEN
+        )
+        if (isTrackpadMode && hasTouchscreen) {
+            val toggleScreenNativeTouchpad = Runnable {
+                val enabled = !game.prefConfig.screenNativeTouchpad
+                setScreenNativeTouchpadEnabled(enabled)
+                if (enabled) {
+                    // 与屏幕原生精密触控板严格互斥：关闭低延迟本地光标
+                    game.prefConfig.enableLocalCursorRendering = false
+                }
+                game.prefConfig.writePreferences(game)
+                game.cursorServiceManager.refreshCursorMode()
+                touchPointerSensitivityController.refreshApplicability()
+                touchpadSensitivityController.refresh()
+            }
+            touchModeOptionsList.add(
+                MenuOption(
+                    label = getString(R.string.title_screen_native_touchpad),
+                    isWithGameFocus = false,
+                    runnable = toggleScreenNativeTouchpad,
+                    iconKey = null,
+                    isShowIcon = false,
+                    isKeepDialog = true,
+                    subtitle = getString(R.string.summary_screen_native_touchpad),
+                    inlineControl = InlineControl.Toggle(
+                        checked = game.prefConfig.screenNativeTouchpad,
+                        toggleAction = toggleScreenNativeTouchpad
+                    ),
+                    presentation = GameMenuOptionPresentation.COMPATIBLE_ACTION
+                )
             )
         }
 
@@ -809,7 +846,7 @@ class GameMenu(
         }
 
         //触控板双击功能
-        if (isTouchscreenTrackpad) {
+        if (isLegacyTrackpad) {
             touchModeOptionsList.add(
                 MenuOption(
                     getString(R.string.game_menu_trackpad_double_click_drag),
@@ -838,7 +875,7 @@ class GameMenu(
             )
         }
 
-        if (isTouchscreenTrackpad) {
+        if (isTrackpadMode) {
             val localCursorToggleAction = Runnable { toggleLocalCursorRendering() }
             touchModeOptionsList.add(
                 MenuOption(
@@ -872,7 +909,7 @@ class GameMenu(
         )
 
         //触控板仅移动
-        if (isTouchscreenTrackpad) {
+        if (isLegacyTrackpad) {
             touchModeOptionsList.add(
                 MenuOption(
                     getString(R.string.game_menu_trackpad_tap_behavior),
@@ -915,6 +952,13 @@ class GameMenu(
     private fun toggleLocalCursorRendering() {
         game.prefConfig.enableLocalCursorRendering =
             !game.prefConfig.enableLocalCursorRendering
+        if (game.prefConfig.enableLocalCursorRendering &&
+            game.prefConfig.screenNativeTouchpad
+        ) {
+            setScreenNativeTouchpadEnabled(false)
+            touchPointerSensitivityController.refreshApplicability()
+            touchpadSensitivityController.refresh()
+        }
         game.cursorServiceManager.refreshCursorMode()
         game.prefConfig.writePreferences(game)
         Toast.makeText(
@@ -930,6 +974,16 @@ class GameMenu(
         ).show()
     }
 
+    private fun setScreenNativeTouchpadEnabled(enabled: Boolean) {
+        if (!enabled) {
+            game.touchInputHandler.cancelScreenNativeTouchpad()
+        }
+        game.prefConfig.screenNativeTouchpad = enabled
+        PreferenceManager.getDefaultSharedPreferences(game).edit {
+            putBoolean(PreferenceConfiguration.SCREEN_NATIVE_TOUCHPAD_PREF_STRING, enabled)
+        }
+    }
+
     private fun buildTouchModeSegments(compactLabels: Boolean = false): List<SegmentOption> {
         val isEnhancedTouch = game.prefConfig.enableEnhancedTouch
         val isTrackpad = game.prefConfig.touchscreenTrackpad
@@ -941,6 +995,7 @@ class GameMenu(
                 label = getString(if (compactLabels) R.string.game_menu_touch_mode_enhanced_short else R.string.game_menu_touch_mode_enhanced),
                 selected = isEnhancedTouch && !isTrackpad && !isNativePointer && !isDs5Pad,
                 runnable = Runnable {
+                    game.touchInputHandler.cancelScreenNativeTouchpad()
                     game.screenDs5Touchpad.setEnabled(false)
                     game.prefConfig.enableEnhancedTouch = true
                     game.prefConfig.enableNativeMousePointer = false
@@ -956,6 +1011,7 @@ class GameMenu(
                 label = getString(if (compactLabels) R.string.game_menu_touch_mode_classic_short else R.string.game_menu_touch_mode_classic),
                 selected = !isEnhancedTouch && !isTrackpad && !isNativePointer && !isDs5Pad,
                 runnable = Runnable {
+                    game.touchInputHandler.cancelScreenNativeTouchpad()
                     game.screenDs5Touchpad.setEnabled(false)
                     game.prefConfig.enableEnhancedTouch = false
                     game.prefConfig.enableNativeMousePointer = false
@@ -979,6 +1035,7 @@ class GameMenu(
                     updateEnhancedTouchSetting(false)
                     updateTouchModeSetting(true)
                     persistTouchModeSelection(TouchModePreset.TRACKPAD)
+                    game.cursorServiceManager.refreshCursorMode()
                 },
                 subtitle = getString(R.string.game_menu_touch_mode_trackpad_summary)
             ),
@@ -986,6 +1043,7 @@ class GameMenu(
                 label = getString(if (compactLabels) R.string.game_menu_touch_mode_native_mouse_short else R.string.game_menu_touch_mode_native_mouse),
                 selected = isNativePointer && !isDs5Pad,
                 runnable = Runnable {
+                    game.touchInputHandler.cancelScreenNativeTouchpad()
                     game.screenDs5Touchpad.setEnabled(false)
                     game.prefConfig.enableNativeMousePointer = true
                     game.prefConfig.enableEnhancedTouch = false
@@ -999,13 +1057,14 @@ class GameMenu(
             )
         )
 
+        val hasTouchscreen = game.packageManager.hasSystemFeature(
+            PackageManager.FEATURE_TOUCHSCREEN
+        )
+
         // Only offer the segment on touchscreen devices, unless the host already
         // rejected controller touch this stream and the feature is off; keep it
         // visible when enabled so it can be turned off. Unsupported hosts are
         // surfaced by a one-time toast instead.
-        val hasTouchscreen = game.packageManager.hasSystemFeature(
-            PackageManager.FEATURE_TOUCHSCREEN
-        )
         if (hasTouchscreen &&
             (isDs5Pad ||
                 game.screenDs5TouchpadHostSupport != Game.ScreenDs5HostSupport.UNSUPPORTED)
@@ -1015,6 +1074,7 @@ class GameMenu(
                     label = getString(if (compactLabels) R.string.game_menu_touch_mode_ds5_short else R.string.game_menu_touch_mode_ds5),
                     selected = isDs5Pad,
                     runnable = Runnable {
+                        game.touchInputHandler.cancelScreenNativeTouchpad()
                         // setEnabled normalizes the touch mode (zone interior is the
                         // pad, the rest is plain multi-touch) and persists it.
                         game.screenDs5Touchpad.setEnabled(true)
@@ -1386,6 +1446,9 @@ class GameMenu(
     ) {
         if (game.prefConfig.screenDs5Touchpad) {
             game.screenDs5Touchpad.cancelGesture()
+        }
+        if (game.prefConfig.screenNativeTouchpad) {
+            game.touchInputHandler.cancelScreenNativeTouchpad()
         }
         lateinit var dialog: ComponentDialog
 
