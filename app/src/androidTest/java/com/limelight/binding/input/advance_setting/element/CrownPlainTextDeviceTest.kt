@@ -717,12 +717,16 @@ class CrownPlainTextDeviceTest {
         )
         for (type in buttonTypes) {
             assertTrue("Plain text supports button type $type", plain.supports(type))
+            assertTrue("Button type $type is themeable", CrownMaterialTheme.isThemeableElementType(type))
         }
         for (type in stickTypes) {
             assertTrue("Plain text supports stick type $type", plain.supports(type))
+            assertTrue("Stick type $type is themeable", CrownMaterialTheme.isThemeableElementType(type))
         }
         for (type in otherTypes) {
             assertFalse("Plain text must not claim non-button type $type", plain.supports(type))
+            assertFalse("Non-themeable type $type must stay excluded",
+                CrownMaterialTheme.isThemeableElementType(type))
         }
         val allTypes = buttonTypes.toList() + stickTypes + otherTypes
         for (theme in CrownMaterialTheme.values()) {
