@@ -165,8 +165,8 @@ class CrownWorkbenchRevisionTest {
 
     /**
      * Behavior-only edge-dock assertions from the real layout: background reaches the docking
-     * edge, the page keeps its requested width, and content is padded inside the display-cutout
-     * safe area without growing the panel.
+     * edge, the page keeps its requested width, and content starts at the page edge and fills
+     * its width without any added horizontal cutout padding.
      */
     private fun assertEdgeDockedLayout(
         container: View,
@@ -175,16 +175,9 @@ class CrownWorkbenchRevisionTest {
         dockedLeft: Boolean,
         label: String
     ) {
-        val cutout = ViewCompat.getRootWindowInsets(container)?.getInsets(WindowInsetsCompat.Type.displayCutout())
-        val cutoutLeft = cutout?.left ?: 0
-        val cutoutRight = cutout?.right ?: 0
         val containerLocation = IntArray(2).also { container.getLocationInWindow(it) }
-        val root = container.rootView
-        val rootLocation = IntArray(2).also { root.getLocationInWindow(it) }
         val containerLeft = containerLocation[0]
         val containerRight = containerLeft + container.width
-        val safeLeft = rootLocation[0] + cutoutLeft
-        val safeRight = rootLocation[0] + root.width - cutoutRight
         assertEquals("$label keeps requested width", requestedWidth.coerceAtMost(container.width), page.layoutParams.width)
         val pageLocation = IntArray(2).also { page.getLocationInWindow(it) }
         val pageLeft = pageLocation[0]
@@ -196,14 +189,8 @@ class CrownWorkbenchRevisionTest {
         assertTrue("$label has content", group.childCount > 0)
         val content = group.getChildAt(0)
         val contentLocation = IntArray(2).also { content.getLocationInWindow(it) }
-        assertEquals("$label background panel starts at page edge", pageLeft, contentLocation[0])
-        assertEquals("$label background panel fills page width", page.width, content.width)
-        val contentLeft = contentLocation[0] + content.paddingLeft
-        val contentRight = contentLocation[0] + content.width - content.paddingRight
-        assertTrue("$label content left inside displayCutout safe area", contentLeft >= safeLeft)
-        assertTrue("$label content right inside displayCutout safe area", contentRight <= safeRight)
-        val usableWidth = (minOf(safeRight, pageRight) - maxOf(safeLeft, pageLeft)).coerceAtLeast(1)
-        assertEquals("$label content width inside safe area", usableWidth, contentRight - contentLeft)
+        assertEquals("$label content starts at page edge", pageLeft, contentLocation[0])
+        assertEquals("$label content fills page width", page.width, content.width)
     }
 
     private fun assertOnlyPopupVisible(activity: CrownEditorActivity, activeRes: Int?) {
@@ -440,11 +427,13 @@ class CrownWorkbenchRevisionTest {
                 duringOpen, edgeDockSnapshot(drawerPage))
             drawerPage.endAnimator()
             val afterOpen = edgeDockSnapshot(drawerPage)
-            assertNotEquals("Opening animation must apply latest insets to width or padding",
+            assertEquals("Opening animation must not change width or horizontal padding",
                 geometryOnly(duringOpen), geometryOnly(afterOpen))
+            assertEquals("Opening animation ends at the left dock edge",
+                0, drawerPage.x.toInt())
             dispatch(rootLeft + 29, 0)
-            assertEquals("Latest opening insets win after all animations",
-                edgeDockSnapshot(drawerPage), afterOpen)
+            assertEquals("Cutout insets after opening must not alter width, padding or x",
+                afterOpen, edgeDockSnapshot(drawerPage))
 
             pages.setPosition(SuperPagesController.BoxPosition.Right)
             val duringSwipe = edgeDockSnapshot(drawerPage)
@@ -454,13 +443,13 @@ class CrownWorkbenchRevisionTest {
                 duringSwipe, edgeDockSnapshot(drawerPage))
             drawerPage.endAnimator()
             val afterSwipe = edgeDockSnapshot(drawerPage)
-            assertNotEquals("Edge switch must apply latest insets to width or padding",
+            assertEquals("Edge switch must not change width or horizontal padding",
                 geometryOnly(duringSwipe), geometryOnly(afterSwipe))
             assertEquals("Right edge-docked final x matches page width",
                 box.width - drawerPage.layoutParams.width, drawerPage.x.toInt())
             dispatch(0, rootRight + 31)
-            assertEquals("Latest right insets win after animation",
-                edgeDockSnapshot(drawerPage), afterSwipe)
+            assertEquals("Cutout insets after swipe must not alter width, padding or x",
+                afterSwipe, edgeDockSnapshot(drawerPage))
         }
     }
 
