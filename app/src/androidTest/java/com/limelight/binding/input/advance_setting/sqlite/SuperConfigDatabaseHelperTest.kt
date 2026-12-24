@@ -670,6 +670,74 @@ class SuperConfigDatabaseHelperTest {
     }
 
     @Test
+    fun mergeRemapsWheelGroupReferenceToImportedGroupWhenTargetSharesSourceId() {
+        val existing = CrownContexts().addLayer("base", "已有层")
+        val imported = CrownContexts()
+            .addLayer("base", "导入层")
+            .bind(300L, "base", "layer-1", "element_value", CrownOverride("k51", "W"))
+        SuperConfigDatabaseHelper(context).use { helper ->
+            val db = helper.writableDatabase
+            db.execSQL("INSERT INTO config (config_id, config_name) VALUES (42, 'source'), (43, 'target')")
+            fun insertElement(
+                configId: Long,
+                elementId: Long,
+                type: Int,
+                value: String,
+                contexts: CrownContexts? = null
+            ) {
+                db.insertOrThrow("element", null, ContentValues().apply {
+                    put("config_id", configId)
+                    put("element_id", elementId)
+                    put("element_type", type)
+                    put("element_value", value)
+                    put("element_layer", 0)
+                    if (contexts != null) {
+                        put("extra_attributes", JSONObject()
+                            .put(CrownContexts.EXTRA, contexts.encode(elementId)).toString())
+                    }
+                })
+            }
+            insertElement(42, 100, Element.ELEMENT_TYPE_DIGITAL_COMMON_BUTTON, "65")
+            insertElement(42, 200, Element.ELEMENT_TYPE_GROUP_BUTTON, "-1,100")
+            insertElement(42, 300, Element.ELEMENT_TYPE_WHEEL_PAD,
+                "@hold:layer-1|k51+gb200|名+gb200", imported)
+            insertElement(43, 200, Element.ELEMENT_TYPE_GROUP_BUTTON, "-1")
+            insertElement(43, 1, Element.ELEMENT_TYPE_WHEEL_PAD, "k51", existing)
+            val payload = helper.exportConfig(42)
+
+            assertEquals(0, helper.mergeConfig(payload, 43))
+            val targetIds = helper.queryAllElementIds(43)
+            val importedWheelId = targetIds.single {
+                it != 1L &&
+                    helper.queryElementAttribute(43, it, "element_type") == Element.ELEMENT_TYPE_WHEEL_PAD.toLong()
+            }
+            val importedGroupId = targetIds.single {
+                it != 200L &&
+                    helper.queryElementAttribute(43, it, "element_type") == Element.ELEMENT_TYPE_GROUP_BUTTON.toLong()
+            }
+            val importedChildId = targetIds.single {
+                helper.queryElementAttribute(43, it, "element_type") ==
+                    Element.ELEMENT_TYPE_DIGITAL_COMMON_BUTTON.toLong()
+            }
+            assertEquals(
+                "-1,$importedChildId",
+                helper.queryElementAttribute(43, importedGroupId, "element_value")
+            )
+            assertEquals("-1", helper.queryElementAttribute(43, 200, "element_value"))
+            assertEquals(
+                "@hold:layer-2|k51+gb$importedGroupId|名+gb200",
+                helper.queryElementAttribute(43, importedWheelId, "element_value")
+            )
+            val mergedExtra = JSONObject(
+                helper.queryElementAttribute(43, importedWheelId, "extra_attributes") as String
+            ).getString(CrownContexts.EXTRA)
+            val layers = CrownContexts.decode(mapOf(importedWheelId to mergedExtra)).sets.single().layers
+            assertEquals(listOf("layer-1", "layer-2"), layers.map { it.id })
+            assertEquals("导入层", layers.first { it.id == "layer-2" }.name)
+        }
+    }
+
+    @Test
     fun legacyJsonVersionsKeepTheirUpgradeDefaults() {
         SuperConfigDatabaseHelper(context).use { helper ->
             for (version in 1..9) {

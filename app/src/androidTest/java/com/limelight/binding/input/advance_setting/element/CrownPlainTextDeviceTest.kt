@@ -230,6 +230,26 @@ class CrownPlainTextDeviceTest {
             Color.blue(pixel) > Color.red(pixel) + 40 &&
             Color.blue(pixel) > Color.green(pixel) + 40
 
+    private fun isWhitePixel(pixel: Int): Boolean =
+        Color.alpha(pixel) > 0 &&
+            Color.red(pixel) > 200 &&
+            Color.green(pixel) > 200 &&
+            Color.blue(pixel) > 200
+
+    private fun setStickColors(element: Element, normal: Int, pressed: Int) {
+        when (element) {
+            is AnalogStick -> {
+                element.setElementNormalColor(normal)
+                element.setElementPressedColor(pressed)
+            }
+            is DigitalStick -> {
+                element.setElementNormalColor(normal)
+                element.setElementPressedColor(pressed)
+            }
+            else -> throw AssertionError("Expected a stick, got ${element::class.java.simpleName}")
+        }
+    }
+
     private fun assertPlainGlyphOnly(pixels: IntArray, label: String) {
         val bounds = opaqueBounds(pixels)
             ?: throw AssertionError("$label: expected visible centered text pixels")
@@ -691,6 +711,67 @@ class CrownPlainTextDeviceTest {
                 hadSavedTheme, preferences.contains(THEME_PREFERENCE_KEY))
             assertEquals("Theme preference value must be restored exactly",
                 savedTheme, preferences.getString(THEME_PREFERENCE_KEY, null))
+        }
+    }
+
+    @Test
+    fun plainTextSticksFollowConfiguredColorsAndOverallOpacity() = withProfile(
+        seed = { db, profileId ->
+            fun insertPlainStick(id: Long, template: ContentValues, label: String?) {
+                insertElement(db, profileId, id, template) {
+                    if (label != null) put(Element.COLUMN_STRING_ELEMENT_TEXT, label)
+                    put(Element.COLUMN_STRING_EXTRA_ATTRIBUTES,
+                        anchorExtras(CrownMaterialTheme.PLAIN_TEXT))
+                    put(Element.COLUMN_INT_ELEMENT_NORMAL_COLOR, RED)
+                    put(Element.COLUMN_INT_ELEMENT_PRESSED_COLOR, GREEN)
+                    put(Element.COLUMN_INT_ELEMENT_BACKGROUND_COLOR, SURFACE_BLUE)
+                    put(Element.COLUMN_INT_ELEMENT_NORMAL_TEXT_COLOR, 0xF2FFFFFF.toInt())
+                    put(Element.COLUMN_INT_ELEMENT_PRESSED_TEXT_COLOR, 0xF2FFFFFF.toInt())
+                }
+            }
+            insertPlainStick(1L, AnalogStick.getInitialInfo(), null)
+            insertPlainStick(2L, DigitalStick.getInitialInfo(), "DS")
+        }
+    ) { _, profileId ->
+        withEditor(profileId) { activity ->
+            val loaded = elements(activity).sortedBy { it.elementId }
+            assertEquals("Analog and labeled digital sticks load",
+                listOf(1L, 2L), loaded.map { it.elementId })
+            val ctrl = controller(loaded.first())
+            for (element in loaded) {
+                ctrl.setSelectedElement(element)
+                val name = element::class.java.simpleName
+                assertEquals("$name loads the plain_text preset",
+                    CrownMaterialTheme.PLAIN_TEXT.id, element.crownMaterialPresetId())
+
+                val idle = render(element, 0f)
+                assertPlainGlyphOnly(idle, "$name idle")
+                assertTrue("$name idle uses normalColor", countPixels(idle, ::isRedPixel) > 10)
+                assertEquals("$name idle must not use hardcoded white",
+                    0, countPixels(idle, ::isWhitePixel))
+                assertEquals("$name idle draws no surface",
+                    0, countPixels(idle, ::isSurfaceBluePixel))
+
+                val pressed = render(element, 1f)
+                assertPlainGlyphOnly(pressed, "$name pressed")
+                assertTrue("$name pressed uses pressedColor", countPixels(pressed, ::isGreenPixel) > 10)
+                assertEquals("$name pressed must not use hardcoded white",
+                    0, countPixels(pressed, ::isWhitePixel))
+
+                val idleMaxAlpha = idle.maxOf { Color.alpha(it) }
+                val pressedMaxAlpha = pressed.maxOf { Color.alpha(it) }
+                element.setOverallOpacityPercent(10)
+                val dimmedIdleAlpha = render(element, 0f).maxOf { Color.alpha(it) }
+                val dimmedPressedAlpha = render(element, 1f).maxOf { Color.alpha(it) }
+                assertTrue("$name idle alpha drops at 10% opacity ($idleMaxAlpha -> $dimmedIdleAlpha)",
+                    dimmedIdleAlpha in 1..(idleMaxAlpha * 0.3f).toInt())
+                assertTrue("$name pressed alpha drops at 10% opacity ($pressedMaxAlpha -> $dimmedPressedAlpha)",
+                    dimmedPressedAlpha in 1..(pressedMaxAlpha * 0.3f).toInt())
+
+                setStickColors(element, RED and 0x00FFFFFF, GREEN and 0x00FFFFFF)
+                assertFullyTransparent(render(element, 0f), "$name zero-alpha idle")
+                assertFullyTransparent(render(element, 1f), "$name zero-alpha pressed")
+            }
         }
     }
 
