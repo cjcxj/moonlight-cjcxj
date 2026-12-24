@@ -557,10 +557,10 @@ class CrownPlainTextDeviceTest {
                         )
                     }
                     insertStyledButton(
-                        db, profileId, 6L, DigitalPad.getInitialInfo(), "",
+                        db, profileId, 6L, WheelPad.getInitialInfo(), "",
                         CrownMaterialTheme.CYBER_GLOW,
                         extras = {
-                            put("historicalMarker", "dpd-keep")
+                            put("historicalMarker", "wheel-keep")
                             put(Element.CROWN_EXTRA_REF_WIDTH, 1280)
                         },
                         customize = {
@@ -577,7 +577,7 @@ class CrownPlainTextDeviceTest {
                     val all = elements(activity)
                     assertEquals(6, all.size)
                     val buttons = all.filter { it.elementType in 0..4 }.sortedBy { it.elementId }
-                    val nonButton = all.single { it.elementType == Element.ELEMENT_TYPE_DIGITAL_PAD }
+                    val nonButton = all.single { it.elementType == Element.ELEMENT_TYPE_WHEEL_PAD }
                     assertEquals(5, buttons.size)
                     val ctrl = controller(buttons.first())
 
@@ -655,7 +655,7 @@ class CrownPlainTextDeviceTest {
                     assertEquals(1, added.count { it is DigitalPad })
                     assertTrue(added.any { it is DigitalCommonButton })
                     for (item in added) {
-                        val expected = if (item is DigitalCommonButton || item is AnalogStick)
+                        val expected = if (item is DigitalCommonButton || item is AnalogStick || item is DigitalPad)
                             CrownMaterialTheme.PLAIN_TEXT
                         else CrownMaterialTheme.FROSTED_GLASS
                         assertEquals(expected.id, item.crownMaterialPresetId())
@@ -710,8 +710,8 @@ class CrownPlainTextDeviceTest {
             Element.ELEMENT_TYPE_INVISIBLE_ANALOG_STICK,
             Element.ELEMENT_TYPE_INVISIBLE_DIGITAL_STICK
         )
+        val dpadTypes = listOf(Element.ELEMENT_TYPE_DIGITAL_PAD)
         val otherTypes = listOf(
-            Element.ELEMENT_TYPE_DIGITAL_PAD,
             Element.ELEMENT_TYPE_SIMPLIFY_PERFORMANCE,
             Element.ELEMENT_TYPE_WHEEL_PAD
         )
@@ -723,12 +723,16 @@ class CrownPlainTextDeviceTest {
             assertTrue("Plain text supports stick type $type", plain.supports(type))
             assertTrue("Stick type $type is themeable", CrownMaterialTheme.isThemeableElementType(type))
         }
+        for (type in dpadTypes) {
+            assertTrue("Plain text supports dpad type $type", plain.supports(type))
+            assertTrue("Dpad type $type is themeable", CrownMaterialTheme.isThemeableElementType(type))
+        }
         for (type in otherTypes) {
-            assertFalse("Plain text must not claim non-button type $type", plain.supports(type))
+            assertFalse("Plain text must not claim unsupported type $type", plain.supports(type))
             assertFalse("Non-themeable type $type must stay excluded",
                 CrownMaterialTheme.isThemeableElementType(type))
         }
-        val allTypes = buttonTypes.toList() + stickTypes + otherTypes
+        val allTypes = buttonTypes.toList() + stickTypes + dpadTypes + otherTypes
         for (theme in CrownMaterialTheme.values()) {
             if (theme == plain) continue
             for (type in allTypes) {
@@ -754,6 +758,22 @@ class CrownPlainTextDeviceTest {
         assertTrue("New plain keys default to white text",
             Color.red(defaultText) == 255 && Color.green(defaultText) == 255 &&
                 Color.blue(defaultText) == 255 && Color.alpha(defaultText) >= 0xE0)
+
+        val dpadValues = ContentValues().apply {
+            put(Element.COLUMN_INT_ELEMENT_TYPE, Element.ELEMENT_TYPE_DIGITAL_PAD)
+        }
+        plain.applyColorsToContentValues(dpadValues)
+        assertEquals("New dpad keys use plain normal color",
+            plain.defaultNormalColor,
+            dpadValues.getAsInteger(Element.COLUMN_INT_ELEMENT_NORMAL_COLOR))
+        assertEquals(plain.defaultPressedColor,
+            dpadValues.getAsInteger(Element.COLUMN_INT_ELEMENT_PRESSED_COLOR))
+        assertEquals(plain.defaultBackgroundColor,
+            dpadValues.getAsInteger(Element.COLUMN_INT_ELEMENT_BACKGROUND_COLOR))
+        assertEquals(plain.defaultNormalTextColor,
+            dpadValues.getAsInteger(Element.COLUMN_INT_ELEMENT_NORMAL_TEXT_COLOR))
+        assertEquals(plain.defaultPressedTextColor,
+            dpadValues.getAsInteger(Element.COLUMN_INT_ELEMENT_PRESSED_TEXT_COLOR))
 
         val nonButtonValues = ContentValues().apply {
             put(Element.COLUMN_INT_ELEMENT_TYPE, Element.ELEMENT_TYPE_WHEEL_PAD)
