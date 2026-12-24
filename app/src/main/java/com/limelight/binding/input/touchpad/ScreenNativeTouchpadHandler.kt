@@ -178,6 +178,10 @@ class ScreenTouchpadCompactor(
             }
             val normalizedX = (vx / safeWidth).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
             val normalizedY = (vy / safeHeight).let { if (it.isFinite()) it.coerceIn(0f, 1f) else 0f }
+            if (state != null) {
+                state.virtualX = normalizedX * safeWidth
+                state.virtualY = normalizedY * safeHeight
+            }
             outputs.add(contact.copy(x = normalizedX, y = normalizedY))
         }
         return outputs

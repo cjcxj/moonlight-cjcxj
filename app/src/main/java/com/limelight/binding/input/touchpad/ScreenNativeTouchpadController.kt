@@ -68,10 +68,7 @@ internal class ScreenNativeTouchpadController(
             if (contacts.isEmpty()) return true
             val hasDown = contacts.any { it.eventType == MoonBridge.LI_TOUCH_EVENT_DOWN }
             val conn = game.conn
-            if (conn == null ||
-                screenNativeTouchpadSunshineUnsupported ||
-                (MoonBridge.getHostFeatureFlags() and MoonBridge.LI_FF_TOUCHPAD_FRAME_EVENTS) == 0
-            ) {
+            if (conn == null || !isHostNativeTouchpadSupported()) {
                 if (hasDown) {
                     logScreenPadGesture {
                         "tx_down path=sunshine contacts=${contacts.size} ok=false unavailable"
@@ -100,10 +97,7 @@ internal class ScreenNativeTouchpadController(
 
         override fun cancelAll(): Boolean {
             val conn = game.conn
-            if (conn == null ||
-                screenNativeTouchpadSunshineUnsupported ||
-                (MoonBridge.getHostFeatureFlags() and MoonBridge.LI_FF_TOUCHPAD_FRAME_EVENTS) == 0
-            ) {
+            if (conn == null || !isHostNativeTouchpadSupported()) {
                 logScreenPadGesture { "tx_cancel path=sunshine unavailable" }
                 return true
             }
@@ -424,8 +418,14 @@ internal class ScreenNativeTouchpadController(
         return true
     }
 
+    private fun isHostNativeTouchpadSupported(): Boolean =
+        game.conn != null &&
+            !screenNativeTouchpadSunshineUnsupported &&
+            (MoonBridge.getHostFeatureFlags() and MoonBridge.LI_FF_TOUCHPAD_FRAME_EVENTS) != 0
+
     private fun isScreenNativeTouchpadActive(): Boolean =
-        game.prefConfig.screenNativeTouchpad &&
+        isHostNativeTouchpadSupported() &&
+            game.prefConfig.screenNativeTouchpad &&
             game.prefConfig.touchscreenTrackpad &&
             !game.prefConfig.enableNativeMousePointer &&
             !game.prefConfig.screenDs5Touchpad

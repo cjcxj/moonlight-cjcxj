@@ -54,6 +54,9 @@ class PreferenceConfiguration internal constructor(val supportsDesktopMouseMode:
         optimizeHardwareTouchpad = latest.optimizeHardwareTouchpad
         hardwareTouchpadAxisCorrection = latest.hardwareTouchpadAxisCorrection
         hardwareTouchpadPointerSpeedPercent = latest.hardwareTouchpadPointerSpeedPercent
+    }
+
+    internal fun refreshScreenNativeTouchpadPreferencesFrom(latest: PreferenceConfiguration) {
         screenNativeTouchpad = latest.screenNativeTouchpad
         screenNativeTouchpadFullControl = latest.screenNativeTouchpadFullControl
         if (screenNativeTouchpad) {

@@ -1741,6 +1741,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             externalMouseSelected = latest.enableNativeMousePointer
         )
         prefConfig.refreshControllerMotionPreferencesFrom(latest)
+        prefConfig.refreshHardwareTouchpadPreferencesFrom(latest)
         applyRefreshedTouchInputPreferences(latest, connectionRetained = false)
     }
 
@@ -1753,7 +1754,7 @@ class Game : ThemedComponentActivity(), SurfaceHolder.Callback,
             prefConfig.screenNativeTouchpadFullControl != latest.screenNativeTouchpadFullControl ||
             prefConfig.nativeTouchFingersToToggleKeyboard != latest.nativeTouchFingersToToggleKeyboard ||
             prefConfig.enableThreeFingerPanZoom != latest.enableThreeFingerPanZoom
-        prefConfig.refreshHardwareTouchpadPreferencesFrom(latest)
+        prefConfig.refreshScreenNativeTouchpadPreferencesFrom(latest)
         prefConfig.nativeTouchFingersToToggleKeyboard = latest.nativeTouchFingersToToggleKeyboard
         prefConfig.enableThreeFingerPanZoom = latest.enableThreeFingerPanZoom
         if (!connectionRetained) return

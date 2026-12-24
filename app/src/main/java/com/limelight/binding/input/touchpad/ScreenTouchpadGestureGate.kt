@@ -168,7 +168,8 @@ internal class ScreenTouchpadGestureGate(
                 }
 
                 ScreenTouchpadGateAction.UP -> {
-                    val toggle = toggleKeyboardOnUp && !canceledFlag
+                    val toggle = toggleKeyboardOnUp && !canceledFlag &&
+                        isWithinTapWindow(input.eventTime)
                     reset()
                     if (toggle) {
                         ScreenTouchpadGateCommand.CONSUME_TOGGLE_KEYBOARD

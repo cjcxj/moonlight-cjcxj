@@ -19,6 +19,20 @@ class ScreenNativeTouchpadHandlerTest {
         val buttonState: Byte
     )
 
+    private data class CompactorEdgeCase(
+        val name: String,
+        val anchor: Contact,
+        val follower: Contact,
+        val boundaryX: Float,
+        val boundaryY: Float,
+        val boundaryOutputX: Float,
+        val boundaryOutputY: Float,
+        val reverseX: Float,
+        val reverseY: Float,
+        val expectedReverseX: Float,
+        val expectedReverseY: Float
+    )
+
     private class RecordingTransport(
         var sendResult: Boolean = true,
         var cancelResult: Boolean = true
@@ -313,6 +327,98 @@ class ScreenNativeTouchpadHandlerTest {
         ).single()
         assertTrue(move.x in 0f..1f)
         assertTrue(move.y in 0f..1f)
+    }
+
+    @Test
+    fun compactorClampedSurvivorRespondsImmediatelyToReverseDragAtEveryEdge() {
+        val cases = listOf(
+            CompactorEdgeCase(
+                "left",
+                Contact(MoonBridge.LI_TOUCH_EVENT_DOWN, 1, 0.05f, 0.5f, 1f),
+                Contact(MoonBridge.LI_TOUCH_EVENT_DOWN, 2, 1.0f, 0.5f, 1f),
+                0f, 0.5f,
+                0f, 0.5f,
+                10f / padWidth.toFloat(), 0.5f,
+                10f / padWidth.toFloat(), 0.5f
+            ),
+            CompactorEdgeCase(
+                "top",
+                Contact(MoonBridge.LI_TOUCH_EVENT_DOWN, 1, 0.5f, 0.05f, 1f),
+                Contact(MoonBridge.LI_TOUCH_EVENT_DOWN, 2, 0.5f, 1.0f, 1f),
+                0.5f, 0f,
+                0.5f, 0f,
+                0.5f, 5f / padHeight.toFloat(),
+                0.5f, 5f / padHeight.toFloat()
+            ),
+            CompactorEdgeCase(
+                "right",
+                Contact(MoonBridge.LI_TOUCH_EVENT_DOWN, 1, 0.95f, 0.5f, 1f),
+                Contact(MoonBridge.LI_TOUCH_EVENT_DOWN, 2, 0f, 0.5f, 1f),
+                1f, 0.5f,
+                1f, 0.5f,
+                135f / padWidth.toFloat(), 0.5f,
+                135f / padWidth.toFloat(), 0.5f
+            ),
+            CompactorEdgeCase(
+                "bottom",
+                Contact(MoonBridge.LI_TOUCH_EVENT_DOWN, 1, 0.5f, 0.95f, 1f),
+                Contact(MoonBridge.LI_TOUCH_EVENT_DOWN, 2, 0.5f, 0f, 1f),
+                0.5f, 1f,
+                0.5f, 1f,
+                0.5f, 42f / padHeight.toFloat(),
+                0.5f, 42f / padHeight.toFloat()
+            )
+        )
+
+        for (case in cases) {
+            val compactor = ScreenTouchpadCompactor()
+            compactor.compact(listOf(case.anchor), padWidth, padHeight)
+            compactor.compact(
+                listOf(
+                    case.anchor.copy(eventType = MoonBridge.LI_TOUCH_EVENT_MOVE),
+                    case.follower
+                ),
+                padWidth,
+                padHeight
+            )
+            val afterLift = compactor.compact(
+                listOf(
+                    case.anchor.copy(eventType = MoonBridge.LI_TOUCH_EVENT_UP),
+                    case.follower.copy(eventType = MoonBridge.LI_TOUCH_EVENT_MOVE)
+                ),
+                padWidth,
+                padHeight
+            )
+            val survivor = afterLift[1]
+
+            val clamped = compactor.compact(
+                listOf(
+                    Contact(MoonBridge.LI_TOUCH_EVENT_MOVE, 2, case.boundaryX, case.boundaryY, 1f)
+                ),
+                padWidth,
+                padHeight
+            ).single()
+            assertClose(case.boundaryOutputX, clamped.x)
+            assertClose(case.boundaryOutputY, clamped.y)
+
+            val reversed = compactor.compact(
+                listOf(
+                    Contact(MoonBridge.LI_TOUCH_EVENT_MOVE, 2, case.reverseX, case.reverseY, 1f)
+                ),
+                padWidth,
+                padHeight
+            ).single()
+            assertClose(case.expectedReverseX, reversed.x)
+            assertClose(case.expectedReverseY, reversed.y)
+            assertTrue(
+                "${case.name}: reverse drag must immediately move away from boundary",
+                abs(reversed.x - clamped.x) > 0.01f || abs(reversed.y - clamped.y) > 0.01f
+            )
+            assertTrue(
+                "${case.name}: survivor moved from $survivor to $reversed",
+                survivor.x != reversed.x || survivor.y != reversed.y
+            )
+        }
     }
 
     // ---- Handler pure frame state machine ----
