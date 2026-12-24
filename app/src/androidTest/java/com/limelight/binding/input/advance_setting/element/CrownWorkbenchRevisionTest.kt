@@ -165,7 +165,8 @@ class CrownWorkbenchRevisionTest {
 
     /**
      * Behavior-only edge-dock assertions from the real layout: background reaches the docking
-     * edge, content stays inside the display-cutout safe area, and content keeps its normal width.
+     * edge, the page keeps its requested width, and content is padded inside the display-cutout
+     * safe area without growing the panel.
      */
     private fun assertEdgeDockedLayout(
         container: View,
@@ -184,9 +185,7 @@ class CrownWorkbenchRevisionTest {
         val containerRight = containerLeft + container.width
         val safeLeft = rootLocation[0] + cutoutLeft
         val safeRight = rootLocation[0] + root.width - cutoutRight
-        if (cutoutLeft == 0 && cutoutRight == 0) {
-            assertEquals("$label no-notch width", requestedWidth.coerceAtMost(container.width), page.layoutParams.width)
-        }
+        assertEquals("$label keeps requested width", requestedWidth.coerceAtMost(container.width), page.layoutParams.width)
         val pageLocation = IntArray(2).also { page.getLocationInWindow(it) }
         val pageLeft = pageLocation[0]
         val pageRight = pageLeft + page.width
@@ -203,8 +202,8 @@ class CrownWorkbenchRevisionTest {
         val contentRight = contentLocation[0] + content.width - content.paddingRight
         assertTrue("$label content left inside displayCutout safe area", contentLeft >= safeLeft)
         assertTrue("$label content right inside displayCutout safe area", contentRight <= safeRight)
-        val usableWidth = (minOf(safeRight, containerRight) - maxOf(safeLeft, containerLeft)).coerceAtLeast(1)
-        assertEquals("$label normal content width", minOf(requestedWidth, usableWidth), contentRight - contentLeft)
+        val usableWidth = (minOf(safeRight, pageRight) - maxOf(safeLeft, pageLeft)).coerceAtLeast(1)
+        assertEquals("$label content width inside safe area", usableWidth, contentRight - contentLeft)
     }
 
     private fun assertOnlyPopupVisible(activity: CrownEditorActivity, activeRes: Int?) {

@@ -47,7 +47,7 @@ class CrownWorkbenchLayoutTest {
         assertEquals(320, CrownWorkbenchLayout.ADD_PANEL_WIDTH_DP)
     }
 
-    @Test fun edgeDockedPagesExpandOutwardForTheirCutoutAndKeepContentWidth() {
+    @Test fun edgeDockedPagesKeepRequestedWidthAndInsetOnlyContentForCutout() {
         val left = resolveEdgeDockedHorizontalGeometry(
             requestedWidth = 320,
             containerWidth = 800,
@@ -58,7 +58,7 @@ class CrownWorkbenchLayoutTest {
             safeLeft = 40,
             safeRight = 30
         )
-        assertEquals(EdgeDockedHorizontalGeometry(360, 40, 0), left)
+        assertEquals(EdgeDockedHorizontalGeometry(320, 40, 0), left)
 
         val right = resolveEdgeDockedHorizontalGeometry(
             requestedWidth = 320,
@@ -70,7 +70,7 @@ class CrownWorkbenchLayoutTest {
             safeLeft = 40,
             safeRight = 30
         )
-        assertEquals(EdgeDockedHorizontalGeometry(350, 0, 30), right)
+        assertEquals(EdgeDockedHorizontalGeometry(320, 0, 30), right)
     }
 
     @Test fun oppositeCutoutDoesNotPadOrExpandDockedPage() {
@@ -151,6 +151,6 @@ class CrownWorkbenchLayoutTest {
             safeLeft = 100,
             safeRight = 0
         )
-        assertEquals(EdgeDockedHorizontalGeometry(380, 60, 0), partialOverlap)
+        assertEquals(EdgeDockedHorizontalGeometry(320, 60, 0), partialOverlap)
     }
 }

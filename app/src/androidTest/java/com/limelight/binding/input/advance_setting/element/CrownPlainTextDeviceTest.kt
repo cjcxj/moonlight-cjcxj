@@ -655,8 +655,9 @@ class CrownPlainTextDeviceTest {
                     assertEquals(1, added.count { it is DigitalPad })
                     assertTrue(added.any { it is DigitalCommonButton })
                     for (item in added) {
-                        val expected = if (item is DigitalCommonButton) CrownMaterialTheme.PLAIN_TEXT
-                            else CrownMaterialTheme.FROSTED_GLASS
+                        val expected = if (item is DigitalCommonButton || item is AnalogStick)
+                            CrownMaterialTheme.PLAIN_TEXT
+                        else CrownMaterialTheme.FROSTED_GLASS
                         assertEquals(expected.id, item.crownMaterialPresetId())
                         assertEquals(expected.id, storedExtras(db, profileId, item.elementId!!)
                             .getString(Element.CROWN_EXTRA_MATERIAL_PRESET))
@@ -703,14 +704,27 @@ class CrownPlainTextDeviceTest {
             context.getString(plain.labelRes).isNotBlank())
 
         val buttonTypes = 0..4
-        val otherTypes = listOf(20, 30, 31, 32, 33, 50, 54)
+        val stickTypes = listOf(
+            Element.ELEMENT_TYPE_ANALOG_STICK,
+            Element.ELEMENT_TYPE_DIGITAL_STICK,
+            Element.ELEMENT_TYPE_INVISIBLE_ANALOG_STICK,
+            Element.ELEMENT_TYPE_INVISIBLE_DIGITAL_STICK
+        )
+        val otherTypes = listOf(
+            Element.ELEMENT_TYPE_DIGITAL_PAD,
+            Element.ELEMENT_TYPE_SIMPLIFY_PERFORMANCE,
+            Element.ELEMENT_TYPE_WHEEL_PAD
+        )
         for (type in buttonTypes) {
             assertTrue("Plain text supports button type $type", plain.supports(type))
+        }
+        for (type in stickTypes) {
+            assertTrue("Plain text supports stick type $type", plain.supports(type))
         }
         for (type in otherTypes) {
             assertFalse("Plain text must not claim non-button type $type", plain.supports(type))
         }
-        val allTypes = buttonTypes.toList() + otherTypes
+        val allTypes = buttonTypes.toList() + stickTypes + otherTypes
         for (theme in CrownMaterialTheme.values()) {
             if (theme == plain) continue
             for (type in allTypes) {
@@ -738,7 +752,7 @@ class CrownPlainTextDeviceTest {
                 Color.blue(defaultText) == 255 && Color.alpha(defaultText) >= 0xE0)
 
         val nonButtonValues = ContentValues().apply {
-            put(Element.COLUMN_INT_ELEMENT_TYPE, Element.ELEMENT_TYPE_ANALOG_STICK)
+            put(Element.COLUMN_INT_ELEMENT_TYPE, Element.ELEMENT_TYPE_WHEEL_PAD)
         }
         plain.applyColorsToContentValues(nonButtonValues)
         val frosted = CrownMaterialTheme.FROSTED_GLASS
