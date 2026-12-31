@@ -3311,6 +3311,7 @@ class StreamSettings : ThemedAppCompatActivity() {
                 }
             }
             setupInputModePresetPreference()
+            setupScreenNativeTouchpadMutualExclusion()
             setupRemoteDesktopMouseModePreference()
             setupPerfOverlayPreferences()
             setupMicrophoneButtonPositionPreference()
@@ -4177,6 +4178,21 @@ class StreamSettings : ThemedAppCompatActivity() {
 
         /** Reapplies preference presentation derived from the changed stored value. */
         private fun refreshSettingsPresentation(changedKey: String? = null) {
+            if (changedKey == null || changedKey == PreferenceConfiguration.VIDEO_FORMAT_PREF_STRING ||
+                changedKey == PreferenceConfiguration.ENABLE_HDR_PREF_STRING ||
+                changedKey == PreferenceConfiguration.ENABLE_10BIT_PREF_STRING) {
+                val prefs = preferenceManager.sharedPreferences
+                val supported = PreferenceConfiguration.getVideoFormatValue(prefs).supportsSdr10
+                val hdr = prefs?.getBoolean(PreferenceConfiguration.ENABLE_HDR_PREF_STRING, false) == true &&
+                    findPreference<Preference>(PreferenceConfiguration.ENABLE_HDR_PREF_STRING) != null
+                findPreference<CheckBoxPreference>(PreferenceConfiguration.ENABLE_10BIT_PREF_STRING)?.apply {
+                    // Display the effective value without replacing the stored SDR preference.
+                    isPersistent = false
+                    isChecked = supported && (hdr || prefs?.getBoolean(key, false) == true)
+                    isPersistent = true
+                    isEnabled = supported && !hdr
+                }
+            }
             if (changedKey == null || changedKey in setOf(
                     "list_ds5_simulation_mode", "list_host_gamepad_selection",
                     PreferenceConfiguration.GAME_RUMBLE_MODE_PREF_STRING,
@@ -4588,6 +4604,21 @@ class StreamSettings : ThemedAppCompatActivity() {
                     // Absolute mode is a modifier of the external-mouse pointer path.
                     PreferenceManager.getDefaultSharedPreferences(requireContext()).edit()
                         .putBoolean(PreferenceConfiguration.ENABLE_NATIVE_MOUSE_POINTER_PREF_STRING, true)
+                        .apply()
+                }
+                true
+            }
+        }
+
+        private fun setupScreenNativeTouchpadMutualExclusion() {
+            val screenNativeTouchpad = findPreference<CheckBoxPreference>(
+                PreferenceConfiguration.SCREEN_NATIVE_TOUCHPAD_PREF_STRING
+            ) ?: return
+
+            screenNativeTouchpad.onPreferenceChangeListener = Preference.OnPreferenceChangeListener { _, newValue ->
+                if (newValue == true) {
+                    PreferenceManager.getDefaultSharedPreferences(requireContext()).edit()
+                        .putBoolean("pref_enable_local_cursor_rendering", false)
                         .apply()
                 }
                 true
