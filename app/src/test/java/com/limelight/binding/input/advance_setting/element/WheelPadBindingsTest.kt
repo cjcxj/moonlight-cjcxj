@@ -266,4 +266,150 @@ class WheelPadBindingsTest {
         assertEquals(listOf("旧+名", "新+名", "普通|文本", ""), loaded.names)
         assertEquals(listOf(macro, ""), WheelPadBindings.load("$storedMacro,", null, 2).values)
     }
+
+    @Test
+    fun removeStoredLayerActionsDropsOnlyExactLayerItemsWithoutStraySeparators() {
+        assertEquals("", WheelPadBindings.removeStoredLayerActions("@switch:layer-2|k48", "layer-2"))
+        assertEquals("k59+k51",
+            WheelPadBindings.removeStoredLayerActions("k59+@switch:layer-2|k48+k51", "layer-2"))
+        assertEquals("k51+k59",
+            WheelPadBindings.removeStoredLayerActions("@switch:layer-2|k48+k51+k59", "layer-2"))
+        assertEquals("k59",
+            WheelPadBindings.removeStoredLayerActions("k59+@switch:layer-2|k48", "layer-2"))
+        assertEquals("k51",
+            WheelPadBindings.removeStoredLayerActions(
+                "@hold:layer-2|k61+k51+@toggle:layer-2|k62", "layer-2"))
+        assertEquals("@switch:layer-2|k48",
+            WheelPadBindings.removeStoredLayerActions("@switch:layer-2|k48", "layer-1"))
+        assertEquals("@switch:layer-20|k48",
+            WheelPadBindings.removeStoredLayerActions("@switch:layer-20|k48", "layer-2"))
+        assertEquals("k59+@hold:layer-1|k61",
+            WheelPadBindings.removeStoredLayerActions("k59+@hold:layer-1|k61", "layer-2"))
+        assertEquals("", WheelPadBindings.removeStoredLayerActions("", "layer-2"))
+        val unchanged = "@hold:layer-1|k61,k51|名称,,"
+        assertEquals(unchanged, WheelPadBindings.removeStoredLayerActions(unchanged, ""))
+        assertEquals(unchanged, WheelPadBindings.removeStoredLayerActions(unchanged, "layer-2"))
+    }
+
+    @Test
+    fun removeStoredLayerActionsPreservesWheelSectorsLegacyNamesAndEmptySlots() {
+        val stored = "@hold:layer-1/k61+@switch:layer-2/k48+k51," +
+            "@toggle:layer-2|k45,," +
+            "k52|快捷名," +
+            "@hold:layer-2|k65|旧名+layer-2," +
+            "@switch:layer-2|仅名称"
+        val cleaned = WheelPadBindings.removeStoredLayerActions(stored, "layer-2")
+        assertEquals(
+            "@hold:layer-1/k61+k51,,,k52|快捷名,|旧名+layer-2,|仅名称",
+            cleaned
+        )
+        val loaded = WheelPadBindings.load(cleaned, null, 6)
+        assertEquals(listOf("@hold:layer-1|k61", "k51"), loaded.values[0].split('+'))
+        assertEquals("", loaded.values[1])
+        assertEquals("", loaded.values[2])
+        assertEquals("k52", loaded.values[3])
+        assertEquals("快捷名", loaded.names[3])
+        assertEquals("", loaded.values[4])
+        assertEquals("旧名+layer-2", loaded.names[4])
+        assertEquals("", loaded.values[5])
+        assertEquals("仅名称", loaded.names[5])
+    }
+
+    @Test
+    fun removeStoredLayerActionsKeepsMacrosAndEscapedUnrelatedItemsIntact() {
+        val macro = CrownBindingActions.encodeMacro(listOf(
+            CrownBindingActions.Step.Input("k51", true),
+            CrownBindingActions.Step.Wait(45),
+            CrownBindingActions.Step.Input("k51", false)
+        ))
+        val attached = "@hold:layer-2|$macro"
+        val stored = WheelPadBindings.serialize(listOf(attached, macro))
+        val expected = "," + WheelPadBindings.serialize(listOf(macro))
+        assertEquals(expected, WheelPadBindings.removeStoredLayerActions(stored, "layer-2"))
+        assertEquals(
+            "k51+k32",
+            WheelPadBindings.removeStoredLayerActions("k51+@hold:L|k61+k32", "L")
+        )
+        assertEquals(
+            "k51++k32",
+            WheelPadBindings.mapStoredActions("k51+@hold:L|k61+k32") { action ->
+                if (action.startsWith("@hold:L")) "" else action
+            }
+        )
+        assertEquals(
+            "@hold:layer-1/k61+k51|名称",
+            WheelPadBindings.removeStoredLayerActions(
+                "@hold:layer-1/k61+@switch:layer-2/k48+k51|名称", "layer-2"))
+    }
+
+    @Test
+    fun clearDeletedLayerBindingClearsOnlyMatchingOrdinaryFields() {
+        val macro = CrownBindingActions.encodeMacro(listOf(
+            CrownBindingActions.Step.Input("k51", true),
+            CrownBindingActions.Step.Wait(45),
+            CrownBindingActions.Step.Input("k51", false)
+        ))
+        assertEquals("null",
+            WheelPadBindings.clearDeletedLayerBinding("@hold:layer-2|k48", "layer-2", false))
+        assertEquals("null",
+            WheelPadBindings.clearDeletedLayerBinding("  @toggle:layer-2|$macro  ", "layer-2", false))
+        assertEquals("null",
+            WheelPadBindings.clearDeletedLayerBinding("@switch:layer-2", "layer-2", false))
+        assertEquals("@hold:layer-1|k48",
+            WheelPadBindings.clearDeletedLayerBinding("@hold:layer-1|k48", "layer-2", false))
+        assertEquals("@hold:layer-20|$macro",
+            WheelPadBindings.clearDeletedLayerBinding("@hold:layer-20|$macro", "layer-2", false))
+        assertEquals(macro,
+            WheelPadBindings.clearDeletedLayerBinding(macro, "layer-2", false))
+        assertEquals("@hold:layer-2|CMAC:not-json",
+            WheelPadBindings.clearDeletedLayerBinding("@hold:layer-2|CMAC:not-json", "layer-2", false))
+        assertEquals("@hold:layer-2|@toggle:layer-1",
+            WheelPadBindings.clearDeletedLayerBinding("@hold:layer-2|@toggle:layer-1", "layer-2", false))
+        assertEquals("null",
+            WheelPadBindings.clearDeletedLayerBinding("null", "layer-2", false))
+        assertEquals("k51",
+            WheelPadBindings.clearDeletedLayerBinding("k51", "layer-2", false))
+        assertEquals("",
+            WheelPadBindings.clearDeletedLayerBinding("", "layer-2", false))
+        assertEquals("@switch:layer-2|k48",
+            WheelPadBindings.clearDeletedLayerBinding("@switch:layer-2|k48", "", false))
+    }
+
+    @Test
+    fun clearDeletedLayerBindingDelegatesWheelFieldsToLayerActionCleanup() {
+        val macro = CrownBindingActions.encodeMacro(listOf(
+            CrownBindingActions.Step.Input("k51", true),
+            CrownBindingActions.Step.Wait(45),
+            CrownBindingActions.Step.Input("k51", false)
+        ))
+        assertEquals("",
+            WheelPadBindings.clearDeletedLayerBinding("@hold:layer-2|k48", "layer-2", true))
+        assertEquals("k59+@hold:layer-1|k61",
+            WheelPadBindings.clearDeletedLayerBinding("k59+@hold:layer-1|k61", "layer-2", true))
+        assertEquals("",
+            WheelPadBindings.clearDeletedLayerBinding(
+                WheelPadBindings.serialize(listOf("@hold:layer-2|$macro")), "layer-2", true))
+        assertEquals("null",
+            WheelPadBindings.clearDeletedLayerBinding("null", "layer-2", true))
+    }
+
+    @Test
+    fun removeStoredLayerActionsDecodesLegacyEscapedMacrosAndKeepsInvalidActions() {
+        val macro = CrownBindingActions.encodeMacro(listOf(
+            CrownBindingActions.Step.Input("k51", true),
+            CrownBindingActions.Step.Wait(45),
+            CrownBindingActions.Step.Input("k51", false)
+        ))
+        val escapedMacro = macro.replace(",", "%2C")
+        assertEquals("",
+            WheelPadBindings.removeStoredLayerActions("@hold:layer-2|$escapedMacro", "layer-2"))
+        assertEquals("@hold:layer-2/CMAC:not-json",
+            WheelPadBindings.removeStoredLayerActions("@hold:layer-2/CMAC:not-json", "layer-2"))
+        assertEquals("@toggle:layer-2/not-a-key",
+            WheelPadBindings.removeStoredLayerActions("@toggle:layer-2/not-a-key", "layer-2"))
+        assertEquals("@hold:layer-2/",
+            WheelPadBindings.removeStoredLayerActions("@hold:layer-2/", "layer-2"))
+        assertEquals("k51+@hold:layer-2/CMAC:not-json",
+            WheelPadBindings.removeStoredLayerActions("k51+@hold:layer-2/CMAC:not-json", "layer-2"))
+    }
 }

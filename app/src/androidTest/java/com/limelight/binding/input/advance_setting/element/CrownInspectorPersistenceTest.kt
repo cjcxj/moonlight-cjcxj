@@ -16,6 +16,7 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import androidx.appcompat.widget.SwitchCompat
 import androidx.core.view.children
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -1162,6 +1163,216 @@ class CrownInspectorPersistenceTest {
                     assertEquals(targetRow, db.row(profile, targetId))
                     assertEquals(switchRow, db.row(profile, switchId))
                     assertOtherLayersUntouched(db, profile, fixture, baseRow, otherRow)
+                }
+            }
+        }
+    }
+
+    private fun geometryAndColor(element: Element): List<Int> = listOf(
+        element.getElementCentralX(),
+        element.getElementCentralY(),
+        element.getElementWidth(),
+        element.getElementHeight(),
+        requireNotNull(element.getCrownStyle()).normalColor
+    )
+
+    @Test
+    fun mixedGroupInspectorEditsFollowOwnLayerOnlyAndPersist() {
+        val baseId = newElementId()
+        val innerBaseId = newElementId()
+        withEditor(
+            seed = { db, profileId ->
+                insertElement(db, profileId, baseId,
+                    positioned(DigitalCommonButton.getInitialInfo(), "BASE_OUTER", 200)) {
+                    put(Element.COLUMN_INT_ELEMENT_WIDTH, 100)
+                    put(Element.COLUMN_INT_ELEMENT_HEIGHT, 100)
+                }
+                insertElement(db, profileId, innerBaseId,
+                    positioned(DigitalCommonButton.getInitialInfo(), "BASE_INNER", 260)) {
+                    put(Element.COLUMN_INT_ELEMENT_WIDTH, 100)
+                    put(Element.COLUMN_INT_ELEMENT_HEIGHT, 100)
+                }
+            }
+        ) { scenario, db, profile ->
+            lateinit var fixture: LayerFixture
+            var directId = 0L
+            var nestedId = 0L
+            var innerId = 0L
+            var outerId = 0L
+
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                fixture = setUpOwnedLayers(
+                    ctrl, baseId,
+                    listOf(
+                        positioned(DigitalCommonButton.getInitialInfo(), "OWN_DIRECT", 320),
+                        positioned(DigitalCommonButton.getInitialInfo(), "OWN_NESTED", 380)
+                    ),
+                    positioned(DigitalCommonButton.getInitialInfo(), "OWN_B", 620)
+                )
+                directId = fixture.editableIds[0]
+                nestedId = fixture.editableIds[1]
+                val inner = ctrl.addElement(GroupButton.getInitialInfo().apply {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "INNER")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "-1,$nestedId,$innerBaseId")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 430)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 360)
+                    put(Element.COLUMN_INT_ELEMENT_WIDTH, 120)
+                    put(Element.COLUMN_INT_ELEMENT_HEIGHT, 120)
+                }) as GroupButton
+                innerId = requireNotNull(inner.elementId)
+                val outer = ctrl.addElement(GroupButton.getInitialInfo().apply {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "OUTER")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "-1,$innerId,$directId,$baseId,${fixture.otherId}")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 540)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 440)
+                    put(Element.COLUMN_INT_ELEMENT_WIDTH, 140)
+                    put(Element.COLUMN_INT_ELEMENT_HEIGHT, 120)
+                }) as GroupButton
+                outerId = requireNotNull(outer.elementId)
+
+                assertEquals("Outer group links all mixed children",
+                    listOf(innerId, directId, baseId, fixture.otherId), outer.getChildIds())
+                assertEquals("Inner group links own and inherited children",
+                    listOf(nestedId, innerBaseId), inner.getChildIds())
+                assertTrue("Editor is in context editing mode", ctrl.isContextEditing())
+                assertTrue(ctrl.layerEditPolicy.canEditGeometry(outer))
+                assertTrue(ctrl.layerEditPolicy.canEditAppearance(outer))
+                assertTrue(ctrl.layerEditPolicy.isInherited(requireNotNull(ctrl.findElementById(baseId))))
+                assertFalse(ctrl.layerEditPolicy.canEditGeometry(requireNotNull(ctrl.findElementById(innerBaseId))))
+                assertFalse(ctrl.layerEditPolicy.canEditAppearance(requireNotNull(ctrl.findElementById(innerBaseId))))
+                assertEquals(CrownLayerEditPolicy.DeleteAction.SKIP_OTHER_LAYER,
+                    ctrl.layerEditPolicy.deleteAction(requireNotNull(ctrl.findElementById(fixture.otherId))))
+
+                val innerFollow = requireNotNull(
+                    inner.getInfoPage().findViewById<SwitchCompat>(
+                        R.id.page_group_button_child_other_attribute_follow
+                    )
+                ) { "Inner group follow switch is missing" }
+                innerFollow.isChecked = true
+                val outerFollow = requireNotNull(
+                    outer.getInfoPage().findViewById<SwitchCompat>(
+                        R.id.page_group_button_child_other_attribute_follow
+                    )
+                ) { "Outer group follow switch is missing" }
+                outerFollow.isChecked = true
+                ctrl.clearHistory()
+            }
+            instrumentation.waitForIdleSync()
+
+            val protectedIds = listOf(baseId, innerBaseId, fixture.otherId)
+            val ownIds = listOf(outerId, innerId, directId, nestedId)
+            val protectedRows = protectedIds.associateWith { db.row(profile, it) }
+            val deltaX = 30
+            val deltaY = 20
+            val deltaW = 40
+            val deltaH = 30
+            val newColor = 0xCC112233.toInt()
+            var protectedSnapshots: Map<Long, List<Int>> = emptyMap()
+            var initialOwn: Map<Long, List<Int>> = emptyMap()
+            var initialProtected: Map<Long, List<Int>> = emptyMap()
+            var expectedSnapshots: Map<Long, List<Int>> = emptyMap()
+            var newWidth = 0
+            var newHeight = 0
+
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                fun snapshot(id: Long): List<Int> =
+                    geometryAndColor(requireNotNull(ctrl.findElementById(id)))
+                initialOwn = ownIds.associateWith { snapshot(it) }
+                initialProtected = protectedIds.associateWith { snapshot(it) }
+                protectedSnapshots = initialProtected
+                assertEquals("Outer group initial width", 140, initialOwn.getValue(outerId)[2])
+                assertEquals("Outer group initial height differs from width",
+                    120, initialOwn.getValue(outerId)[3])
+
+                val outer = requireNotNull(ctrl.findElementById(outerId)) as GroupButton
+                newWidth = initialOwn.getValue(outerId)[2] + deltaW
+                newHeight = initialOwn.getValue(outerId)[3] + deltaH
+                assertNotEquals(initialOwn.getValue(outerId)[4], newColor)
+
+                outer.setElementCentralX(initialOwn.getValue(outerId)[0] + deltaX)
+                outer.setElementCentralY(initialOwn.getValue(outerId)[1] + deltaY)
+                outer.setElementWidth(newWidth)
+                outer.setElementHeight(newHeight)
+                outer.setElementNormalColor(newColor)
+            }
+            instrumentation.waitForIdleSync()
+
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                fun snapshot(id: Long): List<Int> =
+                    geometryAndColor(requireNotNull(ctrl.findElementById(id)))
+                for (id in ownIds) {
+                    val actual = snapshot(id)
+                    assertEquals("Position X follows own-layer child $id",
+                        initialOwn.getValue(id)[0] + deltaX, actual[0])
+                    assertEquals("Position Y follows own-layer child $id",
+                        initialOwn.getValue(id)[1] + deltaY, actual[1])
+                }
+                for (id in protectedIds) {
+                    assertEquals("Inherited/other-layer position must not follow for $id",
+                        initialProtected.getValue(id), snapshot(id))
+                }
+
+                for (id in ownIds) {
+                    val actual = snapshot(id)
+                    assertEquals("Width syncs to new outer width for own-layer child $id",
+                        newWidth, actual[2])
+                    assertEquals("Height syncs to new outer height for own-layer child $id",
+                        newHeight, actual[3])
+                }
+                for (id in protectedIds) {
+                    assertEquals("Inherited/other-layer size must not follow for $id",
+                        initialProtected.getValue(id), snapshot(id))
+                }
+
+                for (id in ownIds) {
+                    assertEquals("Color follows own-layer child $id",
+                        newColor, snapshot(id)[4])
+                }
+                for (id in protectedIds) {
+                    assertEquals("Inherited/other-layer color must not follow for $id",
+                        initialProtected.getValue(id), snapshot(id))
+                }
+
+                val outer = requireNotNull(ctrl.findElementById(outerId)) as GroupButton
+                outer.save()
+                for (id in protectedIds) {
+                    assertEquals("Saving mixed group must not write inherited/other-layer row $id",
+                        protectedRows.getValue(id), db.row(profile, id))
+                }
+                for (id in ownIds) {
+                    val actual = snapshot(id)
+                    val row = db.row(profile, id)
+                    assertEquals("Saved central X for $id", actual[0],
+                        (row[Element.COLUMN_INT_ELEMENT_CENTRAL_X] as Number).toInt())
+                    assertEquals("Saved central Y for $id", actual[1],
+                        (row[Element.COLUMN_INT_ELEMENT_CENTRAL_Y] as Number).toInt())
+                    assertEquals("Saved width for $id", actual[2],
+                        (row[Element.COLUMN_INT_ELEMENT_WIDTH] as Number).toInt())
+                    assertEquals("Saved height for $id", actual[3],
+                        (row[Element.COLUMN_INT_ELEMENT_HEIGHT] as Number).toInt())
+                    assertEquals("Saved normal color for $id", actual[4],
+                        (row[Element.COLUMN_INT_ELEMENT_NORMAL_COLOR] as Number).toInt())
+                }
+                expectedSnapshots = ownIds.associateWith { snapshot(it) }
+            }
+            instrumentation.waitForIdleSync()
+
+            scenario.onActivity { activity ->
+                controller(activity).loadAllElement(profile)
+            }
+            instrumentation.waitForIdleSync()
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                for ((id, expected) in expectedSnapshots) {
+                    assertEquals("Reloaded own-layer geometry/color for $id",
+                        expected, geometryAndColor(requireNotNull(ctrl.findElementById(id))))
+                }
+                for ((id, expected) in protectedSnapshots) {
+                    assertEquals("Reloaded inherited/other-layer geometry/color for $id",
+                        expected, geometryAndColor(requireNotNull(ctrl.findElementById(id))))
                 }
             }
         }

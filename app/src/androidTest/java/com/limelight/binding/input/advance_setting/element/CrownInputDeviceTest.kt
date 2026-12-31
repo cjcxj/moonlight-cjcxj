@@ -148,6 +148,31 @@ class CrownInputDeviceTest {
         touch(view, action, downTime, eventTime, view.width / 2f, view.height / 2f)
     }
 
+    private class WindowTouchDispatcher(
+        private val root: View,
+        private val startTime: Long = SystemClock.uptimeMillis()
+    ) {
+        private var frame = 0L
+
+        fun dispatch(action: Int, vararg points: Pair<Int, View>) {
+            val props = Array(points.size) { i -> MotionEvent.PointerProperties().apply {
+                id = points[i].first
+                toolType = MotionEvent.TOOL_TYPE_FINGER
+            } }
+            val coords = Array(points.size) { i -> MotionEvent.PointerCoords().apply {
+                val target = points[i].second
+                val origin = IntArray(2).also { target.getLocationInWindow(it) }
+                x = origin[0] + target.width / 2f
+                y = origin[1] + target.height / 2f
+                pressure = 1f
+                size = 1f
+            } }
+            val event = MotionEvent.obtain(startTime, startTime + frame++, action, points.size, props, coords,
+                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
+            try { assertTrue(root.dispatchTouchEvent(event)) } finally { event.recycle() }
+        }
+    }
+
     private fun localXTo(receiver: View, target: View): Float {
         assertEquals("Elements must share their parent canvas", receiver.parent, target.parent)
         return target.x + target.width / 2f - receiver.x
@@ -194,35 +219,16 @@ class CrownInputDeviceTest {
     )) { ctrl, keys ->
         val a = keys.getValue(1L)
         val b = keys.getValue(2L)
-        val root = a.rootView
-        val time = SystemClock.uptimeMillis()
-        var frame = 0L
-        fun dispatch(action: Int, vararg points: Pair<Int, View>) {
-            val props = Array(points.size) { i -> MotionEvent.PointerProperties().apply {
-                id = points[i].first
-                toolType = MotionEvent.TOOL_TYPE_FINGER
-            } }
-            val coords = Array(points.size) { i -> MotionEvent.PointerCoords().apply {
-                val target = points[i].second
-                val origin = IntArray(2).also { target.getLocationInWindow(it) }
-                x = origin[0] + target.width / 2f
-                y = origin[1] + target.height / 2f
-                pressure = 1f
-                size = 1f
-            } }
-            val event = MotionEvent.obtain(time, time + frame++, action, points.size, props, coords,
-                0, 0, 1f, 1f, 0, 0, InputDevice.SOURCE_TOUCHSCREEN, 0)
-            try { assertTrue(root.dispatchTouchEvent(event)) } finally { event.recycle() }
-        }
-        dispatch(MotionEvent.ACTION_DOWN, 0 to a)
+        val dispatcher = WindowTouchDispatcher(a.rootView)
+        dispatcher.dispatch(MotionEvent.ACTION_DOWN, 0 to a)
         assertEquals(keySet(29), activeKeys(ctrl))
-        dispatch(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 0 to a, 1 to b)
+        dispatcher.dispatch(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 0 to a, 1 to b)
         assertEquals(keySet(29, 51), activeKeys(ctrl))
-        dispatch(MotionEvent.ACTION_MOVE, 0 to b, 1 to b)
-        dispatch(MotionEvent.ACTION_POINTER_UP, 0 to b, 1 to b)
+        dispatcher.dispatch(MotionEvent.ACTION_MOVE, 0 to b, 1 to b)
+        dispatcher.dispatch(MotionEvent.ACTION_POINTER_UP, 0 to b, 1 to b)
         assertEquals(keySet(51), activeKeys(ctrl))
         assertTrue(b.isPressed)
-        dispatch(MotionEvent.ACTION_UP, 1 to b)
+        dispatcher.dispatch(MotionEvent.ACTION_UP, 1 to b)
         assertTrue(activeKeys(ctrl).isEmpty())
         assertFalse(a.isPressed || b.isPressed)
     }
@@ -806,6 +812,108 @@ class CrownInputDeviceTest {
             floating.width * 0.3f, floating.height * 0.3f)
         assertEquals(keySet(48), activeKeys(ctrl))
         touchCenter(floating, MotionEvent.ACTION_UP, time + 200, time + 202)
+        assertTrue(activeKeys(ctrl).isEmpty())
+    }
+
+    @Test
+    fun multiPointerSwitchReleaseKeepsOnlyInitiatingGestureTermination() = withEditor(listOf(
+        Binding(1L, "k29", "A"),
+        Binding(2L, "k29", "B")
+    ), configure = { ctrl ->
+        val base = ctrl.contexts.setId
+        val withLayers = ctrl.contexts.model.addLayer(base, "L1").addLayer(base, "L2")
+        val layers = withLayers.sets.single().layers.associate { it.name to it.id }
+        val bound = withLayers
+            .bind(1L, base, "", Element.COLUMN_STRING_ELEMENT_VALUE,
+                CrownOverride(CrownContexts.encodeLayerAction("@switch:", layers.getValue("L1"), "k48"), "Switch"))
+            .bind(2L, base, "", Element.COLUMN_STRING_ELEMENT_VALUE,
+                CrownOverride(CrownContexts.encodeLayerAction("@hold:", layers.getValue("L2")), "Hold"))
+        assertTrue(ctrl.contexts.save(bound))
+    }) { ctrl, keys ->
+        val a = keys.getValue(1L)
+        val b = keys.getValue(2L)
+        val layerIds = ctrl.contexts.model.sets.single().layers.associate { it.name to it.id }
+        val l1 = layerIds.getValue("L1")
+        val l2 = layerIds.getValue("L2")
+        val dispatcher = WindowTouchDispatcher(a.rootView)
+
+        dispatcher.dispatch(MotionEvent.ACTION_DOWN, 0 to a)
+        assertEquals("A's exclusive switch keeps k48 active", keySet(48), activeKeys(ctrl))
+        assertTrue(a.isPressed)
+        assertTrue(l1 in ctrl.contexts.activeLayers)
+
+        dispatcher.dispatch(MotionEvent.ACTION_POINTER_DOWN or (1 shl MotionEvent.ACTION_POINTER_INDEX_SHIFT), 0 to a, 1 to b)
+        assertEquals("B's hold does not add a key", keySet(48), activeKeys(ctrl))
+        assertTrue("B is held alongside A", b.isPressed)
+        assertTrue("B's layer is held", l2 in ctrl.contexts.activeLayers)
+
+        dispatcher.dispatch(MotionEvent.ACTION_POINTER_UP, 0 to a, 1 to b)
+        assertTrue("Lifting A releases k48 immediately even while B holds another layer",
+            activeKeys(ctrl).isEmpty())
+        assertFalse("Lifting A releases A's press", a.isPressed)
+        assertTrue("B keeps its own press", b.isPressed)
+        assertTrue("B keeps its held layer", l2 in ctrl.contexts.activeLayers)
+
+        dispatcher.dispatch(MotionEvent.ACTION_UP, 1 to b)
+        assertFalse("Releasing B ends B's press", b.isPressed)
+        assertTrue(activeKeys(ctrl).isEmpty())
+        assertFalse("Releasing B clears its held layer", l2 in ctrl.contexts.activeLayers)
+        assertTrue("A's switch layer remains active", l1 in ctrl.contexts.activeLayers)
+    }
+
+    @Test
+    fun cancelOfSwitchInitiatorReleasesKeyWhileToggleFingerContinues() = withEditor(listOf(
+        Binding(1L, "k29", "A"),
+        Binding(2L, "k29", "B")
+    ), configure = { ctrl ->
+        val base = ctrl.contexts.setId
+        val withLayers = ctrl.contexts.model.addLayer(base, "L1").addLayer(base, "L2")
+        val layers = withLayers.sets.single().layers.associate { it.name to it.id }
+        val bound = withLayers
+            .bind(1L, base, "", Element.COLUMN_STRING_ELEMENT_VALUE,
+                CrownOverride(CrownContexts.encodeLayerAction("@switch:", layers.getValue("L1"), "k48"), "Switch"))
+            .bind(2L, base, "", Element.COLUMN_STRING_ELEMENT_VALUE,
+                CrownOverride(CrownContexts.encodeLayerAction("@toggle:", layers.getValue("L2")), "Toggle"))
+        assertTrue(ctrl.contexts.save(bound))
+    }) { ctrl, keys ->
+        val a = keys.getValue(1L)
+        val b = keys.getValue(2L)
+        val layerIds = ctrl.contexts.model.sets.single().layers.associate { it.name to it.id }
+        val l1 = layerIds.getValue("L1")
+        val l2 = layerIds.getValue("L2")
+        val aDown = SystemClock.uptimeMillis()
+        val bDown = aDown + 1L
+
+        touchCenter(a, MotionEvent.ACTION_DOWN, aDown, aDown)
+        assertEquals(keySet(48), activeKeys(ctrl))
+        assertTrue(a.isPressed)
+        assertTrue(l1 in ctrl.contexts.activeLayers)
+
+        touchCenter(b, MotionEvent.ACTION_DOWN, bDown, bDown)
+        assertEquals("Toggling B's layer does not add a key", keySet(48), activeKeys(ctrl))
+        assertTrue("B is pressed while held", b.isPressed)
+        assertTrue("B's toggle opens L2 on press", l2 in ctrl.contexts.activeLayers)
+
+        touchCenter(a, MotionEvent.ACTION_CANCEL, aDown, aDown + 16L)
+        assertTrue("Cancelling A releases k48 immediately while B remains pressed",
+            activeKeys(ctrl).isEmpty())
+        assertFalse("Cancelling A clears A's press", a.isPressed)
+        assertTrue("B stays pressed while held", b.isPressed)
+        assertTrue("B's toggled layer stays active while held", l2 in ctrl.contexts.activeLayers)
+
+        touchCenter(b, MotionEvent.ACTION_UP, bDown, bDown + 16L)
+        assertFalse("Releasing B ends B's press", b.isPressed)
+        assertTrue("Releasing ordinary B button keeps its toggled layer",
+            l2 in ctrl.contexts.activeLayers)
+        assertTrue("A's switch layer remains active", l1 in ctrl.contexts.activeLayers)
+        assertTrue(activeKeys(ctrl).isEmpty())
+
+        val bTapDown = bDown + 32L
+        touchCenter(b, MotionEvent.ACTION_DOWN, bTapDown, bTapDown)
+        touchCenter(b, MotionEvent.ACTION_UP, bTapDown, bTapDown + 1L)
+        assertFalse("Second tap ends B's toggle", b.isPressed)
+        assertFalse("Second tap closes B's layer", l2 in ctrl.contexts.activeLayers)
+        assertTrue("A's switch layer remains active", l1 in ctrl.contexts.activeLayers)
         assertTrue(activeKeys(ctrl).isEmpty())
     }
 }

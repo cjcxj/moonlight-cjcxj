@@ -13,6 +13,7 @@ import com.limelight.R
 import com.limelight.binding.input.advance_setting.ControllerManager
 import com.limelight.binding.input.advance_setting.sqlite.SuperConfigDatabaseHelper
 import com.limelight.preferences.CrownEditorActivity
+import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -124,6 +125,42 @@ class CrownEditTransactionDeviceTest {
 
     private fun snapshotRows(db: SuperConfigDatabaseHelper, profileId: Long): Map<Long, MutableMap<String, Any>> =
         db.queryAllElementIds(profileId).associateWith { db.queryAllElementAttributes(profileId, it) }
+
+    private fun insertWheel(
+        db: SuperConfigDatabaseHelper,
+        profileId: Long,
+        elementId: Long,
+        value: String,
+        names: List<String>,
+        x: Int,
+        y: Int
+    ) {
+        val info = WheelPad.getInitialInfo()
+        val extras = JSONObject(requireNotNull(info.getAsString(Element.COLUMN_STRING_EXTRA_ATTRIBUTES)))
+        val nameArray = JSONArray()
+        names.forEach { nameArray.put(it) }
+        extras.put("segmentNames", nameArray)
+        info.put(Element.COLUMN_LONG_CONFIG_ID, profileId)
+        info.put(Element.COLUMN_LONG_ELEMENT_ID, elementId)
+        info.put(Element.COLUMN_STRING_ELEMENT_VALUE, value)
+        info.put(Element.COLUMN_INT_ELEMENT_MODE, names.size)
+        info.put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, x)
+        info.put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, y)
+        info.put(Element.COLUMN_STRING_EXTRA_ATTRIBUTES, extras.toString())
+        db.insertElement(info)
+    }
+
+    private fun executableActions(value: String?): List<String> =
+        value.orEmpty().split('+').map { it.trim() }.filter { it.isNotEmpty() && it != "null" }
+
+    private fun WheelPad.liveSegmentValues(): List<String> =
+        (WheelPad::class.java.getDeclaredField("segmentValues").apply { isAccessible = true }
+            .get(this) as List<String>).toList()
+
+    private fun segmentNamesFromExtras(extras: String?): List<String> {
+        val array = JSONObject(requireNotNull(extras)).getJSONArray("segmentNames")
+        return (0 until array.length()).map { array.getString(it) }
+    }
 
     @Test
     fun elementEditTransactionRollsBackFalseThrowAndTriggerAndCommitsSuccess() {
@@ -863,6 +900,209 @@ class CrownEditTransactionDeviceTest {
                 assertNull(ctrl.contexts.model.get(1L, setId, layerId, slot))
                 assertEquals("k45", db.queryElementAttribute(profileId, ownedId, slot))
                 assertFalse(ctrl.canUndo())
+            }
+        }
+    }
+
+    @Test
+    fun deleteLayerCleansButtonAndWheelRawBindingsPreservingUnrelatedNamesAndOrder() {
+        val buttonValue = "@switch:layer-2|k48"
+        val keptButtonValue = "@hold:layer-1|k61"
+        val plainButtonValue = "k62"
+        val wheelValue = "@hold:layer-1/k61+@switch:layer-2/k48+k51," +
+            "@toggle:layer-2|k45,," +
+            "k52|快捷名"
+        val wheelNames = listOf("扇区A", "扇区B", "", "扇区D")
+        withEditor(
+            seed = { db, profileId ->
+                insertButton(db, profileId, 1L, "普通键", buttonValue, 200, 200)
+                insertButton(db, profileId, 2L, "无关键", keptButtonValue, 400, 200)
+                insertButton(db, profileId, 4L, "纯键", plainButtonValue, 200, 400)
+                insertWheel(db, profileId, 3L, wheelValue, wheelNames, 600, 400)
+            }
+        ) { scenario, db, profileId ->
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                val base = ctrl.contexts.setId
+                assertTrue(ctrl.contexts.save(
+                    ctrl.contexts.model.addLayer(base, "保留层").addLayer(base, "删除层")
+                ))
+                val layers = requireNotNull(ctrl.contexts.currentSet).layers
+                val deletedLayerId = layers.single { it.name == "删除层" }.id
+                val keptLayerId = layers.single { it.name == "保留层" }.id
+                ctrl.contexts.setEditingLayer(deletedLayerId)
+                val owned = ctrl.addElement(DigitalCommonButton.getInitialInfo().apply {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "层专属")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "k45")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 600)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 300)
+                })
+                val ownedId = requireNotNull(owned.elementId)
+                ctrl.setSelectedElement(owned)
+                ctrl.clearHistory()
+                val beforeRows = snapshotRows(db, profileId)
+                val liveWheelBefore = (requireNotNull(ctrl.findElementById(3L)) as WheelPad).liveSegmentValues()
+
+                assertTrue(ctrl.deleteActionLayer(deletedLayerId))
+                assertNull(ctrl.findElementById(ownedId))
+                val remainingLayers = requireNotNull(ctrl.contexts.currentSet).layers
+                assertFalse(remainingLayers.any { it.id == deletedLayerId })
+                assertTrue(remainingLayers.any { it.id == keptLayerId })
+
+                val cleanedButton = requireNotNull(
+                    db.queryElementAttribute(profileId, 1L, Element.COLUMN_STRING_ELEMENT_VALUE)
+                ) as String
+                assertNotEquals(buttonValue, cleanedButton)
+                assertTrue("Deleted layer action must not remain in button binding: $cleanedButton",
+                    executableActions(cleanedButton).none {
+                        CrownContexts.parseLayerAction(it)?.layerId == deletedLayerId
+                    })
+                val liveButton = requireNotNull(ctrl.findElementById(1L)) as DigitalCommonButton
+                assertEquals("Live button binding must match persisted cleanup",
+                    cleanedButton, liveButton.getPrimaryKeyValue())
+                assertEquals(keptButtonValue,
+                    db.queryElementAttribute(profileId, 2L, Element.COLUMN_STRING_ELEMENT_VALUE))
+                assertEquals(plainButtonValue,
+                    db.queryElementAttribute(profileId, 4L, Element.COLUMN_STRING_ELEMENT_VALUE))
+                assertEquals("普通键",
+                    db.queryElementAttribute(profileId, 1L, Element.COLUMN_STRING_ELEMENT_TEXT))
+                assertEquals("无关键",
+                    db.queryElementAttribute(profileId, 2L, Element.COLUMN_STRING_ELEMENT_TEXT))
+
+                val cleanedWheel = requireNotNull(
+                    db.queryElementAttribute(profileId, 3L, Element.COLUMN_STRING_ELEMENT_VALUE)
+                ) as String
+                assertNotEquals(wheelValue, cleanedWheel)
+                val loaded = WheelPadBindings.load(cleanedWheel, null, 4)
+                assertEquals(4, loaded.values.size)
+                assertEquals(listOf("@hold:layer-1|k61", "k51"),
+                    executableActions(loaded.values[0]))
+                assertTrue("Sector that only referenced the deleted layer must be cleared",
+                    executableActions(loaded.values[1]).isEmpty())
+                assertTrue("Empty wheel slot must stay in place", loaded.values[2] in setOf("", "null"))
+                assertEquals("k52", loaded.values[3])
+                assertEquals("快捷名", loaded.names[3])
+                assertTrue("No wheel action may still reference the deleted layer",
+                    loaded.values.flatMap(::executableActions).none {
+                        CrownContexts.parseLayerAction(it)?.layerId == deletedLayerId
+                    })
+                assertEquals(wheelNames, segmentNamesFromExtras(
+                    db.queryElementAttribute(profileId, 3L, Element.COLUMN_STRING_EXTRA_ATTRIBUTES) as String
+                ))
+
+                val liveWheel = requireNotNull(ctrl.findElementById(3L)) as WheelPad
+                val liveWheelAfter = liveWheel.liveSegmentValues()
+                assertEquals(4, liveWheelAfter.size)
+                assertEquals(listOf("@hold:layer-1|k61", "k51"),
+                    executableActions(liveWheelAfter[0]))
+                assertTrue(liveWheelAfter.flatMap(::executableActions).none {
+                    CrownContexts.parseLayerAction(it)?.layerId == deletedLayerId
+                })
+                assertEquals("k52", liveWheelAfter[3])
+                assertNotEquals(liveWheelBefore, liveWheelAfter)
+
+                assertTrue(ctrl.canUndo())
+                ctrl.undo()
+                assertEquals("One undo restores layer, owned row, and every raw binding",
+                    beforeRows.mapValues { (_, row) -> row.filterKeys { it != "_id" } },
+                    snapshotRows(db, profileId).mapValues { (_, row) -> row.filterKeys { it != "_id" } })
+                assertNotNull(ctrl.findElementById(ownedId))
+                assertEquals(deletedLayerId, ctrl.contexts.model.ownerLayer(ownedId))
+                assertEquals(buttonValue,
+                    (requireNotNull(ctrl.findElementById(1L)) as DigitalCommonButton).getPrimaryKeyValue())
+                val restoredWheel = requireNotNull(ctrl.findElementById(3L)) as WheelPad
+                assertEquals(liveWheelBefore, restoredWheel.liveSegmentValues())
+                assertFalse(ctrl.canUndo())
+
+                assertTrue(ctrl.deleteActionLayer(deletedLayerId))
+                assertTrue(ctrl.contexts.save(ctrl.contexts.model.addLayer(base, "重建层")))
+                val rebuiltLayer = requireNotNull(ctrl.contexts.currentSet).layers
+                    .single { it.name == "重建层" }
+                assertEquals("New layer must reuse the deleted layer id", deletedLayerId, rebuiltLayer.id)
+                val rebuiltButton = requireNotNull(
+                    db.queryElementAttribute(profileId, 1L, Element.COLUMN_STRING_ELEMENT_VALUE)
+                ) as String
+                assertTrue("Old button binding must not target the rebuilt layer",
+                    executableActions(rebuiltButton).none {
+                        CrownContexts.parseLayerAction(it)?.layerId == rebuiltLayer.id
+                    })
+                val rebuiltWheel = WheelPadBindings.load(
+                    requireNotNull(
+                        db.queryElementAttribute(profileId, 3L, Element.COLUMN_STRING_ELEMENT_VALUE)
+                    ) as String,
+                    null, 4
+                )
+                assertTrue("Old wheel binding must not target the rebuilt layer",
+                    rebuiltWheel.values.flatMap(::executableActions).none {
+                        CrownContexts.parseLayerAction(it)?.layerId == rebuiltLayer.id
+                    })
+                assertEquals(listOf("@hold:layer-1|k61", "k51"),
+                    executableActions(rebuiltWheel.values[0]))
+                assertEquals(wheelNames, segmentNamesFromExtras(
+                    db.queryElementAttribute(profileId, 3L, Element.COLUMN_STRING_EXTRA_ATTRIBUTES) as String
+                ))
+            }
+        }
+    }
+
+    @Test
+    fun deleteLayerBindingCleanupFailureRollsBackSurvivorsLayerAndHistory() {
+        val buttonValue = "@switch:layer-1|k48"
+        val wheelValue = "@hold:layer-2/k61+@toggle:layer-1/k45,k51"
+        val wheelNames = listOf("一", "二")
+        withEditor(
+            seed = { db, profileId ->
+                insertButton(db, profileId, 1L, "普通键", buttonValue, 200, 200)
+                insertWheel(db, profileId, 2L, wheelValue, wheelNames, 500, 300)
+            }
+        ) { scenario, db, profileId ->
+            scenario.onActivity { activity ->
+                val ctrl = controller(activity)
+                val base = ctrl.contexts.setId
+                assertTrue(ctrl.contexts.save(ctrl.contexts.model.addLayer(base, "删除层")))
+                val layerId = requireNotNull(ctrl.contexts.currentSet).layers.single().id
+                ctrl.contexts.setEditingLayer(layerId)
+                val owned = ctrl.addElement(DigitalCommonButton.getInitialInfo().apply {
+                    put(Element.COLUMN_STRING_ELEMENT_TEXT, "层专属")
+                    put(Element.COLUMN_STRING_ELEMENT_VALUE, "k45")
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_X, 600)
+                    put(Element.COLUMN_INT_ELEMENT_CENTRAL_Y, 300)
+                })
+                val ownedId = requireNotNull(owned.elementId)
+                ctrl.setSelectedElement(owned)
+                ctrl.clearHistory()
+                val beforeRows = snapshotRows(db, profileId)
+                val liveWheelBefore = (requireNotNull(ctrl.findElementById(2L)) as WheelPad).liveSegmentValues()
+                val editorDb = ctrl.database()
+                try {
+                    editorDb.createAbortValueUpdateTrigger(
+                        "crown_reject_layer_binding_cleanup", profileId, 1L
+                    )
+                    assertFalse("Layer delete must fail when survivor binding cleanup aborts",
+                        ctrl.deleteActionLayer(layerId))
+                } finally {
+                    editorDb.dropTrigger("crown_reject_layer_binding_cleanup")
+                }
+                assertEquals("Failed cleanup must roll back deletes, extras, and bindings",
+                    beforeRows, snapshotRows(db, profileId))
+                assertNotNull(ctrl.findElementById(ownedId))
+                assertEquals(layerId, ctrl.contexts.editingLayerId)
+                assertEquals(layerId, ctrl.contexts.model.ownerLayer(ownedId))
+                assertTrue(requireNotNull(ctrl.contexts.currentSet).layers.any { it.id == layerId })
+                assertEquals(ownedId, ctrl.getSelectedElement()?.elementId)
+                assertFalse("Failed delete must not add undo history", ctrl.canUndo())
+                assertFalse(ctrl.canRedo())
+                val button = requireNotNull(ctrl.findElementById(1L)) as DigitalCommonButton
+                assertEquals(buttonValue, button.getPrimaryKeyValue())
+                val wheel = requireNotNull(ctrl.findElementById(2L)) as WheelPad
+                assertEquals(liveWheelBefore, wheel.liveSegmentValues())
+                assertEquals(buttonValue,
+                    db.queryElementAttribute(profileId, 1L, Element.COLUMN_STRING_ELEMENT_VALUE))
+                assertEquals(wheelValue,
+                    db.queryElementAttribute(profileId, 2L, Element.COLUMN_STRING_ELEMENT_VALUE))
+                assertEquals(wheelNames, segmentNamesFromExtras(
+                    db.queryElementAttribute(profileId, 2L, Element.COLUMN_STRING_EXTRA_ATTRIBUTES) as String
+                ))
             }
         }
     }
