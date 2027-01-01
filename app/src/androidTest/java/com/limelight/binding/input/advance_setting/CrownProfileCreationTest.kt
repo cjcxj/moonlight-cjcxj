@@ -155,7 +155,8 @@ class CrownProfileCreationTest {
             scenario.onActivity { game ->
                 assertEquals(R.id.add_config_button, game.currentFocus?.id)
                 val handler = game.controllerHandler
-                handler.handleButtonDown(KeyEvent(0, 0, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BUTTON_L1, 0, 0, 0, 0))
+                val now = SystemClock.uptimeMillis()
+                handler.handleButtonDown(KeyEvent(now, now, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_BUTTON_L1, 0, 0, 0, 0))
                 assertTrue(handler.defaultContext.inputMap and ControllerPacket.LB_FLAG != 0)
             }
             instrumentation.sendKeyDownUpSync(KeyEvent.KEYCODE_DPAD_CENTER)
