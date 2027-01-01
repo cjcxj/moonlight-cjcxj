@@ -25,6 +25,7 @@ import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
+import java.io.Closeable
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlin.math.abs
@@ -33,6 +34,8 @@ import kotlin.math.abs
 @RunWith(AndroidJUnit4::class)
 class CrownEditorGestureTest {
     private val instrumentation get() = InstrumentationRegistry.getInstrumentation()
+    private data class InjectedTouch(val downTime: Long, val x: Float, val y: Float)
+    private var injectedTouch: InjectedTouch? = null
     private var profileSeed = -System.currentTimeMillis()
     private val ordinaryExtras =
         """{"refW":1280,"refH":720,"anchorX":0.3,"anchorY":0.5,"relW":0.12,"relH":0.12}"""
@@ -74,8 +77,11 @@ class CrownEditorGestureTest {
                 ActivityScenario.launch<CrownEditorActivity>(
                     CrownEditorActivity.createIntent(context, profileId)
                 ).use { scenario ->
-                    scenario.awaitEditorWindow()
-                    test(scenario, db, profileId)
+                    // use keeps the original test failure if releasing input also fails.
+                    Closeable { releaseInjectedTouch(scenario) }.use {
+                        scenario.awaitEditorWindow()
+                        test(scenario, db, profileId)
+                    }
                 }
             } finally {
                 db.deleteConfig(profileId)
@@ -205,9 +211,16 @@ class CrownEditorGestureTest {
         val event = MotionEvent.obtain(downTime, eventTime, action, x, y, 0)
         event.source = InputDevice.SOURCE_TOUCHSCREEN
         try {
+            val injected = instrumentation.uiAutomation.injectInputEvent(event, true)
+            if (injected) {
+                injectedTouch = when (action) {
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> null
+                    else -> InjectedTouch(downTime, x, y)
+                }
+            }
             assertTrue(
                 "Input injection failed: action=$action at ($x, $y)",
-                instrumentation.uiAutomation.injectInputEvent(event, true)
+                injected
             )
         } finally {
             event.recycle()
@@ -217,6 +230,25 @@ class CrownEditorGestureTest {
     private fun injectTouch(downTime: Long, action: Int, x: Float, y: Float) {
         val eventTime = SystemClock.uptimeMillis().coerceAtLeast(downTime)
         injectMotion(downTime, eventTime, action, x, y)
+    }
+
+    private fun cancelInjectedTouch() {
+        val touch = injectedTouch ?: return
+        injectTouch(touch.downTime, MotionEvent.ACTION_CANCEL, touch.x, touch.y)
+    }
+
+    private fun releaseInjectedTouch(scenario: ActivityScenario<CrownEditorActivity>) {
+        if (injectedTouch == null) return
+        // Even a missing drawer or a destroyed Activity must not skip pointer termination.
+        Closeable { cancelInjectedTouch() }.use {
+            if (android.os.Build.VERSION.SDK_INT >= 24) {
+                scenario.onActivity { activity ->
+                    activity.findViewById<View>(R.id.page_edit_add_digital_common_button)
+                        ?.cancelDragAndDrop()
+                }
+                instrumentation.waitForIdleSync()
+            }
+        }
     }
 
     private fun injectTap(x: Float, y: Float) {
@@ -273,6 +305,31 @@ class CrownEditorGestureTest {
             "Quick bind bar $barRect was not placed below inset $minTop in host $hostRect",
             barRect.top >= minTop - 1
         )
+    }
+
+    @Test
+    fun failedTouchBeforeOpeningDrawerReleasesPointerAndKeepsOriginalFailure() {
+        val fixture: (Long) -> List<ContentValues> = { profile ->
+            listOf(keyInfo(profile, 1L, "k29", "A", ordinaryExtras))
+        }
+        val expected = AssertionError("Failure while the injected pointer is down")
+        val actual = runCatching {
+            withEditor(fixture) { scenario, _, _ ->
+                waitFor(scenario, "Test key did not load") { elements(it).singleOrNull()?.isShown == true }
+                val point = screenPoint(scenario, false) { elements(it).single() }
+                injectTouch(SystemClock.uptimeMillis(), MotionEvent.ACTION_DOWN, point[0], point[1])
+                throw expected
+            }
+        }.exceptionOrNull()
+        assertSame("Input cleanup must preserve the original failure", expected, actual)
+
+        withEditor(fixture) { scenario, _, _ ->
+            waitFor(scenario, "Next editor key did not load") { elements(it).singleOrNull()?.isShown == true }
+            tapView(scenario, climbClickable = false) { elements(it).single() }
+            scenario.onActivity { activity ->
+                assertSame(elements(activity).single(), controllerOf(activity).getSelectedElement())
+            }
+        }
     }
 
     @Test
@@ -399,8 +456,9 @@ class CrownEditorGestureTest {
             waitFor(scenario, "Cancelled drag did not restore the drawer and toolbar") { activity ->
                 chromeShown(activity) && controllerOf(activity).superPagesController.chromeAlpha > 0.99f
             }
-            // ACTION_DRAG_ENDED has already removed the receiving input window.
-            // A second terminal touch would target a window that no longer exists.
+            // Ending Android's drag does not end the injected physical pointer.
+            // Release it after the drag receiver is gone, before starting another DOWN.
+            cancelInjectedTouch()
             scenario.onActivity { activity ->
                 assertEquals(1, elements(activity).size)
                 assertFalse(controllerOf(activity).canUndo())
